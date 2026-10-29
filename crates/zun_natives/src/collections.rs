@@ -549,6 +549,10 @@ pub const MODULE: crate::Module = crate::Module {
         // a function value (`EventTarget.removeEventListener`). Appended last so
         // existing dispatch ids stay stable.
         NativeFn { name: "functionBoxIs", params: &[Opaque, Function], ret: Bool, imp: unavailable },
+        // `stringMethod(receiver, name, a0, a1)` — a `String.prototype` method with
+        // full JS argument coercion (optional / `undefined` / fractional /
+        // non-number arguments). Appended last so existing dispatch ids stay stable.
+        NativeFn { name: "stringMethod", params: &[Str, Str, Opaque, Opaque], ret: Opaque, imp: unavailable },
     ],
 };
 
