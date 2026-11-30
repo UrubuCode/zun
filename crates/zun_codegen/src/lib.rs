@@ -20,7 +20,7 @@ mod translate;
 
 pub use any_abi::JitAnyAbi;
 pub use eligible::{
-    eligible_methods, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
+    eligible_methods, eligible_methods_for_aot, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
     loop_region_eligible, loop_region_rejection,
 };
 pub use zun_il::{JitKind, NumKind};
@@ -245,6 +245,16 @@ impl Jit {
             }
             heap.register_reference_slots(type_rid, self.types.reference_slots(type_rid).to_vec());
         }
+        // The string sweep reads string-kind slots out of every object, so the
+        // layouts must be known before any compiled code allocates one. Merged
+        // by union with what the interpreter published for the same module.
+        let key = (&self.types as *const zun_types::TypeSystem as u64).rotate_left(11)
+            ^ self.types.len() as u64;
+        if !heap.string_layouts_registered(key) {
+            let layouts = (1..=self.types.len() as u32)
+                .map(|type_rid| (type_rid, self.types.string_slots(type_rid).to_vec()));
+            heap.register_string_layouts(key, layouts);
+        }
     }
 
     /// Create a JIT for `zm`: determine eligible methods and declare their
@@ -345,6 +355,7 @@ impl Jit {
             "zun_jit_string_compare",
             zun_jit_string_compare as *const u8,
         );
+        builder.symbol("zun_jit_string_equals", zun_jit_string_equals as *const u8);
         builder.symbol("zun_jit_string_concat", zun_jit_string_concat as *const u8);
         builder.symbol(
             "zun_jit_string_substring",
@@ -1300,6 +1311,9 @@ impl Jit {
         }
         let native_roots = any_abi::collect_native_roots(&entry.sig.param_kinds, locals, true)?;
         let _roots = zun_gc::RootArray::from_objects(native_roots);
+        // The packed words are a heap buffer, invisible to the native-stack scan of a
+        // string sweep; scan them as raw words for the duration of the call.
+        let _strings_locals = zun_gc::ConservativeRangeScope::of(locals);
         let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
         let ptr = self.module.get_finalized_function(entry.shim_id);
         let f: extern "C" fn(*const u64) -> u64 = unsafe { std::mem::transmute(ptr) };
@@ -1344,6 +1358,12 @@ impl Jit {
         }
         let native_roots = any_abi::collect_native_roots(&entry.sig.param_kinds, locals, true)?;
         let _roots = zun_gc::RootArray::from_objects(native_roots);
+        // The packed words are a heap buffer, invisible to the native-stack scan of a
+        // string sweep; scan them as raw words for the duration of the call.
+        let _strings_locals = zun_gc::ConservativeRangeScope::of(locals);
+        // The packed words are a heap buffer, invisible to the native-stack scan of a
+        // string sweep; scan them as raw words for the duration of the call.
+        let _strings_out_locals = zun_gc::ConservativeRangeScope::of(out_locals);
         let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
         let ptr = self.module.get_finalized_function(entry.shim_id);
         let f: extern "C" fn(*const u64, *mut u64) -> u64 = unsafe { std::mem::transmute(ptr) };
@@ -1516,6 +1536,9 @@ impl Jit {
         // hook also registers its Value-level roots; this scope protects direct
         // callers of the public packed entry point as well.
         let _roots = zun_gc::RootArray::from_objects(native_roots);
+        // The packed words are a heap buffer, invisible to the native-stack scan of a
+        // string sweep; scan them as raw words for the duration of the call.
+        let _strings_args = zun_gc::ConservativeRangeScope::of(args);
         let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
         let id = *self
             .shim_ids
@@ -1554,6 +1577,9 @@ impl Jit {
         }
         let native_roots = any_abi::collect_native_roots(&signature.param_kinds, args, true)?;
         let _roots = zun_gc::RootArray::from_objects(native_roots);
+        // The packed words are a heap buffer, invisible to the native-stack scan of a
+        // string sweep; scan them as raw words for the duration of the call.
+        let _strings_args = zun_gc::ConservativeRangeScope::of(args);
         let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
         let id = *self
             .shim_ids
@@ -1604,6 +1630,9 @@ impl Jit {
         }
         let native_roots = any_abi::collect_native_roots(&signature.param_kinds, args, true)?;
         let _roots = zun_gc::RootArray::from_objects(native_roots);
+        // The packed words are a heap buffer, invisible to the native-stack scan of a
+        // string sweep; scan them as raw words for the duration of the call.
+        let _strings_args = zun_gc::ConservativeRangeScope::of(args);
         let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
         let id = *self
             .shim_ids
@@ -1817,7 +1846,7 @@ pub fn compile_object_for_target(
     let builder = ObjectBuilder::new(isa, "zun-aot", cranelift_module::default_libcall_names())
         .map_err(|e| JitError::Module(e.to_string()))?;
     let mut module = ObjectModule::new(builder);
-    let eligible = eligible_methods_with_literals(zm, true);
+    let eligible = eligible_methods_for_aot(zm);
     if let Some(entry) = zm.entry_point {
         let rid = entry.rid();
         if !eligible.contains(&rid) {

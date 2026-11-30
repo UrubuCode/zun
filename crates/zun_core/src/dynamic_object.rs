@@ -825,6 +825,24 @@ impl DynamicObject {
             )
     }
 
+    /// Every string-table handle this object stores as a value: string
+    /// properties, the prototype link and symbol-keyed properties. Property
+    /// *keys* are Rust strings, not handles. The string counterpart of
+    /// [`Self::object_references`]; the two cover the same value storage.
+    /// Function handles hold a method rid and an environment address, never a
+    /// string handle.
+    pub fn string_references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.properties
+            .iter()
+            .filter_map(|(_, value)| value.as_string())
+            .chain(self.prototype.iter().filter_map(|value| value.as_string()))
+            .chain(
+                self.symbol_properties
+                    .values()
+                    .filter_map(|value| value.as_string()),
+            )
+    }
+
     /// Every `FunctionHandle` this object stores. A closure environment is a
     /// managed reference, so the trace in [`Self::object_references`] and the
     /// rewrite in [`Self::rewrite_object_references`] must cover exactly the

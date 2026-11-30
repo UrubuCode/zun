@@ -17,7 +17,8 @@ impl AnyTag {
     /// The one tag whose payload is a managed heap address. Compiled code splits
     /// an `any` into `bits | obj` by comparing its tag with this constant, and
     /// every Rust-side root scan asks [`AnyTag::is_managed_reference`]; both
-    /// derive from this single definition.
+    /// derive from this single definition. A string handle is deliberately not
+    /// one: handles never move, and the string sweep finds them conservatively.
     pub const MANAGED_REFERENCE: AnyTag = AnyTag::Object;
 
     /// Whether a value of this tag carries a payload the collector may move or

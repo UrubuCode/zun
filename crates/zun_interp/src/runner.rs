@@ -968,7 +968,14 @@ impl Interp<'_> {
             let caller = frame.parent.take();
             let method_rid = frame.method_rid;
             self.resume_frame = Some(frame);
-            match self.dispatch_outcome(method_rid, Vec::new(), None) {
+            // The frames in `caller` are owned by this Rust frame, not by any table a
+            // string sweep can read, so none may run while the callee executes.
+            let _caller_frames = caller
+                .is_some()
+                .then(zun_gc::StringSweepInhibit::enter);
+            let outcome = self.dispatch_outcome(method_rid, Vec::new(), None);
+            drop(_caller_frames);
+            match outcome {
                 ExecutionOutcome::Complete(value) => {
                     let Some(mut caller) = caller else {
                         return ExecutionOutcome::Complete(value);
@@ -1031,7 +1038,28 @@ impl Interp<'_> {
             // invisible to that collection as the caller chain is; `self` is not
             // touched again until the scope drops.
             let side_tables = self.park_side_tables();
+            // The same interval, for the string table: this interpreter's frames
+            // and tables are invisible to a string sweep taken by the compiled
+            // body (an interning thunk), so offer them through a provider that is
+            // read only if a sweep happens. It refuses the sweep when this
+            // interpreter is nested in a native it cannot see into.
+            let parked_chain = super::string_roots::ParkedChain {
+                interp: self as *const Interp<'_> as *const Interp<'static>,
+                args: args.as_slice() as *const [Value],
+                locals: &[] as *const [Value],
+                parent: parent.map(|link| link as *const super::RootLink<'_> as *const super::RootLink<'static>),
+                executing: false,
+            };
+            // SAFETY: `parked_chain` and everything it points at outlive the
+            // scope, and the interpreter is not touched while it is registered.
+            let string_roots = unsafe {
+                zun_gc::StringRootScope::enter(
+                    &parked_chain as *const _ as *mut (),
+                    super::string_roots::append_parked_chain,
+                )
+            };
             let outcome = hook.try_call(method_rid, &args);
+            drop(string_roots);
             drop(side_tables);
             // The JIT body may have re-entered the interpreter (a bridged call runs
             // on a nested `Interp` that knows nothing of this chain) and a

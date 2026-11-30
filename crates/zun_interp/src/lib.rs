@@ -39,6 +39,7 @@ mod serde;
 mod stack;
 mod state;
 mod string_dyn;
+mod string_roots;
 mod typed_arrays;
 mod typed_dyn;
 mod typed_generic;
@@ -456,6 +457,9 @@ impl Interp<'_> {
         parent: Option<&RootLink>,
     ) -> Result<Value, RunError> {
         let parent = self.caller_link(parent);
+        if self.call_stack.is_empty() {
+            self.publish_string_layouts();
+        }
         self.call_stack
             .push(crate::state::CallFrame { method_rid, pc: 0 });
         let result = self.call_inner(method_rid, args, parent);
@@ -1074,7 +1078,7 @@ impl Interp<'_> {
                         }
                     };
                     stack.push(Value::Str(
-                        zun_core::wtf16::concat(&text(&a), &text(&b)).into(),
+                        zun_core::wtf16::concat_rc(&text(&a), &text(&b)).into(),
                     ));
                 }
                 Opcode::CmpEq => {
@@ -1215,6 +1219,9 @@ impl Interp<'_> {
                                     return Err(RunError::BadToken);
                                 }
                                 let start = stack.len() - arity;
+                                // Host code runs here, possibly calling back into the interpreter
+                                // with a chain this activation does not publish.
+                                let _host = zun_gc::StringSweepInhibit::enter();
                                 if let Some(result) = hook.try_call_external_typed(
                                     module_name,
                                     member_name,
@@ -2243,7 +2250,29 @@ impl Interp<'_> {
     ) -> Result<Option<usize>, RunError> {
         if let Some(hook) = self.hook {
             if stack.is_empty() {
-                if let Some(resume) = hook.try_loop_osr(method_rid, target, locals) {
+                // While the loop runs natively this activation is parked: offer its
+                // locals, its callers and this interpreter's tables to a string
+                // sweep taken by the compiled body.
+                let parked_chain = string_roots::ParkedChain {
+                    interp: self as *const Interp<'_> as *const Interp<'static>,
+                    args: &[] as *const [Value],
+                    locals: locals as *const [Value],
+                    parent: parent.map(|link| {
+                        link as *const RootLink<'_> as *const RootLink<'static>
+                    }),
+                    executing: true,
+                };
+                // SAFETY: `parked_chain` and what it points at outlive the scope;
+                // the interpreter is not touched while the loop runs.
+                let string_roots = unsafe {
+                    zun_gc::StringRootScope::enter(
+                        &parked_chain as *const _ as *mut (),
+                        string_roots::append_parked_chain,
+                    )
+                };
+                let osr = hook.try_loop_osr(method_rid, target, locals);
+                drop(string_roots);
+                if let Some(resume) = osr {
                     // `usize::MAX` is no pc: the compiled loop left by a throw (a null
                     // dereference), the locals are already written back, and the
                     // exception is pending in the hook.
@@ -2271,6 +2300,11 @@ impl Interp<'_> {
     /// Backedges and allocation sites are both safe because the current frame
     /// and its caller chain are fully materialized for precise root scanning.
     fn poll_gc(&mut self, stack: &mut [Value], locals: &mut [Value], parent: Option<&RootLink>) {
+        // The string table is swept on its own trigger (bytes interned since the
+        // last sweep), independent of the object budget below.
+        if zun_gc::with_current_heap(|heap| heap.string_sweep_wanted()) {
+            self.maybe_sweep_strings(stack, locals, parent);
+        }
         // The budget is read from the heap, which counts every managed
         // allocation. Counting `newobj` here instead meant that a program
         // allocating only dynamic objects, arrays, strings or promises never
@@ -2475,3 +2509,5 @@ impl Interp<'_> {
         Some(Value::Function(self.make_promise_settler(object, mode)))
     }
 }
+#[cfg(test)]
+mod string_sweep_tests;

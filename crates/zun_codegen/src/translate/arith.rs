@@ -268,6 +268,29 @@ impl Translator<'_> {
             stack.push((flag, JitKind::Bool));
             return Ok(());
         }
+        // Two strings compare by text. Their handles are not canonical (equal text
+        // can occupy two table slots), so an integer compare of the handles would
+        // answer `false` for equal strings. A relational compare has no lowering
+        // here (the thunk would have to match the interpreter's ordering), so the
+        // method stays on Tier 0.
+        if k == JitKind::String && kb == JitKind::String {
+            if !matches!(cmp, Cmp::Eq | Cmp::Ne) {
+                return Err("relational comparison of strings".into());
+            }
+            self.builder.declare_value_needs_stack_map(a);
+            self.builder.declare_value_needs_stack_map(b);
+            let equals = self.import("zun_jit_string_equals", &[types::I64, types::I64], &[types::I32]);
+            let call = self.builder.ins().call(equals, &[a, b]);
+            let same = self.builder.inst_results(call)[0];
+            let flag = if matches!(cmp, Cmp::Eq) {
+                same
+            } else {
+                let one = self.builder.ins().iconst(types::I32, 1);
+                self.builder.ins().bxor(same, one)
+            };
+            stack.push((flag, JitKind::Bool));
+            return Ok(());
+        }
         // A reference compares with a reference only (`p === null` is `Object` against
         // the zero handle); an `any` carrier is a pointer to a carrier, not a value.
         super::objects::require_reference_agreement(k, kb, "compare")?;

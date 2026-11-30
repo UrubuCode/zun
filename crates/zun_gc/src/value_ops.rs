@@ -7,7 +7,7 @@ pub(super) fn hash_bytes(bytes: &[u8]) -> u64 {
 pub(super) fn any_same_value_zero(
     a: zun_core::Any,
     b: zun_core::Any,
-    strings: &[zun_core::ZStr],
+    strings: &crate::strings::StringTable,
     bigints: &crate::fast_hash::HashMap<usize, zun_core::BigInt>,
 ) -> bool {
     if a.tag() != b.tag() {
@@ -20,8 +20,8 @@ pub(super) fn any_same_value_zero(
             left == right || (left.is_nan() && right.is_nan())
         }
         zun_core::AnyTag::String => {
-            strings.get(a.as_string().unwrap() as usize)
-                == strings.get(b.as_string().unwrap() as usize)
+            strings.get(a.as_string().unwrap())
+                == strings.get(b.as_string().unwrap())
         }
         zun_core::AnyTag::Int => a.as_int() == b.as_int(),
         zun_core::AnyTag::Bool => a.as_bool() == b.as_bool(),

@@ -208,6 +208,15 @@ impl ArrayStorage {
             .filter_map(|value| value.as_object())
     }
 
+    /// Every string-table handle an element holds. The string counterpart of
+    /// [`Self::object_references`]: the two must cover the same storage.
+    pub fn string_references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.elements
+            .iter()
+            .chain(self.sparse.values())
+            .filter_map(|value| value.as_string())
+    }
+
     pub fn rewrite_object_references(&mut self, map: impl Fn(usize) -> usize + Copy) -> usize {
         let mut rewritten = 0;
         for value in self.elements.iter_mut().chain(self.sparse.values_mut()) {

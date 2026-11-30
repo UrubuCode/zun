@@ -23,7 +23,7 @@ pub extern "C" fn zun_jit_string_literal(bytes: i64, len: i64) -> i64 {
     let bytes = unsafe { std::slice::from_raw_parts(bytes as *const u8, len as usize) };
     let value = String::from_utf8_lossy(bytes);
     zun_gc::with_current_heap_mut(|heap| {
-        heap.intern_string(std::rc::Rc::from(value.as_ref())).into()
+        heap.intern_string_for_compiled(std::rc::Rc::from(value.as_ref())).into()
     })
 }
 
@@ -166,10 +166,10 @@ pub extern "C" fn zun_jit_string_concat(left: i64, right: i64) -> i64 {
         let Some(right) = heap.try_string(right as u32).cloned() else {
             return 0;
         };
-        let mut value = String::with_capacity(left.len() + right.len());
-        value.push_str(left.as_ref());
-        value.push_str(right.as_ref());
-        heap.intern_string(std::rc::Rc::from(value)).into()
+        // The same join the interpreter's `concat` performs (a lone high and a lone
+        // low surrogate meet as one scalar), with one copy of each operand.
+        heap.intern_string_for_compiled(zun_core::wtf16::concat_rc(left.as_ref(), right.as_ref()))
+            .into()
     })
 }
 
@@ -188,7 +188,7 @@ pub extern "C" fn zun_jit_string_substring(handle: i64, start: i64, end: i64) ->
             start as usize,
             end as usize,
         ));
-        heap.intern_string(std::rc::Rc::from(result)).into()
+        heap.intern_string_for_compiled(std::rc::Rc::from(result)).into()
     })
 }
 
@@ -200,7 +200,7 @@ pub extern "C" fn zun_jit_string_trim(handle: i64) -> i64 {
         let Some(value) = heap.try_string(handle as u32).cloned() else {
             return 0;
         };
-        heap.intern_string(std::rc::Rc::from(zun_core::wtf16::js_trim(&value)))
+        heap.intern_string_for_compiled(std::rc::Rc::from(zun_core::wtf16::js_trim(&value)))
             .into()
     })
 }
@@ -211,7 +211,7 @@ pub extern "C" fn zun_jit_string_trim_start(handle: i64) -> i64 {
         let Some(value) = heap.try_string(handle as u32).cloned() else {
             return 0;
         };
-        heap.intern_string(std::rc::Rc::from(zun_core::wtf16::js_trim_start(&value)))
+        heap.intern_string_for_compiled(std::rc::Rc::from(zun_core::wtf16::js_trim_start(&value)))
             .into()
     })
 }
@@ -222,7 +222,7 @@ pub extern "C" fn zun_jit_string_trim_end(handle: i64) -> i64 {
         let Some(value) = heap.try_string(handle as u32).cloned() else {
             return 0;
         };
-        heap.intern_string(std::rc::Rc::from(zun_core::wtf16::js_trim_end(&value)))
+        heap.intern_string_for_compiled(std::rc::Rc::from(zun_core::wtf16::js_trim_end(&value)))
             .into()
     })
 }
@@ -233,7 +233,7 @@ pub extern "C" fn zun_jit_string_to_lower_case(handle: i64) -> i64 {
         let Some(value) = heap.try_string(handle as u32).cloned() else {
             return 0;
         };
-        heap.intern_string(std::rc::Rc::from(value.to_lowercase()))
+        heap.intern_string_for_compiled(std::rc::Rc::from(value.to_lowercase()))
             .into()
     })
 }
@@ -244,7 +244,7 @@ pub extern "C" fn zun_jit_string_to_upper_case(handle: i64) -> i64 {
         let Some(value) = heap.try_string(handle as u32).cloned() else {
             return 0;
         };
-        heap.intern_string(std::rc::Rc::from(value.to_uppercase()))
+        heap.intern_string_for_compiled(std::rc::Rc::from(value.to_uppercase()))
             .into()
     })
 }
@@ -261,7 +261,7 @@ pub extern "C" fn zun_jit_string_reverse(handle: i64) -> i64 {
         };
         let mut units: Vec<u16> = zun_core::wtf16::encode(&value).collect();
         units.reverse();
-        heap.intern_string(std::rc::Rc::from(zun_core::wtf16::from_units(&units)))
+        heap.intern_string_for_compiled(std::rc::Rc::from(zun_core::wtf16::from_units(&units)))
             .into()
     })
 }
@@ -293,7 +293,7 @@ fn jit_pad_string(handle: i64, target: i64, fill: i64, at_start: bool) -> i64 {
             &fill_units,
             at_start,
         ));
-        heap.intern_string(std::rc::Rc::from(result)).into()
+        heap.intern_string_for_compiled(std::rc::Rc::from(result)).into()
     })
 }
 
@@ -319,7 +319,7 @@ pub extern "C" fn zun_jit_string_replace(handle: i64, needle: i64, replacement: 
         let Some(replacement) = heap.try_string(replacement as u32).cloned() else {
             return 0;
         };
-        heap.intern_string(std::rc::Rc::from(zun_core::string_ops::replace_first(
+        heap.intern_string_for_compiled(std::rc::Rc::from(zun_core::string_ops::replace_first(
             &value,
             &needle,
             &replacement,
@@ -353,5 +353,19 @@ pub extern "C" fn zun_jit_string_to_boolean(handle: i64) -> i32 {
             heap.try_string(handle as u32).map(|value| value.trim()),
             Some("true")
         ) as i32
+    })
+}
+
+/// `===` / `!==` of two strings: equal text, whatever the handles are. Handles
+/// are not canonical (equal text can sit in two slots), so comparing them as
+/// integers answers `false` for equal strings.
+#[inline]
+pub extern "C" fn zun_jit_string_equals(left: i64, right: i64) -> i32 {
+    zun_gc::with_current_heap(|heap| {
+        let (Some(left), Some(right)) = (heap.try_string(left as u32), heap.try_string(right as u32))
+        else {
+            return 0;
+        };
+        i32::from(left.as_str() == right.as_str())
     })
 }

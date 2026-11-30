@@ -1092,7 +1092,14 @@ pub fn eligible_methods_with_literals(module: &Module, allow_const_str: bool) ->
 /// whole-call-graph fixpoint so a method that directly calls an ineligible but
 /// non-throwing method stays eligible (the call is bridged to the interpreter).
 fn eligible_impl(module: &Module, allow_const_str: bool, bridge_available: bool) -> HashSet<u32> {
-    analyze(module, allow_const_str, bridge_available).eligible
+    analyze(module, allow_const_str, bridge_available, false).eligible
+}
+
+/// Eligibility for a relocatable (AOT) object. The string sweep's roots are
+/// audited for the in-process JIT; a relocatable image keeps the old, narrow
+/// rule for string literals (see `aot_literal_mix_rejection`).
+pub fn eligible_methods_for_aot(module: &Module) -> HashSet<u32> {
+    analyze(module, true, false, true).eligible
 }
 
 /// Why each method with a body is not JIT-eligible, keyed by method rid. The
@@ -1104,7 +1111,7 @@ pub fn method_rejections(
     allow_const_str: bool,
     bridge_available: bool,
 ) -> HashMap<u32, String> {
-    analyze(module, allow_const_str, bridge_available).rejected
+    analyze(module, allow_const_str, bridge_available, false).rejected
 }
 
 struct Analysis {
@@ -1779,7 +1786,12 @@ fn first_unsupported(instrs: &[zun_il::Instruction]) -> Option<String> {
     })
 }
 
-fn analyze(module: &Module, allow_const_str: bool, bridge_available: bool) -> Analysis {
+fn analyze(
+    module: &Module,
+    allow_const_str: bool,
+    bridge_available: bool,
+    aot_literals: bool,
+) -> Analysis {
     let mut methods_by_name: HashMap<_, Vec<u32>> = HashMap::new();
     for (index, method) in module.tables.method_defs.iter().enumerate() {
         methods_by_name
@@ -1813,6 +1825,7 @@ fn analyze(module: &Module, allow_const_str: bool, bridge_available: bool) -> An
             method.body_offset,
             allow_const_str,
             bridge_available,
+            aot_literals,
             &methods_by_name,
             &string_method_rids,
         ) {
@@ -1880,6 +1893,53 @@ fn analyze(module: &Module, allow_const_str: bool, bridge_available: bool) -> An
     }
 }
 
+
+/// The rule a relocatable (AOT) image keeps for string literals: a literal only
+/// beside the short list of opcodes whose handles the earlier, append-only table
+/// could carry safely. The in-process JIT dropped it when the string table became
+/// collectable (its roots are audited); an AOT image runs no interpreter and its
+/// runtime entry is outside that audit, so it stays as it was.
+fn aot_literal_mix_rejection(instrs: &[zun_il::Instruction]) -> Option<String> {
+    if !instrs.iter().any(|i| i.opcode == Opcode::ConstStr) {
+        return None;
+    }
+    let extended_literal_path = instrs.iter().all(|i| {
+        matches!(
+            i.opcode,
+            Opcode::Nop
+                | Opcode::ConstStr
+                | Opcode::NewObj
+                | Opcode::LoadLocal
+                | Opcode::StoreLocal
+                | Opcode::LoadField
+                | Opcode::StoreField
+                | Opcode::Concat
+                | Opcode::LoadStatic
+                | Opcode::StoreStatic
+                | Opcode::Pop
+                | Opcode::Ret
+        )
+    }) && !instrs.iter().any(|i| i.opcode == Opcode::CallVirt);
+    let direct_literal_callvirt = instrs.iter().all(|i| {
+        matches!(
+            i.opcode,
+            Opcode::Nop | Opcode::ConstStr | Opcode::CallVirt | Opcode::Ret
+        )
+    }) && instrs
+        .iter()
+        .filter(|i| i.opcode == Opcode::CallVirt)
+        .count()
+        == 1;
+    let relocatable_literal_only = instrs
+        .iter()
+        .all(|i| matches!(i.opcode, Opcode::Nop | Opcode::ConstStr | Opcode::Ret));
+    if extended_literal_path || direct_literal_callvirt || relocatable_literal_only {
+        None
+    } else {
+        Some("ConstStr literal mixed with an opcode outside the literal allowlist (AOT)".into())
+    }
+}
+
 /// Local (per-method) eligibility: `Ok` with the method's callees, or `Err`
 /// with the first reason it cannot be compiled. Call-graph effects are applied
 /// by the caller.
@@ -1888,6 +1948,7 @@ fn method_candidate(
     body_offset: u32,
     allow_const_str: bool,
     bridge_available: bool,
+    aot_literals: bool,
     methods_by_name: &HashMap<zun_metadata::StringIndex, Vec<u32>>,
     string_method_rids: &HashSet<u32>,
 ) -> Result<Vec<(u32, bool)>, String> {
@@ -1930,51 +1991,20 @@ fn method_candidate(
     if !kind_supported(body.return_kind) && body.returns_value {
         return Err(format!("return kind {}", kind_name(body.return_kind)));
     }
-    if instrs.iter().any(|i| i.opcode == Opcode::ConstStr) {
-        // Runtime JIT literals are stable interned handles. Keep the
-        // relocatable/AOT path conservative, but allow the allocation and
-        // field path whose handles have explicit typed representations.
-        let extended_literal_path = instrs.iter().all(|i| {
-            matches!(
-                i.opcode,
-                Opcode::Nop
-                    | Opcode::ConstStr
-                    | Opcode::NewObj
-                    | Opcode::LoadLocal
-                    | Opcode::StoreLocal
-                    | Opcode::LoadField
-                    | Opcode::StoreField
-                    // String `+` with literal operands, and static-field
-                    // access, all lower with explicit typed handles, so a
-                    // literal feeding `Concat` or a `ldsfld`/`stsfld` is safe.
-                    | Opcode::Concat
-                    | Opcode::LoadStatic
-                    | Opcode::StoreStatic
-                    | Opcode::Pop
-                    | Opcode::Ret
-            )
-        }) && !instrs.iter().any(|i| i.opcode == Opcode::CallVirt);
-        let direct_literal_callvirt = instrs.iter().all(|i| {
-            matches!(
-                i.opcode,
-                Opcode::Nop | Opcode::ConstStr | Opcode::CallVirt | Opcode::Ret
-            )
-        }) && instrs
-            .iter()
-            .filter(|i| i.opcode == Opcode::CallVirt)
-            .count()
-            == 1;
-        let relocatable_literal_only = instrs
-            .iter()
-            .all(|i| matches!(i.opcode, Opcode::Nop | Opcode::ConstStr | Opcode::Ret));
-        if !allow_const_str
-            || (!extended_literal_path && !direct_literal_callvirt && !relocatable_literal_only)
-        {
-            return Err(if allow_const_str {
-                "ConstStr literal mixed with an opcode outside the literal allowlist".into()
-            } else {
-                "ConstStr literal in AOT mode".into()
-            });
+    // A literal is interned on every execution of `const.str` and the resulting
+    // handle lives in the compiled frame like any other string. That used to be
+    // a leak (the string table never freed), so a literal was admitted only
+    // beside a short allowlist of opcodes. The table is now swept (`zun_gc`
+    // string sweep: heap edges, parked interpreter frames, the native stack), so
+    // a literal is as safe as any other string and the allowlist is gone. What
+    // stays declined is the relocatable/AOT path, whose roots the sweep audit
+    // does not cover.
+    if !allow_const_str && instrs.iter().any(|i| i.opcode == Opcode::ConstStr) {
+        return Err("ConstStr literal in AOT mode".into());
+    }
+    if aot_literals {
+        if let Some(why) = aot_literal_mix_rejection(&instrs) {
+            return Err(why);
         }
     }
     if let Some(i) = instrs.iter().find(|i| requires_exception_bridge(i.opcode)) {

@@ -12,7 +12,7 @@ fn string_is_palindrome_keeps_interpreter_fallback() {
     .expect("compile String isPalindrome");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -24,7 +24,7 @@ fn string_is_hexadecimal_keeps_interpreter_fallback() {
     .expect("compile String isHexadecimal");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -36,7 +36,7 @@ fn string_is_hex_digit_keeps_interpreter_fallback() {
     .expect("compile String isHexDigit");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -48,7 +48,7 @@ fn string_is_binary_keeps_interpreter_fallback() {
     .expect("compile String isBinary");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -60,7 +60,7 @@ fn string_is_octal_keeps_interpreter_fallback() {
     .expect("compile String isOctal");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -72,7 +72,7 @@ fn string_is_printable_keeps_interpreter_fallback() {
     .expect("compile String isPrintable");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -84,7 +84,7 @@ fn string_is_punctuation_keeps_interpreter_fallback() {
     .expect("compile String isPunctuation");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -96,7 +96,7 @@ fn string_is_digit_keeps_interpreter_fallback() {
     .expect("compile String isDigit");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -108,7 +108,7 @@ fn string_is_vowel_keeps_interpreter_fallback() {
     .expect("compile String isVowel");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -120,7 +120,7 @@ fn string_is_consonant_keeps_interpreter_fallback() {
     .expect("compile String isConsonant");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -132,7 +132,7 @@ fn string_is_quoted_keeps_interpreter_fallback() {
     .expect("compile String isQuoted");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -144,7 +144,7 @@ fn string_unquote_keeps_interpreter_fallback() {
     .expect("compile String unquote");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Str(value) if value == "zun"));
 }
 
@@ -156,7 +156,7 @@ fn string_is_wrapped_by_keeps_interpreter_fallback() {
     .expect("compile String isWrappedBy");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -168,7 +168,7 @@ fn string_quote_keeps_interpreter_fallback() {
     .expect("compile String quote");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Str(value) if value == "\"zun\""));
 }
 
@@ -180,7 +180,7 @@ fn string_is_control_keeps_interpreter_fallback() {
     .expect("compile String isControl");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -192,7 +192,7 @@ fn string_is_signed_integer_keeps_interpreter_fallback() {
     .expect("compile String isSignedInteger");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -204,7 +204,7 @@ fn string_is_signed_decimal_keeps_interpreter_fallback() {
     .expect("compile String isSignedDecimal");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -216,7 +216,7 @@ fn string_is_identifier_keeps_interpreter_fallback() {
     .expect("compile String isIdentifier");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -228,7 +228,7 @@ fn string_is_title_case_keeps_interpreter_fallback() {
     .expect("compile String isTitleCase");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -240,7 +240,7 @@ fn string_is_snake_case_keeps_interpreter_fallback() {
     .expect("compile String isSnakeCase");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -252,7 +252,7 @@ fn string_is_kebab_case_keeps_interpreter_fallback() {
     .expect("compile String isKebabCase");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -264,7 +264,7 @@ fn string_is_camel_case_keeps_interpreter_fallback() {
     .expect("compile String isCamelCase");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -276,7 +276,7 @@ fn string_is_pascal_case_keeps_interpreter_fallback() {
     .expect("compile String isPascalCase");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -288,7 +288,7 @@ fn number_sign_predicates_keep_interpreter_fallback() {
     .expect("compile Number sign predicates");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -300,7 +300,7 @@ fn number_is_between_keeps_interpreter_fallback() {
     .expect("compile Number isBetween");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -312,7 +312,7 @@ fn number_is_in_unit_interval_keeps_interpreter_fallback() {
     .expect("compile Number isInUnitInterval");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -324,7 +324,7 @@ fn number_is_between_exclusive_keeps_interpreter_fallback() {
     .expect("compile Number isBetweenExclusive");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -336,7 +336,7 @@ fn number_distance_to_keeps_interpreter_fallback() {
     .expect("compile Number distanceTo");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Float(value, _) if value == 7.5));
 }
 
@@ -348,7 +348,7 @@ fn number_inverse_lerp_keeps_interpreter_fallback() {
     .expect("compile Number inverseLerp");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Float(value, _) if value == 0.25));
 }
 
@@ -360,7 +360,7 @@ fn number_smooth_step_keeps_interpreter_fallback() {
     .expect("compile Number smoothStep");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Float(value, _) if value == 0.5));
 }
 
@@ -372,7 +372,7 @@ fn number_is_approximately_keeps_interpreter_fallback() {
     .expect("compile Number isApproximately");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
 }
 
@@ -384,7 +384,7 @@ fn number_lerp_keeps_interpreter_fallback() {
     .expect("compile Number lerp");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Float(value, _) if value == 12.5));
 }
 
@@ -396,7 +396,7 @@ fn number_remap_keeps_interpreter_fallback() {
     .expect("compile Number remap");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with Number fallback");
-    assert!(!jit.is_compiled(entry), "Number methods must remain Tier 0");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Number methods must remain Tier 0");
     assert!(matches!(interp_entry(&module), Value::Float(value, _) if value == 150.0));
 }
 

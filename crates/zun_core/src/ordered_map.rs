@@ -109,6 +109,21 @@ impl OrderedMap {
             .filter_map(|entry| entry.map(|(key, value, _)| (key, value)))
     }
 
+    /// Every string-table handle the table holds: live keys and values, and the
+    /// keys of tombstones (a deleted entry's key is still compared against by
+    /// probes, so its text must stay readable).
+    pub fn string_references(&self) -> impl Iterator<Item = u32> + '_ {
+        let live = self.entries.iter().flatten().flat_map(|(key, value, _)| {
+            [key.as_string(), value.as_string()].into_iter().flatten()
+        });
+        let dead = self
+            .tombstones
+            .iter()
+            .flatten()
+            .filter_map(|(key, _)| key.as_string());
+        live.chain(dead)
+    }
+
     pub fn rewrite_object_references(&mut self, map: impl Fn(usize) -> usize + Copy) -> usize {
         let mut rewritten = 0;
         for entry in self.entries.iter_mut().flatten() {

@@ -122,6 +122,42 @@ pub fn concat(left: &str, right: &str) -> String {
     }
 }
 
+/// [`concat`] straight into the `Rc<str>` a string value is made of, with one
+/// copy of each operand instead of two (the `String` that [`concat`] builds is
+/// copied again when it becomes an `Rc<str>`). Appending to a growing string in
+/// a loop moves every byte of the result on each step, so the second copy was
+/// half of the cost of `s = s + "x"`.
+pub fn concat_rc(left: &str, right: &str) -> std::rc::Rc<str> {
+    let merges = left
+        .chars()
+        .next_back()
+        .and_then(lone_unit)
+        .is_some_and(|u| (0xD800..0xDC00).contains(&u))
+        && right
+            .chars()
+            .next()
+            .and_then(lone_unit)
+            .is_some_and(|u| (0xDC00..0xE000).contains(&u));
+    if merges {
+        return std::rc::Rc::from(concat(left, right));
+    }
+    let mut buffer: std::rc::Rc<[std::mem::MaybeUninit<u8>]> =
+        std::rc::Rc::new_uninit_slice(left.len() + right.len());
+    let destination = std::rc::Rc::get_mut(&mut buffer)
+        .expect("a fresh allocation has one owner")
+        .as_mut_ptr()
+        .cast::<u8>();
+    // SAFETY: the buffer holds exactly `left.len() + right.len()` bytes and the
+    // two sources do not overlap it; both halves are valid UTF-8, and so is
+    // their concatenation (no surrogate pair is being merged, checked above).
+    unsafe {
+        std::ptr::copy_nonoverlapping(left.as_ptr(), destination, left.len());
+        std::ptr::copy_nonoverlapping(right.as_ptr(), destination.add(left.len()), right.len());
+        let bytes: std::rc::Rc<[u8]> = buffer.assume_init();
+        std::rc::Rc::from_raw(std::rc::Rc::into_raw(bytes) as *const str)
+    }
+}
+
 /// ECMAScript WhiteSpace or LineTerminator (note: U+0085 is not, U+FEFF is).
 pub fn is_js_space(c: char) -> bool {
     matches!(

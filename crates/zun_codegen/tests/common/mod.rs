@@ -164,3 +164,44 @@ pub fn assert_string_call_equivalent(src: &str, method: &str, args: &[CallArg], 
             .join(", ")
     );
 }
+
+/// What a test that pins a method to Tier 0 asserts once a string literal no
+/// longer keeps it there.
+///
+/// These tests were written when a method with a string literal beside almost any
+/// other opcode stayed interpreted, because the append-only string table would
+/// have leaked an entry per execution. The table is swept now, so such a method
+/// may be compiled; the guarantee that matters is that when it is, the native
+/// result equals the interpreter's, run with a sweep after every interning.
+pub fn assert_tier0_or_jit_equivalent(
+    jit: &zun_codegen::Jit,
+    module: &zun_module::Module,
+    entry: u32,
+    what: &str,
+) {
+    if !jit.is_compiled(entry) {
+        return;
+    }
+    let expected = interp_entry(module);
+    let mut heap = zun_gc::Heap::new();
+    heap.set_stress_strings(true);
+    heap.set_verify_strings(true);
+    let got = jit
+        .call_entry_with_heap(entry, &mut heap)
+        .unwrap_or_else(|error| panic!("{what}: compiled entry failed: {error:?}"));
+    let same = match (&got, &expected) {
+        (RetVal::Float(a), Value::Float(b, _)) => a == b,
+        (RetVal::Int(a), Value::Int(b, _)) => a == b,
+        (RetVal::Bool(a), Value::Bool(b)) => a == b,
+        (RetVal::Void, Value::Void) => true,
+        // A string result comes back as its table handle.
+        (RetVal::Int(handle), Value::Str(text)) => {
+            heap.try_string(*handle as u32).map(|s| s.as_str()) == Some(text.as_str())
+        }
+        _ => false,
+    };
+    assert!(
+        same,
+        "{what}: JIT {got:?} vs interpreter {expected:?} (a compiled method must agree)"
+    );
+}

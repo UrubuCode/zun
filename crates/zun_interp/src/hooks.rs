@@ -47,6 +47,11 @@ pub trait CallHook {
     /// frame snapshots, to the interpreter's precise root set.
     fn append_roots(&self, _roots: &mut Vec<zun_gc::Obj>) {}
 
+    /// Append the string-table handles retained by a tiering backend (OSR frame
+    /// snapshots hold interpreter values, which can carry a handle) to the
+    /// string sweep's roots.
+    fn append_string_roots(&self, _out: &mut Vec<u32>) {}
+
     /// Rewrite managed references retained by deferred tiering state after a
     /// compacting collection. Implementations that retain no snapshots can
     /// keep the default no-op.

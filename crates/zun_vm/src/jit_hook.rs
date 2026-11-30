@@ -416,13 +416,22 @@ impl<'a> JitHook<'a> {
         let Some(kinds) = jit.osr_param_kinds(id) else {
             return OsrLoop::Rejected;
         };
-        // Scalars plus managed objects/arrays. Input objects are rooted by
+        // Scalars, managed objects/arrays and strings. Input objects are rooted by
         // `call_osr_loop_packed`, and the loop frame's stack maps cover
-        // allocations inside the loop. Strings and functions stay interpreted.
+        // allocations inside the loop. A string local is a handle: the packed
+        // buffers are scanned conservatively and the loop's frames are on the
+        // native stack, so the string sweep keeps it alive (it used to stay
+        // interpreted because every string result leaked a table entry).
+        // Functions stay interpreted: a closure does not fit one packed word.
         if !kinds.iter().all(|k| {
             matches!(
                 k,
-                JitKind::Num(_) | JitKind::Bool | JitKind::Object | JitKind::Array | JitKind::Other
+                JitKind::Num(_)
+                    | JitKind::Bool
+                    | JitKind::Object
+                    | JitKind::Array
+                    | JitKind::String
+                    | JitKind::Other
             )
         }) {
             return OsrLoop::Rejected;
@@ -486,6 +495,23 @@ impl CallHook for JitHook<'_> {
         // propagated out, and the interpreter now resumes throwing it.
         crate::jit_bridge::take_pending_exception()
             .map(|handle| Value::Object(unsafe { zun_gc::Obj::from_addr(handle as *mut u64) }))
+    }
+
+    fn append_string_roots(&self, out: &mut Vec<u32>) {
+        // A snapshot is a copy of interpreter values, which can carry a handle.
+        // `try_borrow`: a sweep taken while a snapshot is being pushed cannot
+        // vouch for it, and the push itself interns nothing.
+        if let Ok(snapshots) = self.osr_snapshots.try_borrow() {
+            for snapshot in snapshots.iter() {
+                for value in snapshot.stack.iter().chain(snapshot.locals.iter()) {
+                    if let Value::Any(any) = value {
+                        if let Some(handle) = any.as_string() {
+                            out.push(handle);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn append_roots(&self, roots: &mut Vec<zun_gc::Obj>) {

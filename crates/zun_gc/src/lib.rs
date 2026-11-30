@@ -76,7 +76,17 @@ pub use static_store::{
     STATIC_SLOT_SET, STATIC_SLOT_SIZE, STATIC_SLOT_STATE_OFFSET, STATIC_SLOT_TAG_OFFSET,
 };
 mod static_store;
-mod strings;
+pub(crate) mod strings;
+mod string_roots;
+pub use string_roots::{
+    string_sweep_inhibited, ConservativeRangeScope, StringRootAppend, StringRootScope,
+    StringSweepInhibit,
+};
+pub use stack_scan::STACK_SCAN_SUPPORTED;
+pub use strings::StringSweepStats;
+mod stack_scan;
+mod string_sweep;
+mod string_trace;
 mod typed_views;
 mod value_ops;
 mod weak;
@@ -261,7 +271,7 @@ pub struct Heap {
     /// by an allocation site that forgot to report itself.
     allocations: usize,
     /// Interned strings, referenced from field slots by index.
-    strings: Vec<zun_core::ZStr>,
+    strings: strings::StringTable,
     /// Symbols belong to this heap/isolate and never share identity globally.
     symbols: zun_core::SymbolRegistry,
     /// Weak references are cleared after marking and never keep targets alive.
@@ -279,6 +289,12 @@ pub struct Heap {
     records: Vec<Record>,
     /// Reference-field layouts published by the active module/JIT boundary.
     reference_slots: HashMap<u32, std::rc::Rc<[usize]>>,
+    /// String-field layouts (slots holding a string-table handle) published by
+    /// the same boundary. A type with no entry is scanned conservatively by the
+    /// string sweep: every field word is a candidate handle.
+    string_slots: HashMap<u32, std::rc::Rc<[usize]>>,
+    /// Keys of the module layouts already merged into `string_slots`.
+    string_layout_keys: HashSet<u64>,
     /// Allocations since the last native safepoint collection.
     native_allocations: usize,
     /// Young native safepoint collections since the last native compaction.
@@ -1576,3 +1592,5 @@ mod barrier_tests;
 mod policy_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod string_sweep_tests;

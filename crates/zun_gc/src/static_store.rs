@@ -180,6 +180,12 @@ impl StaticStore {
         self.values().filter_map(|value| value.as_object())
     }
 
+    /// Handles of every string the store holds (the string counterpart of
+    /// [`Self::object_references`]; both read the same `values`).
+    pub(crate) fn string_references(&self) -> impl Iterator<Item = u32> + '_ {
+        self.values().filter_map(|value| value.as_string())
+    }
+
     /// Rewrite every stored object reference through `map`; counts the changes.
     pub(crate) fn rewrite_object_references(&mut self, map: impl Fn(usize) -> usize) -> usize {
         let mut rewritten = 0;

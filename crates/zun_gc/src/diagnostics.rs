@@ -25,11 +25,26 @@ impl Heap {
         self.records.len()
     }
 
-    /// Number of entries in the interned-string table, including handles no
-    /// longer referenced by anything: the table is append-only (see
-    /// `intern_string`), so this only grows.
+    /// Number of slots in the interned-string table, allocated or free. Slots
+    /// are reused after a string sweep, so this stops growing once the live
+    /// set stabilizes; see [`Heap::string_live_count`] for the allocated ones.
     pub fn string_table_len(&self) -> usize {
-        self.strings.len()
+        self.strings.slot_count()
+    }
+
+    /// Number of string slots currently allocated (not freed by a sweep).
+    pub fn string_live_count(&self) -> usize {
+        self.strings.live_count()
+    }
+
+    /// Accounted bytes of the allocated string slots.
+    pub fn string_live_bytes(&self) -> usize {
+        self.strings.live_bytes()
+    }
+
+    /// String sweeps this heap has run.
+    pub fn string_sweep_count(&self) -> u64 {
+        self.strings.sweeps()
     }
 
     /// Objects allocated since the last collection. A safepoint reads this to

@@ -64,6 +64,9 @@ pub struct TypeSystem {
     /// and must be traced, precomputed once. The GC's per-object mark callback
     /// returns a cheap `Rc` clone of this instead of rebuilding the list.
     reference_slots_by_type: Vec<Rc<[usize]>>,
+    /// Slots holding an interned-string handle, per type (the string sweep's
+    /// counterpart of `reference_slots_by_type`).
+    string_slots_by_type: Vec<Rc<[usize]>>,
 }
 
 /// Immutable load-time binding for the types supplied by `zun:core`.
@@ -216,11 +219,24 @@ impl TypeSystem {
                 Rc::from(slots)
             })
             .collect();
+        let string_slots_by_type = types
+            .iter()
+            .map(|descriptor| {
+                let slots: Vec<usize> = descriptor
+                    .fields
+                    .iter()
+                    .filter(|field| matches!(JitKind::from_byte(field.kind), JitKind::String))
+                    .map(|field| field.slot)
+                    .collect();
+                Rc::from(slots)
+            })
+            .collect();
         Ok(Self {
             types,
             fields: field_index,
             method_slots,
             reference_slots_by_type,
+            string_slots_by_type,
         })
     }
 
@@ -243,6 +259,17 @@ impl TypeSystem {
         type_rid
             .checked_sub(1)
             .and_then(|rid| self.reference_slots_by_type.get(rid as usize))
+            .cloned()
+            .unwrap_or_else(|| Rc::from(Vec::new()))
+    }
+
+    /// Object slots whose values are string-table handles. A handle is an
+    /// index, not an address, so these are never traced or rewritten; the string
+    /// sweep reads them to keep the strings alive.
+    pub fn string_slots(&self, type_rid: u32) -> Rc<[usize]> {
+        type_rid
+            .checked_sub(1)
+            .and_then(|rid| self.string_slots_by_type.get(rid as usize))
             .cloned()
             .unwrap_or_else(|| Rc::from(Vec::new()))
     }
