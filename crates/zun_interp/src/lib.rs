@@ -6,6 +6,7 @@
 //! the `print` builtin writes through a pluggable [`Output`] sink so tests can
 //! capture it.
 
+mod builtin_proto_cache;
 mod builtins;
 mod call_rest;
 mod collections;

@@ -5,6 +5,9 @@ use std::cell::Cell;
 
 thread_local! {
     static CURRENT_HEAP: Cell<*mut Heap> = const { Cell::new(std::ptr::null_mut()) };
+    /// Bumped whenever the current heap changes (a scope is entered or left),
+    /// so a cache of heap-owned addresses can tell it belongs to another heap.
+    static HEAP_EPOCH: Cell<u64> = const { Cell::new(1) };
     /// Chunk-pointer table of the current heap's static store (null with no
     /// heap). JIT code embeds this cell's address and loads the table through it
     /// on every inline static access, so compiled code is never bound to one
@@ -23,6 +26,7 @@ impl HeapScope {
     /// `heap` must remain valid and unmoved until this guard is dropped.
     pub unsafe fn enter(heap: *mut Heap) -> Self {
         let prev = CURRENT_HEAP.with(|cell| cell.replace(heap));
+        bump_heap_epoch();
         set_current_statics(heap);
         Self { prev }
     }
@@ -31,6 +35,7 @@ impl HeapScope {
 impl Drop for HeapScope {
     fn drop(&mut self) {
         CURRENT_HEAP.with(|cell| cell.set(self.prev));
+        bump_heap_epoch();
         set_current_statics(self.prev);
     }
 }
@@ -69,4 +74,15 @@ pub fn with_current_heap<R>(f: impl FnOnce(&Heap) -> R) -> R {
 pub fn current_heap_ptr() -> Option<*mut Heap> {
     let ptr = CURRENT_HEAP.with(|cell| cell.get());
     (!ptr.is_null()).then_some(ptr)
+}
+
+fn bump_heap_epoch() {
+    HEAP_EPOCH.with(|epoch| epoch.set(epoch.get() + 1));
+}
+
+/// Identifies the current heap registration: it changes every time a
+/// [`HeapScope`] is entered or dropped on this thread, so two different heaps
+/// (even ones reusing an address) never share a value while one is current.
+pub fn current_heap_epoch() -> u64 {
+    HEAP_EPOCH.with(|epoch| epoch.get())
 }

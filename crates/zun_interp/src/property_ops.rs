@@ -691,9 +691,35 @@ impl Interp<'_> {
     }
 
     /// The lazily-created real `Builtin.prototype` object of a builtin class
+    /// descriptor `token`, memoized per heap (see [`crate::builtin_proto_cache`]).
+    ///
+    /// Cached: the `Object` branch (the realm singleton) and the general
+    /// `$builtinProto#token` branch, both idempotent -- once created the object
+    /// is stored on the global and every later call returns it. NOT cached: the
+    /// `Error` family, whose answer is a prelude class prototype resolved
+    /// through this interpreter's module (`error_family_rid`), so it is
+    /// per-module and could differ between an early call and a later one.
+    pub(crate) fn builtin_prototype_object(&self, token: u32) -> zun_gc::Obj {
+        use crate::builtin_proto_cache::{get, put, Lookup};
+        match get(token) {
+            Lookup::Hit(proto) => proto,
+            Lookup::Uncacheable => self.builtin_prototype_object_uncached(token),
+            Lookup::Miss => {
+                let proto = self.builtin_prototype_object_uncached(token);
+                let error_family = zun_gc::with_current_heap_mut(|heap| {
+                    crate::intrinsic_meta::builtin_class_name_in(heap, token)
+                        .is_some_and(|name| crate::intrinsic_meta::is_error_family(&name))
+                });
+                put(token, (!error_family).then_some(proto));
+                proto
+            }
+        }
+    }
+
+    /// The lazily-created real `Builtin.prototype` object of a builtin class
     /// descriptor `token`: a plain dynamic object anchored (non-enumerable) on
     /// the realm global so it is rooted and identity-stable.
-    pub(crate) fn builtin_prototype_object(&self, token: u32) -> zun_gc::Obj {
+    pub(crate) fn builtin_prototype_object_uncached(&self, token: u32) -> zun_gc::Obj {
         // `Object.prototype` IS the realm's root prototype singleton -- the
         // object the typed fold answers with and the one
         // `Object.getPrototypeOf({})` returns. Building a separate one here

@@ -38,7 +38,7 @@ mod heap_context;
 mod native_roots;
 mod runtime_alloc;
 mod stack_maps;
-pub use heap_context::{current_heap_ptr, static_table_cell_addr, with_current_heap, with_current_heap_mut, HeapScope};
+pub use heap_context::{current_heap_epoch, current_heap_ptr, static_table_cell_addr, with_current_heap, with_current_heap_mut, HeapScope};
 pub use native_roots::{
     append_native_roots, rewrite_native_roots, ExternalRootAppend, ExternalRootRewrite,
     ExternalRootScope, RootArray, RootCarrier, Rooted,
