@@ -157,6 +157,11 @@ pub struct BridgeConfig {
 /// takes the pending exception instead of resuming.
 pub const OSR_THROW: u64 = u64::MAX;
 
+/// The value the pending-exception slot holds while an uncatchable fault is pending:
+/// nonzero so every compiled post-call check unwinds, and never an object address, so
+/// no handler claims it. Anything above it is a thrown object's address.
+pub const PENDING_FAULT_SENTINEL: u64 = 1;
+
 pub struct Jit {
     module: JITModule,
     func_ids: HashMap<u32, FuncId>,

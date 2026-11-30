@@ -17,6 +17,8 @@ mod extension_hook;
 mod ffi;
 mod jit_bridge;
 mod jit_hook;
+#[cfg(test)]
+mod jit_exception_tests;
 mod native_hook;
 mod promise;
 mod verify_module;

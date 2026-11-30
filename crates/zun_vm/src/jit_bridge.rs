@@ -227,17 +227,59 @@ thread_local! {
 
 /// The value the pending-exception slot holds while a fault is pending: nonzero so the
 /// compiled post-call checks unwind, and never a valid object handle.
-const FAULT_SENTINEL: u64 = 1;
+const FAULT_SENTINEL: u64 = zun_codegen::PENDING_FAULT_SENTINEL;
 
 /// Record a thrown object handle as the pending exception (set by the bridge
 /// wrapper when a bridged callee throws).
 pub(crate) fn set_pending_exception(handle: u64) {
+    root_pending_slot();
     PENDING_EXCEPTION.with(|slot| slot.set(handle));
+}
+
+thread_local! {
+    /// Whether this thread's pending-exception slot is registered as a GC root.
+    static PENDING_ROOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Register the pending-exception slot with the collector, once per thread.
+///
+/// The slot holds the thrown object's *address* while the exception is pending,
+/// and the collector moves objects, so it is both a root and a word to rewrite.
+/// [`FAULT_SENTINEL`] is not an address and is skipped by both callbacks. The
+/// registration lives as long as the thread (the slot is a thread-local, so its
+/// address is stable), which is why the scope is forgotten instead of stored.
+pub(crate) fn root_pending_slot() {
+    if PENDING_ROOTED.with(|rooted| rooted.replace(true)) {
+        return;
+    }
+    unsafe fn append(owner: *mut (), roots: &mut Vec<zun_gc::Obj>) {
+        // SAFETY: `owner` is the thread-local slot word, valid for the thread's life.
+        let word = unsafe { *(owner as *const u64) };
+        if word > FAULT_SENTINEL {
+            // SAFETY: a nonzero, non-sentinel slot word is a live object's address.
+            roots.push(unsafe { zun_gc::Obj::from_addr(word as *mut u64) });
+        }
+    }
+    unsafe fn rewrite(owner: *mut (), relocation: &zun_gc::RelocationMap) {
+        let slot = owner as *mut u64;
+        // SAFETY: as in `append`; nothing else accesses the slot during a collection.
+        let word = unsafe { *slot };
+        if word > FAULT_SENTINEL {
+            // SAFETY: as above.
+            unsafe { *slot = relocation.relocate_address(word as usize) as u64 };
+        }
+    }
+    let owner = PENDING_EXCEPTION.with(|slot| slot.as_ptr()).cast::<()>();
+    // SAFETY: the slot outlives every collection on this thread, and only this
+    // thread's compiled code and bridge write it, never during a collection.
+    let scope = unsafe { zun_gc::ExternalRootScope::enter(owner, append, rewrite) };
+    std::mem::forget(scope);
 }
 
 /// Address of the per-thread pending-exception slot, for the JIT to load after a
 /// call. Stable for the thread's life; the JIT runs on the thread that built it.
 pub(crate) fn pending_slot_addr() -> u64 {
+    root_pending_slot();
     PENDING_EXCEPTION.with(|slot| slot.as_ptr() as u64)
 }
 
@@ -1061,5 +1103,36 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.status, STATUS_RETURNED);
         assert_eq!(f64::from_bits(outcome.packed), 15.0);
+    }
+
+    /// A pending exception survives a collection that moves it: the slot is a GC
+    /// root (the object is not reclaimed) and is rewritten to the new address.
+    /// The fault sentinel in the same slot is not an object and is left alone.
+    #[test]
+    fn a_pending_exception_is_rooted_and_rewritten_when_the_collector_moves_it() {
+        let mut heap = zun_gc::Heap::new();
+        let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
+        let object = heap.alloc(1, 0);
+        let old_address = object.addr() as u64;
+        set_pending_exception(old_address);
+        let mut roots = Vec::new();
+
+        let result = unsafe {
+            heap.collect_and_compact_with_native_frames(&mut roots, &|_| std::rc::Rc::from(Vec::new()), &[])
+        };
+
+        assert_eq!(result.reclaimed_objects, 0, "the pending exception must keep its object alive");
+        assert_eq!(result.moved_objects, 1);
+        let moved = take_pending_exception().expect("still pending");
+        assert_ne!(moved, old_address, "the slot must follow the moved object");
+        assert_eq!(unsafe { zun_gc::Obj::from_addr(moved as *mut u64) }.type_rid(), 1);
+        assert_eq!(heap.live_count(), 1);
+
+        set_pending_exception(FAULT_SENTINEL);
+        let result = unsafe {
+            heap.collect_and_compact_with_native_frames(&mut roots, &|_| std::rc::Rc::from(Vec::new()), &[])
+        };
+        assert_eq!(result.reclaimed_objects, 1, "the object is now unreachable");
+        assert_eq!(take_pending_exception(), Some(FAULT_SENTINEL));
     }
 }

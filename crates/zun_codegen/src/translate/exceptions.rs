@@ -16,15 +16,37 @@ impl Translator<'_> {
         offset_of_index: &[usize],
         index_of_offset: &BTreeMap<usize, usize>,
     ) -> Result<(), String> {
-        // Same-frame throw: branch to the innermost enclosing
-        // catch-all handler (smallest region, as the interpreter
-        // picks), carrying only the thrown value — the interpreter
-        // clears the operand stack and pushes the exception before
-        // entering the handler, so the catch block starts with just
-        // it. `exception_regions_jit_safe` guarantees an enclosing
-        // handler exists and the thrown value is a representable kind.
-        let (exc, exc_kind) = stack.pop().ok_or("throw operand")?;
+        let Some((exc, exc_kind)) = stack.pop() else {
+            // Only unreachable code reaches a `throw`/`rethrow` with nothing on the stack (the
+            // verifier guarantees a reachable one has its operand): `rethrow` after a
+            // `return` in a `finally` is the usual case. The block needs a terminator.
+            let exit = self.exc_exit_block();
+            self.builder.ins().jump(exit, &[]);
+            return Ok(());
+        };
         let throw_off = offset_of_index[i];
+        if self.bridge_enabled {
+            // `throw` and `rethrow` both route from their own pc, exactly as Tier 0's
+            // `op_throw`/`op_rethrow` do through `route_exception`. The value is parked in
+            // the pending slot (a GC root, rewritten when the object moves) and the
+            // shared dispatch picks the handler.
+            if exc_kind != JitKind::Object {
+                return Err("throw of a value that is not an object".into());
+            }
+            self.builder.declare_value_needs_stack_map(exc);
+            let addr = self
+                .builder
+                .ins()
+                .iconst(types::I64, self.pending_slot_addr as i64);
+            self.builder
+                .ins()
+                .store(MemFlags::trusted(), exc, addr, 0);
+            return self.emit_dispatch(block_sigs, exc, throw_off, index_of_offset, false, false);
+        }
+        // No bridge (no pending slot): a same-frame throw branches to the innermost
+        // enclosing handler (smallest region, as the interpreter picks), carrying only
+        // the thrown value — the interpreter clears the operand stack and pushes the
+        // exception before entering the handler. Eligibility guarantees one exists.
         let handler = self
             .handlers
             .iter()
@@ -43,6 +65,129 @@ impl Translator<'_> {
         }
         let args = self.thread_edge(block_sigs, target, &[(exc, exc_kind)]);
         self.builder.ins().jump(target, &args);
+        Ok(())
+    }
+
+    /// The handlers whose protected interval contains `offset`, in the order Tier 0
+    /// tries them: the smallest interval first, ties in table order (`min_by_key`
+    /// returns the first minimum, and the sort is stable).
+    pub(crate) fn enclosing_handlers(&self, offset: usize) -> Vec<zun_module::ExceptionHandler> {
+        let mut found: Vec<_> = self
+            .handlers
+            .iter()
+            .filter(|h| (h.try_start as usize) <= offset && offset < h.try_end as usize)
+            .copied()
+            .collect();
+        found.sort_by_key(|h| h.try_end - h.try_start);
+        found
+    }
+
+    /// Give every handler's entry block its `[exception]` signature up front, so a
+    /// handler no edge reaches (nothing in its region can raise) is still a
+    /// well-formed block.
+    pub(crate) fn declare_handler_blocks(
+        &mut self,
+        block_sigs: &mut HashMap<Block, Vec<JitKind>>,
+        index_of_offset: &BTreeMap<usize, usize>,
+    ) -> Result<(), String> {
+        if !self.bridge_enabled {
+            return Ok(());
+        }
+        let starts: Vec<usize> = self.handlers.iter().map(|h| h.handler_start as usize).collect();
+        for start in starts {
+            let &idx = index_of_offset
+                .get(&start)
+                .ok_or("handler start not on an instruction boundary")?;
+            let Some(&block) = self.blocks.get(&idx) else {
+                continue;
+            };
+            if let std::collections::hash_map::Entry::Vacant(e) = block_sigs.entry(block) {
+                let param = self.builder.append_block_param(block, types::I64);
+                self.builder.declare_value_needs_stack_map(param);
+                e.insert(vec![JitKind::Object]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Route the exception in `pending` (an object address, nonzero) raised at IL
+    /// `offset`, ending the current block. The enclosing handlers are tried in Tier 0's
+    /// order: a catch-all or `finally` takes it unconditionally, a typed catch asks
+    /// `zun_jit_route_pending` (the shared base-chain walk), and a handler that does not
+    /// match falls to the next. A taken handler clears the pending slot and receives the
+    /// object as its only stack entry; with none, the throw stays pending and the frame
+    /// takes its exceptional exit. `maybe_fault`: the slot may hold the fault sentinel,
+    /// which no handler claims.
+    pub(crate) fn emit_dispatch(
+        &mut self,
+        block_sigs: &mut HashMap<Block, Vec<JitKind>>,
+        pending: Value,
+        offset: usize,
+        index_of_offset: &BTreeMap<usize, usize>,
+        maybe_fault: bool,
+        from_null: bool,
+    ) -> Result<(), String> {
+        let candidates = self.enclosing_handlers(offset);
+        let exit = if from_null {
+            self.null_exit_block()
+        } else {
+            self.exc_exit_block()
+        };
+        if candidates.is_empty() {
+            self.builder.ins().jump(exit, &[]);
+            return Ok(());
+        }
+        self.builder.declare_value_needs_stack_map(pending);
+        if maybe_fault {
+            let sentinel = self
+                .builder
+                .ins()
+                .iconst(types::I64, crate::PENDING_FAULT_SENTINEL as i64);
+            let is_object = self
+                .builder
+                .ins()
+                .icmp(IntCC::UnsignedGreaterThan, pending, sentinel);
+            let go = self.builder.create_block();
+            self.builder.ins().brif(is_object, go, &[], exit, &[]);
+            self.builder.switch_to_block(go);
+        }
+        for handler in candidates {
+            let &idx = index_of_offset
+                .get(&(handler.handler_start as usize))
+                .ok_or("handler start not on an instruction boundary")?;
+            let target = *self.blocks.get(&idx).ok_or("handler block missing")?;
+            let unconditional =
+                handler.kind == zun_module::HandlerKind::Finally || handler.catch_type.is_none();
+            if unconditional {
+                let addr = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, self.pending_slot_addr as i64);
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                self.builder
+                    .ins()
+                    .store(MemFlags::trusted(), zero, addr, 0);
+                let args = self.thread_edge(block_sigs, target, &[(pending, JitKind::Object)]);
+                self.builder.ins().jump(target, &args);
+                return Ok(());
+            }
+            let catch_rid = handler.catch_type.map_or(0, |token| token.rid());
+            let fref = self.route_pending_fref();
+            let crid = self.builder.ins().iconst(types::I64, catch_rid as i64);
+            let call = self.builder.ins().call(fref, &[crid]);
+            let caught = self.builder.inst_results(call)[0];
+            self.builder.declare_value_needs_stack_map(caught);
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            let hit_flag = self.builder.ins().icmp(IntCC::NotEqual, caught, zero);
+            let hit = self.builder.create_block();
+            let miss = self.builder.create_block();
+            self.builder.ins().brif(hit_flag, hit, &[], miss, &[]);
+            self.builder.switch_to_block(hit);
+            let args = self.thread_edge(block_sigs, target, &[(caught, JitKind::Object)]);
+            self.builder.ins().jump(target, &args);
+            self.builder.switch_to_block(miss);
+        }
+        self.builder.ins().jump(exit, &[]);
         Ok(())
     }
 
@@ -147,59 +292,23 @@ impl Translator<'_> {
             .iconst(types::I64, self.pending_slot_addr as i64);
         let zero = self.builder.ins().iconst(types::I64, 0);
 
-        // The innermost protected region enclosing this call, if any (smallest,
-        // matching the interpreter's handler selection).
-        let handler = self
-            .handlers
-            .iter()
-            .filter(|h| (h.try_start as usize) <= call_offset && call_offset < h.try_end as usize)
-            .min_by_key(|h| h.try_end - h.try_start)
-            .copied();
-
-        if let Some(handler) = handler {
-            // Routed path: ask the runtime whether a pending throw is caught here.
-            let catch_rid = handler.catch_type.map_or(0, |token| token.rid());
-            let fref = self.route_pending_fref();
-            let crid = self.builder.ins().iconst(types::I64, catch_rid as i64);
-            let call = self.builder.ins().call(fref, &[crid]);
-            let caught = self.builder.inst_results(call)[0];
-            self.builder.declare_value_needs_stack_map(caught);
-            let caught_nz = self.builder.ins().icmp(IntCC::NotEqual, caught, zero);
-            let catch_prep = self.builder.create_block();
-            let after_route = self.builder.create_block();
-            self.builder
-                .ins()
-                .brif(caught_nz, catch_prep, &[], after_route, &[]);
-
-            // Caught: branch to the catch block with the thrown object (the catch
-            // body begins with just the exception, as for a same-frame `throw`).
-            self.builder.switch_to_block(catch_prep);
-            let &target_idx = index_of_offset
-                .get(&(handler.handler_start as usize))
-                .ok_or("handler start not on an instruction boundary")?;
-            let catch_block = *self
-                .blocks
-                .get(&target_idx)
-                .ok_or("handler block missing")?;
-            let catch_args =
-                self.thread_edge(block_sigs, catch_block, &[(caught, JitKind::Object)]);
-            self.builder.ins().jump(catch_block, &catch_args);
-
-            // Not caught here (or no pending): a still-set slot propagates out.
-            self.builder.switch_to_block(after_route);
+        if !self.enclosing_handlers(call_offset).is_empty() {
+            // Inside a protected region: a pending throw (rare, so the block is cold)
+            // goes to the dispatch, which picks the handler as Tier 0 would.
             let pending = self
                 .builder
                 .ins()
                 .load(types::I64, MemFlags::trusted(), addr, 0);
-            let still = self.builder.ins().icmp(IntCC::NotEqual, pending, zero);
+            let is_pending = self.builder.ins().icmp(IntCC::NotEqual, pending, zero);
+            let dispatch = self.builder.create_block();
+            self.builder.set_cold_block(dispatch);
             let cont = self.builder.create_block();
             let args = self.thread_edge(block_sigs, cont, stack);
-            let exc = if from_null {
-                self.null_exit_block()
-            } else {
-                self.exc_exit_block()
-            };
-            self.builder.ins().brif(still, exc, &[], cont, &args);
+            self.builder
+                .ins()
+                .brif(is_pending, dispatch, &[], cont, &args);
+            self.builder.switch_to_block(dispatch);
+            self.emit_dispatch(block_sigs, pending, call_offset, index_of_offset, true, from_null)?;
             self.builder.switch_to_block(cont);
             *stack = self.rebuild_stack(block_sigs, cont);
             return Ok(());

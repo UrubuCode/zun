@@ -476,7 +476,7 @@ fn find_leaders(
                     leaders.insert(i + 1);
                 }
             }
-            Opcode::Ret | Opcode::Throw
+            Opcode::Ret | Opcode::Throw | Opcode::Rethrow
                 // `throw` lowers to a branch to the catch block, so it ends its
                 // block like `ret`: the next instruction begins a new one.
                 if i + 1 < instrs.len() => {
@@ -663,6 +663,7 @@ impl Translator<'_> {
         // filled lazily by `thread_edge` on the first edge into a block.
         let mut block_sigs: HashMap<Block, Vec<JitKind>> = HashMap::new();
         let mut builtin_ids: HashMap<&'static str, FuncId> = HashMap::new();
+        self.declare_handler_blocks(&mut block_sigs, index_of_offset)?;
 
         let (lo, hi) = self.run_range;
         for (i, instr) in instrs.iter().enumerate().take(hi).skip(lo) {
@@ -1125,7 +1126,7 @@ impl Translator<'_> {
                 }
                 Opcode::LoadStatic => self.op_load_static(instr, &mut stack)?,
                 Opcode::StoreStatic => self.op_store_static(instr, &mut stack)?,
-                Opcode::Throw => self.op_throw(
+                Opcode::Throw | Opcode::Rethrow => self.op_throw(
                     i,
                     &mut stack,
                     &mut block_sigs,
@@ -1162,6 +1163,7 @@ impl Translator<'_> {
                 Opcode::Branch
                     | Opcode::Ret
                     | Opcode::Throw
+                    | Opcode::Rethrow
                     | Opcode::BranchTrue
                     | Opcode::BranchFalse
             ) {
@@ -1304,7 +1306,7 @@ pub(crate) enum Cmp {
 fn terminated(instrs: &[zun_il::Instruction], i: usize) -> bool {
     matches!(
         instrs[i - 1].opcode,
-        Opcode::Branch | Opcode::Ret | Opcode::BranchTrue | Opcode::BranchFalse | Opcode::Throw
+        Opcode::Branch | Opcode::Ret | Opcode::BranchTrue | Opcode::BranchFalse | Opcode::Throw | Opcode::Rethrow
     )
 }
 

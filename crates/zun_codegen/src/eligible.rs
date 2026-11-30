@@ -105,10 +105,11 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
             // kind must be JIT-representable (checked in `instr_fields_ok`).
             | Opcode::LoadStatic
             | Opcode::StoreStatic
-            // Explicit `throw`: lowered as a same-frame branch to the catch
-            // handler. `exception_regions_jit_safe` gates the surrounding method
-            // so the throw is always routed to an in-frame catch-all.
+            // `throw` / `rethrow`: park the object in the pending slot and branch to the
+            // dispatch of the enclosing handlers. `exception_regions_jit_safe` gates the
+            // surrounding method.
             | Opcode::Throw
+            | Opcode::Rethrow
             // First-class function reference + indirect call. Only reachable
             // transiently (a no-closure `LoadFunction` immediately invoked); both
             // require a bridge (checked in `eligible_impl`), and `CallIndirect`
@@ -195,6 +196,62 @@ fn try_region_op_allowed(op: Opcode) -> bool {
     )
 }
 
+/// Upper bounds on the exception structure a method may have and still compile. The
+/// corpus tops out at 61 handler records and nesting depth 3; these sit well above that,
+/// and a method past them stays on Tier 0 rather than growing the dispatch code.
+const MAX_HANDLER_RECORDS: usize = 128;
+const MAX_TRY_NESTING: usize = 8;
+
+/// Whether a method's exception regions can run in compiled code through the
+/// pending-exception channel (the bridge is available).
+///
+/// A throw becomes "park the object in the pending slot, branch to the dispatch of the
+/// enclosing handlers", and a call or a null dereference already leaves its exception
+/// there, so any number of `catch`/`finally` handlers, nested, typed or catch-all, are
+/// plain control flow. The channel carries objects only, so a `throw` must follow a
+/// `new` (a thrown value that is not provably an object keeps the method on Tier 0). Inside a
+/// protected interval an operation must also be one whose failures reach the handler: a
+/// call or a null dereference raises through the channel, but the operations in
+/// `may_raise_unsignalled` raise a catchable error in Tier 0 that compiled code cannot
+/// signal, so a handler around one would stop catching it.
+fn pending_channel_rejection(
+    body: &zun_module::MethodBody<'_>,
+    instrs: &[zun_il::Instruction],
+) -> Option<String> {
+    if body.handlers.len() > MAX_HANDLER_RECORDS {
+        return Some(format!("{} handler records", body.handlers.len()));
+    }
+    let mut intervals: Vec<(u32, u32)> =
+        body.handlers.iter().map(|h| (h.try_start, h.try_end)).collect();
+    intervals.sort_unstable();
+    intervals.dedup();
+    let depth = intervals
+        .iter()
+        .map(|a| intervals.iter().filter(|b| b.0 <= a.0 && a.1 <= b.1).count())
+        .max()
+        .unwrap_or(0);
+    if depth > MAX_TRY_NESTING {
+        return Some(format!("try nesting {depth}"));
+    }
+    let mut offset = 0usize;
+    let mut prev_new = false;
+    for instr in instrs {
+        let in_try = body
+            .handlers
+            .iter()
+            .any(|h| (h.try_start as usize) <= offset && offset < h.try_end as usize);
+        if instr.opcode == Opcode::Throw && !prev_new {
+            return Some("throw of a value that is not a fresh object".into());
+        }
+        if in_try && may_raise_unsignalled(instr) {
+            return Some(format!("{:?} in a protected region", instr.opcode));
+        }
+        prev_new = instr.opcode == Opcode::NewObj;
+        offset += instr.encoded_len();
+    }
+    None
+}
+
 /// Whether a method's exception regions are limited to the same-frame slice the
 /// typed JIT can lower. The conditions guarantee a `throw` always lands in this
 /// frame's catch, so it compiles to a plain branch with no cross-frame unwinding:
@@ -215,6 +272,14 @@ fn exception_regions_jit_safe(
     instrs: &[zun_il::Instruction],
     bridge_available: bool,
 ) -> bool {
+    if bridge_available {
+        return pending_channel_rejection(body, instrs).is_none();
+    }
+    // Without the pending-exception channel only the single same-frame typed catch
+    // below is lowerable (a `rethrow` always needs the channel).
+    if instrs.iter().any(|i| i.opcode == Opcode::Rethrow) {
+        return false;
+    }
     if body.handlers.len() != 1 {
         return false;
     }
@@ -1967,10 +2032,15 @@ fn method_candidate(
     // frame, with no call-type op in the protected region). A cross-frame
     // throw — one unwound out of a callee — still needs the deferred Cranelift
     // unwinding bridge, so such methods stay on Tier 0.
-    if !body.handlers.is_empty()
+    // A `throw` needs the same gate with no handler at all: it leaves the frame through
+    // the pending-exception channel, which only exists with the bridge.
+    if (!body.handlers.is_empty() || instrs.iter().any(|i| i.opcode == Opcode::Throw))
         && !exception_regions_jit_safe(module, &body, &instrs, bridge_available)
     {
-        return Err("exception region shape (try/catch/finally)".into());
+        return Err(match pending_channel_rejection(&body, &instrs) {
+            Some(why) if bridge_available => format!("exception region shape: {why}"),
+            _ => "exception region shape (try/catch/finally)".into(),
+        });
     }
     if !body.local_kinds.iter().all(|&k| kind_supported(k)) {
         let bad = body
@@ -2313,4 +2383,18 @@ fn any_aware(op: Opcode) -> bool {
             | Opcode::StoreArray
             | Opcode::ArrayPush
     )
+}
+
+/// Operations Tier 0 can fail with a *catchable* error (a `RangeError` for a bad array
+/// length, a frozen or non-extensible array) that the lowered code does not signal
+/// through the pending-exception channel. Outside a protected region that is a known
+/// gap of those lowerings; inside one it would turn "caught" into "not raised", so a
+/// method with one in a `try` stays on Tier 0. Float and integer math builtins cannot
+/// raise; every other builtin is treated as able to.
+fn may_raise_unsignalled(instr: &zun_il::Instruction) -> bool {
+    match instr.opcode {
+        Opcode::NewArray | Opcode::StoreArray | Opcode::ArrayPush | Opcode::ArrayPop => true,
+        Opcode::CallBuiltin => !math_builtin(instr),
+        _ => false,
+    }
 }

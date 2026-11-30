@@ -47,6 +47,7 @@ zun_ilgen = { workspace = true }
 zun_sema = { workspace = true }
 zun_syntax = { workspace = true }
 zun_prelude = { workspace = true }
+zun_types = { workspace = true }
 
 [lints]
 workspace = true
