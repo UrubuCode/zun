@@ -197,15 +197,29 @@ impl<'a> Interp<'a> {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RunError> {
+        self.call_managed_routed(name, Probes::ALL, args)
+    }
+
+    /// The managed dispatch with the per-name probe decisions already made
+    /// (see [`Probes`]). A caller that has a resolved route passes its probes;
+    /// everything else goes through [`Self::call_managed_collection`], which
+    /// keeps every probe on.
+    pub(crate) fn call_managed_routed(
+        &mut self,
+        name: &str,
+        probes: Probes,
+        args: &[Value],
+    ) -> Result<Value, RunError> {
         // `recv.m?.(..)` probe: a `?`-prefixed member is called if it resolves and
         // otherwise answers `undefined`.
-        if name.starts_with("dynamicCall") {
+        let dynamic = probes.dynamic_call && name.starts_with("dynamicCall");
+        if dynamic {
             if let Some(Value::Str(member)) = args.get(1) {
                 if let Some(real) = member.strip_prefix('?') {
                     let mut stripped = args.to_vec();
                     stripped[1] = Value::Str(real.into());
                     OPTIONAL_PROBE.with(|flag| flag.set(true));
-                    let outcome = self.call_managed_collection_inner(name, &stripped);
+                    let outcome = self.call_managed_collection_inner(name, probes, &stripped);
                     OPTIONAL_PROBE.with(|flag| flag.set(false));
                     return match outcome {
                         Err(RunError::BadToken) => Ok(Value::Any(zun_core::Any::void())),
@@ -214,9 +228,9 @@ impl<'a> Interp<'a> {
                 }
             }
         }
-        let result = self.call_managed_collection_inner(name, args);
+        let result = self.call_managed_collection_inner(name, probes, args);
         // A dynamic member call that resolved to nothing is a JS TypeError.
-        if matches!(result, Err(RunError::BadToken)) && name.starts_with("dynamicCall") {
+        if matches!(result, Err(RunError::BadToken)) && dynamic {
             if let Some(Value::Str(member)) = args.get(1) {
                 let member = member.to_string();
                 if let Some(object) =
@@ -232,6 +246,7 @@ impl<'a> Interp<'a> {
     pub(super) fn call_managed_collection_inner(
         &mut self,
         name: &str,
+        probes: Probes,
         args: &[Value],
     ) -> Result<Value, RunError> {
         // The typed-array intrinsics are generated from the master table in
@@ -240,14 +255,19 @@ impl<'a> Interp<'a> {
         // rather than clamped, and whose value may be a string or a view. A
         // Buffer *is* a `Uint8Array`, so the typed-array intrinsic the checker
         // folds onto would otherwise answer -- only the brand tells them apart.
-        if name.ends_with("ArrayFill") {
+        if probes.fill && name.ends_with("ArrayFill") {
             if let Some(view) = args.first().and_then(object) {
                 if zun_gc::with_current_heap(|heap| heap.is_node_buffer(view)) {
                     return self.call_managed_collection("nodeBufferFill", args);
                 }
             }
         }
-        if let Some(result) = crate::typed_arrays::call(name, args) {
+        let typed_answer = match probes.typed {
+            TypedProbe::Never => None,
+            TypedProbe::Op(op) => Some(crate::typed_arrays::run(op, args)),
+            TypedProbe::Unknown => crate::typed_arrays::call(name, args),
+        };
+        if let Some(result) = typed_answer {
             // A view constructor the buffer cannot back (misaligned or
             // out-of-range window) is a RangeError, not a malformed call.
             if matches!(result, Err(RunError::BadToken)) && name.ends_with("ArrayNew") {
@@ -264,11 +284,13 @@ impl<'a> Interp<'a> {
             }
             return result;
         }
-        if let Some(result) = self.node_buffer_checked(name, args) {
-            return result;
-        }
-        if let Some(result) = crate::node_buffer::call(name, args) {
-            return result;
+        if probes.node_buffer {
+            if let Some(result) = self.node_buffer_checked(name, args) {
+                return result;
+            }
+            if let Some(result) = crate::node_buffer::call(name, args) {
+                return result;
+            }
         }
         if let Some(result) = self.call_typed_array_ext(name, args) {
             if matches!(result, Err(RunError::BadToken)) && name == "typedArrayTrackingNew" {
@@ -1327,4 +1349,46 @@ pub(crate) fn callback_handle(value: &Value) -> Option<zun_core::FunctionHandle>
         }
         _ => None,
     }
+}
+
+/// Which of the probes ahead of the main dispatch can ever answer a name,
+/// decided once when a builtin id is resolved (see `builtins::Route`) instead
+/// of by testing the name on every call. A probe left `true` / `Unknown` still
+/// runs exactly as before, in the same order, so every precedence survives:
+/// the Node `Buffer` brand check on `...ArrayFill` runs ahead of the typed-array
+/// intrinsic because a `Buffer` is a `Uint8Array`, and the typed-array probe
+/// runs ahead of the Node-buffer, typed-array-extension, decorator and
+/// array-integrity probes and the main dispatch.
+#[derive(Clone, Copy)]
+pub(crate) struct Probes {
+    /// The name may be a `...ArrayFill` native (the Node `Buffer` brand check).
+    pub(crate) fill: bool,
+    /// What the typed-array probe does for the name.
+    pub(crate) typed: TypedProbe,
+    /// The name may be a `nodeBuffer*` native.
+    pub(crate) node_buffer: bool,
+    /// The name may be a `dynamicCall*` native (optional-member probe).
+    pub(crate) dynamic_call: bool,
+}
+
+impl Probes {
+    /// Every probe on and nothing pre-resolved: the behaviour of a caller that
+    /// only has a name.
+    pub(crate) const ALL: Probes = Probes {
+        fill: true,
+        typed: TypedProbe::Unknown,
+        node_buffer: true,
+        dynamic_call: true,
+    };
+}
+
+/// The typed-array probe's decision for one name.
+#[derive(Clone, Copy)]
+pub(crate) enum TypedProbe {
+    /// Not resolved: parse the name.
+    Unknown,
+    /// The name is not a typed-array intrinsic.
+    Never,
+    /// The resolved typed-array operation.
+    Op(crate::typed_arrays::TypedOp),
 }

@@ -255,25 +255,65 @@ macro_rules! typed_array_dispatch {
             )+
         ];
 
+        /// The operation a typed-array intrinsic name denotes, with the element
+        /// kind folded in where it matters. Resolved once per builtin id, so a
+        /// call never re-parses the name.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum TypedOp {
+            Length,
+            ByteLength,
+            Subarray,
+            ByteOffset,
+            Buffer,
+            New(zun_core::TypedElement),
+            Get(zun_core::TypedElement),
+            Set(zun_core::TypedElement),
+            IteratorNew(zun_core::TypedElement),
+            Fill(zun_core::TypedElement),
+        }
+
+        /// The typed-array operation `name` denotes, or `None` when `name` is
+        /// not a typed-array intrinsic. This is the only place the names are
+        /// parsed; it is generated from the same table as [`NATIVES`].
+        pub(crate) fn resolve(name: &str) -> Option<TypedOp> {
+            // `length` and `byteLength` do not depend on the kind: the view
+            // knows its own element width, so they share one operation.
+            match name {
+                $(concat!($native, "Length"))|+ => Some(TypedOp::Length),
+                $(concat!($native, "ByteLength"))|+ => Some(TypedOp::ByteLength),
+                $(concat!($native, "Subarray"))|+ => Some(TypedOp::Subarray),
+                $(concat!($native, "ByteOffset"))|+ => Some(TypedOp::ByteOffset),
+                $(concat!($native, "Buffer"))|+ => Some(TypedOp::Buffer),
+                $(
+                    concat!($native, "New") => Some(TypedOp::New(zun_core::TypedElement::$variant)),
+                    concat!($native, "Get") => Some(TypedOp::Get(zun_core::TypedElement::$variant)),
+                    concat!($native, "Set") => Some(TypedOp::Set(zun_core::TypedElement::$variant)),
+                    concat!($native, "IteratorNew") => {
+                        Some(TypedOp::IteratorNew(zun_core::TypedElement::$variant))
+                    }
+                    concat!($native, "Fill") => Some(TypedOp::Fill(zun_core::TypedElement::$variant)),
+                )+
+                _ => None,
+            }
+        }
+
         /// Runs a typed-array intrinsic, or answers `None` when `name` is not
         /// one — the caller then carries on with the rest of its dispatch.
         pub(crate) fn call(name: &str, args: &[Value]) -> Option<Result<Value, RunError>> {
-            // `length` and `byteLength` do not depend on the kind: the view
-            // knows its own element width. They are matched together so the
-            // per-kind arms below are only the ones that need the kind.
-            if let Some(measure) = measurement(name, args) {
-                return Some(measure);
-            }
-            if let Some(child) = subarray(name, args) {
-                return Some(child);
-            }
-            if let Some(meta) = view_meta(name, args) {
-                return Some(meta);
-            }
-            match name {
+            Some(run(resolve(name)?, args))
+        }
+
+        /// Runs a resolved typed-array operation.
+        pub(crate) fn run(op: TypedOp, args: &[Value]) -> Result<Value, RunError> {
+            match op {
+                TypedOp::Length => measurement(args, true),
+                TypedOp::ByteLength => measurement(args, false),
+                TypedOp::Subarray => subarray(args),
+                TypedOp::ByteOffset => view_meta(args, true),
+                TypedOp::Buffer => view_meta(args, false),
                 $(
-                    concat!($native, "New") => Some(new_view(args, zun_core::TypedElement::$variant)),
-                    concat!($native, "Get") => Some((|| {
+                    TypedOp::New(zun_core::TypedElement::$variant) => new_view(args, zun_core::TypedElement::$variant),
+                    TypedOp::Get(zun_core::TypedElement::$variant) => (|| {
                         let view = object(args.first()?)?;
                         let Ok(index) = index(args.get(1)) else {
                             return Some(Value::Void);
@@ -286,8 +326,8 @@ macro_rules! typed_array_dispatch {
                         };
                         Some(ElementValue::into_value(element))
                     })()
-                    .ok_or(RunError::BadToken)),
-                    concat!($native, "Set") => Some((|| {
+                    .ok_or(RunError::BadToken),
+                    TypedOp::Set(zun_core::TypedElement::$variant) => (|| {
                         let view = object(args.first()?)?;
                         let index = index(args.get(1)).ok()?;
                         let value = <$arg as ElementValue>::from_value(args.get(2)?)?;
@@ -296,8 +336,8 @@ macro_rules! typed_array_dispatch {
                         })?;
                         Some(Value::Bool(stored))
                     })()
-                    .ok_or(RunError::BadToken)),
-                    concat!($native, "IteratorNew") => Some((|| {
+                    .ok_or(RunError::BadToken),
+                    TypedOp::IteratorNew(zun_core::TypedElement::$variant) => (|| {
                         let view = object(args.first()?)?;
                         // Read every element first (immutable borrow, no
                         // allocation), then build the backing array and its
@@ -321,8 +361,8 @@ macro_rules! typed_array_dispatch {
                         })?;
                         Some(Value::Object(iterator))
                     })()
-                    .ok_or(RunError::BadToken)),
-                    concat!($native, "Fill") => Some((|| {
+                    .ok_or(RunError::BadToken),
+                    TypedOp::Fill(zun_core::TypedElement::$variant) => (|| {
                         let view = object(args.first()?)?;
                         let value = <$arg as ElementValue>::from_value(args.get(1)?)?;
                         let begin = index(args.get(2)).ok()?;
@@ -336,19 +376,15 @@ macro_rules! typed_array_dispatch {
                         });
                         Some(Value::Bool(filled))
                     })()
-                    .ok_or(RunError::BadToken)),
+                    .ok_or(RunError::BadToken),
                 )+
-                _ => None,
             }
         }
 
         /// `subarray` for any kind: the element width it steps by is the
         /// view's own, so one arm serves them all.
-        fn subarray(name: &str, args: &[Value]) -> Option<Result<Value, RunError>> {
-            if !matches!(name, $(concat!($native, "Subarray"))|+) {
-                return None;
-            }
-            Some((|| {
+        fn subarray(args: &[Value]) -> Result<Value, RunError> {
+            (|| {
                 let view = object(args.first()?)?;
                 let begin = index(args.get(1)).ok()?;
                 let end = index(args.get(2)).ok()?;
@@ -357,45 +393,29 @@ macro_rules! typed_array_dispatch {
                 })?;
                 Some(Value::Object(child))
             })()
-            .ok_or(RunError::BadToken))
+            .ok_or(RunError::BadToken)
         }
 
-        /// `byteOffset`/`buffer` for any kind: the view carries its own byte
-        /// offset and backing-buffer handle, so one arm serves every kind.
-        fn view_meta(name: &str, args: &[Value]) -> Option<Result<Value, RunError>> {
-            enum Want { Offset, Buffer }
-            let want = match name {
-                $(concat!($native, "ByteOffset"))|+ => Want::Offset,
-                $(concat!($native, "Buffer"))|+ => Want::Buffer,
-                _ => return None,
-            };
-            Some((|| {
+        /// `byteOffset` (`want_offset`) or `buffer` for any kind: the view
+        /// carries its own byte offset and backing-buffer handle.
+        fn view_meta(args: &[Value], want_offset: bool) -> Result<Value, RunError> {
+            (|| {
                 let view = object(args.first()?)?;
-                match want {
-                    Want::Offset => {
-                        let offset = zun_gc::with_current_heap(|heap| {
-                            heap.typed_array_byte_offset(view)
-                        })?;
-                        Some(Value::Int(offset as i64, NumKind::U64))
-                    }
-                    Want::Buffer => {
-                        let buffer =
-                            zun_gc::with_current_heap(|heap| heap.typed_array_buffer(view))?;
-                        Some(Value::Object(buffer))
-                    }
+                if want_offset {
+                    let offset =
+                        zun_gc::with_current_heap(|heap| heap.typed_array_byte_offset(view))?;
+                    Some(Value::Int(offset as i64, NumKind::U64))
+                } else {
+                    let buffer = zun_gc::with_current_heap(|heap| heap.typed_array_buffer(view))?;
+                    Some(Value::Object(buffer))
                 }
             })()
-            .ok_or(RunError::BadToken))
+            .ok_or(RunError::BadToken)
         }
 
-        /// `length`/`byteLength` for any kind.
-        fn measurement(name: &str, args: &[Value]) -> Option<Result<Value, RunError>> {
-            let elements = match name {
-                $(concat!($native, "Length"))|+ => true,
-                $(concat!($native, "ByteLength"))|+ => false,
-                _ => return None,
-            };
-            Some((|| {
+        /// `length` (`elements`) or `byteLength` for any kind.
+        fn measurement(args: &[Value], elements: bool) -> Result<Value, RunError> {
+            (|| {
                 let view = object(args.first()?)?;
                 let measure = zun_gc::with_current_heap(|heap| {
                     if elements {
@@ -406,7 +426,7 @@ macro_rules! typed_array_dispatch {
                 })?;
                 Some(Value::Int(measure as i64, NumKind::U64))
             })()
-            .ok_or(RunError::BadToken))
+            .ok_or(RunError::BadToken)
         }
     };
 }
@@ -424,3 +444,22 @@ fn new_view(args: &[Value], element: zun_core::TypedElement) -> Result<Value, Ru
 }
 
 zun_core::typed_element_table!(typed_array_dispatch);
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve, NATIVES};
+
+    #[test]
+    fn every_generated_native_resolves_to_an_operation() {
+        for name in NATIVES {
+            assert!(resolve(name).is_some(), "{name} does not resolve");
+        }
+    }
+
+    #[test]
+    fn a_name_outside_the_table_resolves_to_nothing() {
+        for name in ["mapGet", "nodeBufferFill", "u8ArrayFrom", "bufferNew", ""] {
+            assert!(resolve(name).is_none(), "{name} should not resolve");
+        }
+    }
+}

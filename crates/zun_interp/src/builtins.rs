@@ -1,21 +1,57 @@
-//! Name resolution for native builtins implemented by managed runtime floors.
+//! Resolution of native builtin ids to interpreter-floor ("managed") handlers.
+//!
+//! A `CallBuiltin` carries a numeric id. The first call of an id resolves it to
+//! a [`Route`] -- the handler name, whether a `Map` / `Set` prototype patch can
+//! intercept it, and which of the probes that precede the main dispatch can
+//! ever apply to it -- and every later call indexes that record. Nothing here
+//! is a second copy of builtin knowledge: the name lists below are the
+//! interpreter's existing "which natives run on the managed floor" tables, and
+//! the typed-array operation comes from the table-generated
+//! `typed_arrays::resolve`.
 
+use super::collections::{Probes, TypedProbe};
 use super::native::{from_native_value, to_native_arg};
 use super::stack::pop_n;
 use super::{Interp, RunError, Value};
 
+/// What one managed builtin id resolves to.
+#[derive(Clone, Copy)]
+pub(crate) struct Route {
+    /// The handler name (kept for the per-family handlers and diagnostics).
+    pub(crate) name: &'static str,
+    /// `(class, member)` when a program can replace this native on a `Map` /
+    /// `Set` prototype and have the replacement win.
+    intercept: Option<(&'static str, &'static str)>,
+    /// The probes ahead of the main dispatch that can ever answer this name.
+    pub(crate) probes: Probes,
+}
+
 thread_local! {
-    static MANAGED_BUILTIN_CACHE: std::cell::RefCell<std::collections::HashMap<u32, Option<&'static str>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Routes indexed by builtin id; `None` outer = not resolved yet, `None`
+    /// inner = not a managed builtin.
+    static ROUTES: std::cell::RefCell<Vec<Option<Option<Route>>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Memoized classification of a builtin id as an interpreter-floor ("managed")
-/// native. The underlying lookups scan name tables, so doing them per call
-/// would dominate dynamic-heavy code.
-fn managed_builtin_name(id: u32) -> Option<&'static str> {
-    if let Some(hit) = MANAGED_BUILTIN_CACHE.with(|cache| cache.borrow().get(&id).copied()) {
+/// native. The underlying lookups scan name tables, so they run once per id.
+fn managed_route(id: u32) -> Option<Route> {
+    let index = id as usize;
+    if let Some(Some(hit)) = ROUTES.with(|routes| routes.borrow().get(index).copied()) {
         return hit;
     }
+    let route = resolve_route(id);
+    ROUTES.with(|routes| {
+        let mut routes = routes.borrow_mut();
+        if routes.len() <= index {
+            routes.resize(index + 1, None);
+        }
+        routes[index] = Some(route);
+    });
+    route
+}
+
+fn resolve_route(id: u32) -> Option<Route> {
     let name = managed_collection_builtin(id)
         .or_else(|| managed_buffer_builtin(id))
         .or_else(|| managed_node_buffer_builtin(id))
@@ -29,9 +65,26 @@ fn managed_builtin_name(id: u32) -> Option<&'static str> {
         .or_else(|| managed_shared_buffer_builtin(id))
         .or_else(|| managed_class_shape_builtin(id))
         .or_else(|| managed_array_ext_builtin(id))
-        .or_else(|| managed_number_builtin(id));
-    MANAGED_BUILTIN_CACHE.with(|cache| cache.borrow_mut().insert(id, name));
-    name
+        .or_else(|| managed_number_builtin(id))?;
+    let intercept = crate::property_ops::COLLECTION_METHODS
+        .iter()
+        .find(|(.., native, _, _)| *native == name)
+        .map(|(class, member, ..)| (*class, *member));
+    let probes = Probes {
+        // The Node `Buffer` brand check runs on the `...ArrayFill` natives only.
+        fill: name.ends_with("ArrayFill"),
+        // `typed_arrays::resolve` answers `Some` for exactly the typed-array
+        // intrinsics, so any other name skips that probe.
+        typed: match crate::typed_arrays::resolve(name) {
+            Some(op) => TypedProbe::Op(op),
+            None => TypedProbe::Never,
+        },
+        // Both Node-buffer probes only act on `nodeBuffer*` names.
+        node_buffer: name.starts_with("nodeBuffer"),
+        // Only the `dynamicCall0..6` natives take the optional-member path.
+        dynamic_call: name.starts_with("dynamicCall"),
+    };
+    Some(Route { name, intercept, probes })
 }
 
 pub(super) fn call_builtin(
@@ -55,17 +108,15 @@ pub(super) fn call_builtin(
         parent: interp.published_link(),
     };
     let _arg_scope = interp.publish_native_link(&arg_link);
-    if let Some(name) = managed_builtin_name(id) {
+    if let Some(route) = managed_route(id) {
+        let name = route.name;
         // A `Map` / `Set` method a program replaced on the prototype wins over
         // the built-in. A typed call site lowers straight to the native, so
         // without this the patch was invisible to `set.has(x)` while a dynamic
         // call saw it. Only this entry is intercepted: the engine's own
         // `call_managed_collection` calls are internal operations, which the
         // specification keeps away from a patched prototype.
-        if let Some((class, js_name, ..)) = crate::property_ops::COLLECTION_METHODS
-            .iter()
-            .find(|(.., native, _, _)| *native == name)
-        {
+        if let Some((class, js_name)) = route.intercept {
             if let Some(handle) = interp.installed_builtin_method(class, js_name) {
                 let call_args =
                     interp.with_this_value(handle, args[0].clone(), args[1..].to_vec());
@@ -74,7 +125,7 @@ pub(super) fn call_builtin(
                 return Ok(());
             }
         }
-        stack.push(interp.call_managed_collection(name, &args)?);
+        stack.push(interp.call_managed_routed(name, route.probes, &args)?);
         return Ok(());
     }
     // `Boolean(x)` needs the heap to see through a boxed string (the native
@@ -816,4 +867,34 @@ pub(super) fn try_inline_number_coerce(id: i32, stack: &mut [Value]) -> bool {
     };
     *top = Value::Float(number, zun_il::NumKind::F64);
     true
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::resolve_route;
+
+    #[test]
+    fn a_managed_id_routes_to_the_name_the_cascade_used() {
+        let (id, _) = zun_natives::resolve_name("mapGet").expect("mapGet is registered");
+        let route = resolve_route(id).expect("mapGet is a managed builtin");
+        assert_eq!(route.name, "mapGet");
+        assert_eq!(route.intercept, Some(("Map", "get")));
+        assert!(!route.probes.node_buffer && !route.probes.fill);
+    }
+
+    #[test]
+    fn the_buffer_fill_check_and_the_typed_probe_are_both_kept_for_a_fill() {
+        let (id, _) = zun_natives::resolve_name("u8ArrayFill").expect("u8ArrayFill is registered");
+        let route = resolve_route(id).expect("u8ArrayFill is a managed builtin");
+        assert!(route.probes.fill);
+        assert!(matches!(route.probes.typed, super::TypedProbe::Op(_)));
+    }
+
+    #[test]
+    fn only_dynamic_call_natives_take_the_optional_member_path() {
+        let (call, _) = zun_natives::resolve_name("dynamicCall1").expect("registered");
+        assert!(resolve_route(call).expect("managed").probes.dynamic_call);
+        let (add, _) = zun_natives::resolve_name("addAny").expect("registered");
+        assert!(!resolve_route(add).expect("managed").probes.dynamic_call);
+    }
 }
