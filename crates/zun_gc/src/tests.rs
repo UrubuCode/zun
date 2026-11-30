@@ -2483,3 +2483,71 @@ fn a_symbol_cell_survives_evacuating_and_compacting_collections_when_it_moves() 
     let last = heap.symbol_cell(symbol);
     assert!(heap.weak_map_has_object(map, last));
 }
+
+#[test]
+fn plain_own_read_answers_a_data_property_and_declines_everything_else() {
+    let mut heap = Heap::new();
+    let plain = heap.alloc_dynamic();
+    heap.dynamic_set(plain, "s", zun_core::Any::int(1));
+    assert_eq!(heap.dynamic_plain_own(plain, "s"), Some(zun_core::Any::int(1)));
+    assert_eq!(heap.dynamic_plain_own(plain, "missing"), None);
+
+    // An accessor is not a data property: the getter must run.
+    let getter = zun_core::FunctionHandle::new_builtin_method(1);
+    heap.dynamic_define_accessor(plain, "g", Some(getter), None, true, true);
+    assert_eq!(heap.dynamic_plain_own(plain, "g"), None);
+
+    // A typed-instance expando bag and a Proxy keep their own rules.
+    let bag = heap.alloc(7, 0);
+    heap.ensure_instance_bag(bag);
+    heap.dynamic_set(bag, "s", zun_core::Any::int(1));
+    assert_eq!(heap.dynamic_plain_own(bag, "s"), None);
+    let target = heap.alloc_dynamic();
+    heap.dynamic_set(target, "s", zun_core::Any::int(1));
+    let handler = heap.alloc_dynamic();
+    let proxy = heap.alloc_proxy(target, handler);
+    heap.ensure_dynamic_entry(proxy);
+    heap.dynamic_set(proxy, "s", zun_core::Any::int(2));
+    assert_eq!(heap.dynamic_plain_own(proxy, "s"), None);
+}
+
+#[test]
+fn plain_store_overwrites_in_place_and_declines_what_the_general_path_must_judge() {
+    let mut heap = Heap::new();
+    let object = heap.alloc_dynamic();
+    heap.dynamic_set(object, "s", zun_core::Any::int(1));
+    assert!(heap.dynamic_plain_store_existing(object, "s", |_| Some(zun_core::Any::int(2))));
+    assert_eq!(heap.dynamic_get(object, "s"), Some(zun_core::Any::int(2)));
+
+    // An absent key is an addition, which the general path decides.
+    let mut called = false;
+    assert!(!heap.dynamic_plain_store_existing(object, "t", |_| {
+        called = true;
+        Some(zun_core::Any::int(3))
+    }));
+    assert!(!called, "a declined store never builds its value");
+    assert_eq!(heap.dynamic_get(object, "t"), None);
+
+    // A frozen object and a non-writable key refuse the write, loudly, on the
+    // general path; the fast path must leave the value alone.
+    let frozen = heap.alloc_dynamic();
+    heap.dynamic_set(frozen, "s", zun_core::Any::int(1));
+    heap.dynamic_freeze(frozen);
+    assert!(!heap.dynamic_plain_store_existing(frozen, "s", |_| Some(zun_core::Any::int(9))));
+    assert_eq!(heap.dynamic_get(frozen, "s"), Some(zun_core::Any::int(1)));
+    let readonly = heap.alloc_dynamic();
+    heap.dynamic_define_data(readonly, "s", zun_core::Any::int(1), false, true, true);
+    assert!(!heap.dynamic_plain_store_existing(readonly, "s", |_| Some(zun_core::Any::int(9))));
+    assert_eq!(heap.dynamic_get(readonly, "s"), Some(zun_core::Any::int(1)));
+
+    // An accessor takes its setter, and an array keeps its integrity level
+    // outside the property table.
+    let setter = zun_core::FunctionHandle::new_builtin_method(1);
+    let accessor = heap.alloc_dynamic();
+    heap.dynamic_define_accessor(accessor, "a", None, Some(setter), true, true);
+    assert!(!heap.dynamic_plain_store_existing(accessor, "a", |_| Some(zun_core::Any::int(9))));
+    let array = heap.alloc_array(1);
+    heap.ensure_dynamic_entry(array);
+    heap.dynamic_set(array, "tag", zun_core::Any::int(1));
+    assert!(!heap.dynamic_plain_store_existing(array, "tag", |_| Some(zun_core::Any::int(9))));
+}

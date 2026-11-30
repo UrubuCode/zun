@@ -398,6 +398,12 @@ impl<E: CallHook + ?Sized> CallHook for CombinedCallHook<'_, E> {
             .try_loop_osr(method_rid, header_pc, locals)
     }
 
+    fn osr_loop_declined(&self, method_rid: u32, header_pc: usize) -> bool {
+        self.jit
+            .as_ref()
+            .is_some_and(|jit| jit.osr_loop_declined(method_rid, header_pc))
+    }
+
     fn on_backedge_state(
         &self,
         method_rid: u32,

@@ -12,6 +12,7 @@ mod collections;
 mod decoded;
 mod decorators;
 mod dyn_member;
+mod dyn_fast;
 mod errors;
 mod eval;
 pub mod feedback;
@@ -777,6 +778,16 @@ impl Interp<'_> {
                 | Opcode::StoreDynamic
                 | Opcode::LoadDynamicValue
                 | Opcode::StoreDynamicValue => {
+                    // An own data property of a plain object needs no published
+                    // activation: the fast path runs no managed code.
+                    let inline = match instr.opcode {
+                        Opcode::LoadDynamic => self.try_load_dynamic_fast(stack, &instr),
+                        Opcode::StoreDynamic => self.try_store_dynamic_fast(stack, &instr),
+                        _ => false,
+                    };
+                    if inline {
+                        continue;
+                    }
                     // Safepoint: a getter, setter, `valueOf` or `toString` reached
                     // from any of these ops runs managed code that can collect and
                     // move objects. Publish this activation so a collection taken
@@ -1722,6 +1733,9 @@ impl Interp<'_> {
                 }
                 Opcode::CallBuiltin => {
                     let id = operand_i32(&instr.operand);
+                    if builtins::try_inline_number_coerce(id, stack) {
+                        continue;
+                    }
                     // Safepoint: a builtin allocates, and many of them re-enter
                     // a managed callee (a callback, or a method reached through
                     // a dynamic member) which has no link of its own to thread.
@@ -2245,7 +2259,7 @@ impl Interp<'_> {
         parent: Option<&RootLink>,
     ) -> Result<Option<usize>, RunError> {
         if let Some(hook) = self.hook {
-            if stack.is_empty() {
+            if stack.is_empty() && !hook.osr_loop_declined(method_rid, target) {
                 // While the loop runs natively this activation is parked: offer its
                 // locals, its callers and this interpreter's tables to a string
                 // sweep taken by the compiled body.

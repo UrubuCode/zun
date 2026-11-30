@@ -779,3 +779,41 @@ pub(crate) fn managed_class_shape_builtin(id: u32) -> Option<&'static str> {
         zun_natives::resolve("classShape", name).map(|(candidate, _)| candidate) == Some(id)
     })
 }
+
+/// `numberCoerceStrict` (unary `+`, and the coercion sema emits for an `any`
+/// operand of a numeric operator) of a value that is already a number: the
+/// answer is that number, with no argument vector, no published frame and no
+/// walk through the managed-builtin name cascade. Anything else -- a string,
+/// an object, a BigInt, a symbol, a boolean -- keeps the general path.
+///
+/// Returns whether it handled the call. Runs no managed code and allocates
+/// nothing, so it needs no safepoint.
+pub(super) fn try_inline_number_coerce(id: i32, stack: &mut [Value]) -> bool {
+    static NUMBER_COERCE_STRICT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let wanted = *NUMBER_COERCE_STRICT
+        .get_or_init(|| zun_natives::resolve("collections", "numberCoerceStrict").map(|(id, _)| id));
+    if wanted != Some(id as u32) {
+        return false;
+    }
+    let Some(top) = stack.last_mut() else {
+        return false;
+    };
+    let number = match top {
+        Value::Float(n, _) => *n,
+        Value::Int(n, _) => *n as f64,
+        Value::Any(any) => match any.tag() {
+            zun_core::AnyTag::Float => match any.as_float() {
+                Some(n) => n,
+                None => return false,
+            },
+            zun_core::AnyTag::Int => match any.as_int() {
+                Some(n) => n as f64,
+                None => return false,
+            },
+            _ => return false,
+        },
+        _ => return false,
+    };
+    *top = Value::Float(number, zun_il::NumKind::F64);
+    true
+}

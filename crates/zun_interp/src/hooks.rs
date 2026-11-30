@@ -77,6 +77,14 @@ pub trait CallHook {
         None
     }
 
+    /// Whether the loop headed at `header_pc` is already known never to run
+    /// natively, so [`CallHook::try_loop_osr`] would answer `None` without
+    /// doing anything. Lets the interpreter skip the setup it does for an OSR
+    /// attempt on every back-edge of such a loop. The default knows nothing.
+    fn osr_loop_declined(&self, _method_rid: u32, _header_pc: usize) -> bool {
+        false
+    }
+
     /// Observe a hot loop together with the live Tier 0 evaluation state.
     /// Implementations may retain the snapshot for a later OSR transfer;
     /// execution remains in the interpreter until that transfer is explicit.

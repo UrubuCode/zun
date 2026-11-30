@@ -14,6 +14,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// The loop and call counters are keyed by small integers the engine chose, and
+/// read on every interpreted back-edge, so they use the heap's cheap hasher
+/// rather than SipHash.
+type FastMap<K, V> = zun_gc::fast_hash::HashMap<K, V>;
+
 use zun_codegen::{Jit, JitAnyAbi, JitKind, NumKind};
 use zun_interp::value::Value;
 use zun_interp::CallHook;
@@ -45,14 +50,14 @@ pub struct OsrSnapshot {
 pub struct JitHook<'a> {
     jit: RefCell<Jit>,
     module: &'a Module,
-    counts: RefCell<HashMap<u32, u32>>,
-    loop_counts: RefCell<HashMap<(u32, usize), u64>>,
+    counts: RefCell<FastMap<u32, u32>>,
+    loop_counts: RefCell<FastMap<(u32, usize), u64>>,
     osr_requests: RefCell<Vec<OsrRequest>>,
     osr_snapshots: RefCell<Vec<OsrSnapshot>>,
     /// Hotness counters for live loop OSR, separate from `loop_counts`.
-    osr_counts: RefCell<HashMap<(u32, usize), u64>>,
+    osr_counts: RefCell<FastMap<(u32, usize), u64>>,
     /// Per-loop OSR state: a ready entry or a cached "no OSR here" verdict.
-    osr_loops: RefCell<HashMap<(u32, usize), OsrLoop>>,
+    osr_loops: RefCell<FastMap<(u32, usize), OsrLoop>>,
     osr_transfers: std::cell::Cell<u64>,
     threshold: u32,
     /// `ZUN_JIT_TRACE` set: report hot methods that are not eligible (read once;
@@ -107,12 +112,12 @@ impl<'a> JitHook<'a> {
         Self {
             jit: RefCell::new(jit),
             module,
-            counts: RefCell::new(HashMap::new()),
-            loop_counts: RefCell::new(HashMap::new()),
+            counts: RefCell::new(FastMap::default()),
+            loop_counts: RefCell::new(FastMap::default()),
             osr_requests: RefCell::new(Vec::new()),
             osr_snapshots: RefCell::new(Vec::new()),
-            osr_counts: RefCell::new(HashMap::new()),
-            osr_loops: RefCell::new(HashMap::new()),
+            osr_counts: RefCell::new(FastMap::default()),
+            osr_loops: RefCell::new(FastMap::default()),
             osr_transfers: std::cell::Cell::new(0),
             threshold,
             method_trace: std::env::var_os("ZUN_JIT_TRACE")
@@ -629,6 +634,14 @@ impl CallHook for JitHook<'_> {
         Some(unpack_value(result, return_kind, unsafe { &*heap }))
     }
 
+    /// Whether a previous attempt settled that this loop cannot run natively.
+    fn osr_loop_declined(&self, method_rid: u32, header_pc: usize) -> bool {
+        matches!(
+            self.osr_loops.borrow().get(&(method_rid, header_pc)),
+            Some(OsrLoop::Rejected)
+        )
+    }
+
     fn try_loop_osr(
         &self,
         method_rid: u32,
@@ -698,6 +711,13 @@ impl CallHook for JitHook<'_> {
             *count
         };
 
+        // A method that is not eligible, or whose translation failed, can do
+        // neither of the two things below; most interpreted loops that never
+        // go native end here after one lookup.
+        if count >= u64::from(self.threshold.max(1)) && !self.jit.borrow().is_compiled(method_rid) {
+            return;
+        }
+
         // Compile eligible methods as soon as an interpreted loop proves that
         // they are hot. The current frame continues in Tier 0; a future OSR
         // bridge can consume the already-defined native body at this point.
@@ -738,8 +758,8 @@ impl CallHook for JitHook<'_> {
         locals: &[Value],
     ) {
         self.on_backedge(method_rid, target_pc);
-        if self.is_loop_hot(method_rid, target_pc)
-            && self.jit.borrow().is_defined(method_rid)
+        if self.jit.borrow().is_defined(method_rid)
+            && self.is_loop_hot(method_rid, target_pc)
             && self.is_osr_patchpoint_allowed(method_rid, target_pc)
         {
             let mut snapshots = self.osr_snapshots.borrow_mut();

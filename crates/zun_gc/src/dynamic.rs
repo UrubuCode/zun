@@ -792,3 +792,65 @@ impl Heap {
 
 /// Property name under which a symbol-cell dynamic object stores its symbol.
 const SYMBOL_CELL_KEY: &str = "\u{1}sym";
+
+/// Property name under which a boxed-function cell stores its callee (the
+/// interpreter's `unbox_function_box` reads the same key).
+const BOXED_FUNCTION_KEY: &str = "__boxedFn";
+
+impl Heap {
+    /// Whether `object`, which owns the property table `properties`, is a
+    /// plain dynamic object. A typed-instance expando bag, a function cell, a
+    /// Proxy, a BigInt, a typed array, an `ArrayBuffer`, a `DataView` and a
+    /// RegExp all answer some named reads or writes through rules of their
+    /// own rather than through the table alone, so they are not plain.
+    fn is_plain_property_holder(&self, object: Obj, properties: &zun_core::DynamicObject) -> bool {
+        let address = object.addr() as usize;
+        !properties.is_instance_bag()
+            && properties.get_function(FUNCTION_CELL_KEY).is_none()
+            && properties.get_function(BOXED_FUNCTION_KEY).is_none()
+            && !self.proxies.contains_key(&address)
+            && !self.bigints.contains_key(&address)
+            && !self.typed_views.contains_key(&address)
+            && !self.buffers.contains_key(&address)
+            && !self.data_views.contains_key(&address)
+            && !self.regexes.contains_key(&address)
+    }
+
+    /// The own data property `name` of a plain dynamic object, for the
+    /// interpreter's inline read: `None` when the key is absent, an accessor or
+    /// a function slot, or when `object` is not plain (see
+    /// [`Self::is_plain_property_holder`]). A pure lookup: it runs no managed
+    /// code and allocates nothing.
+    pub fn dynamic_plain_own(&self, object: Obj, name: &str) -> Option<zun_core::Any> {
+        let properties = self.dynamic_objects.get(&(object.addr() as usize))?;
+        let value = properties.get(name)?;
+        self.is_plain_property_holder(object, properties).then_some(value)
+    }
+
+    /// Overwrite the existing own data property `name` of a plain dynamic
+    /// object with the value `make` produces, answering whether the write
+    /// happened. `false` leaves everything untouched, `make` uncalled, and
+    /// means the caller must take the general store path: the key is absent, an
+    /// accessor, non-writable or frozen, or `object` is not plain, or it is an
+    /// array (whose integrity level lives outside the property table).
+    pub fn dynamic_plain_store_existing(
+        &mut self,
+        object: Obj,
+        name: &str,
+        make: impl FnOnce(&mut Heap) -> Option<zun_core::Any>,
+    ) -> bool {
+        let address = object.addr() as usize;
+        let storable = self.dynamic_objects.get(&address).is_some_and(|properties| {
+            properties.can_overwrite_data(name)
+                && self.is_plain_property_holder(object, properties)
+                && !self.arrays.contains_key(&address)
+        });
+        if !storable {
+            return false;
+        }
+        let Some(value) = make(self) else {
+            return false;
+        };
+        self.dynamic_set_existing(object, name, value)
+    }
+}

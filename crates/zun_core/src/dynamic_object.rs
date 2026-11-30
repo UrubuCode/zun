@@ -163,6 +163,15 @@ impl DynamicObject {
     pub fn is_instance_bag(&self) -> bool {
         self.instance_bag
     }
+    /// Whether `name` is an existing own data property a plain assignment would
+    /// overwrite in place: present, not an accessor, not non-writable, and the
+    /// object not frozen. The exact condition [`Self::set_existing`] checks.
+    pub fn can_overwrite_data(&self, name: &str) -> bool {
+        self.index.contains_key(name)
+            && !self.accessors.contains(name)
+            && !self.frozen
+            && !self.non_writable.contains(name)
+    }
     /// Append a brand-new string key in ECMAScript own-key order: canonical
     /// array indices first (ascending), then other strings by insertion.
     fn insert_new(&mut self, name: String, value: Any) {
