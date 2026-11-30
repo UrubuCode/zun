@@ -88,6 +88,31 @@ pub(super) fn call_builtin(
         stack.push(Value::Bool(flag));
         return Ok(());
     }
+    // `zun:string` `length` and `concat` work on the string value itself: a
+    // rope answers its length and joins in O(1), where handing the native a
+    // `&str` would flatten it first.
+    static STRING_ROPE_IDS: std::sync::OnceLock<(Option<u32>, Option<u32>)> =
+        std::sync::OnceLock::new();
+    let (string_length_id, string_concat_id) = *STRING_ROPE_IDS.get_or_init(|| {
+        (
+            zun_natives::resolve("string", "length").map(|(id, _)| id),
+            zun_natives::resolve("string", "concat").map(|(id, _)| id),
+        )
+    });
+    match args.as_slice() {
+        [Value::Str(text)] if string_length_id == Some(id) => {
+            stack.push(from_native_value(
+                zun_natives::NativeValue::Int(text.len16() as i64),
+                id,
+            ));
+            return Ok(());
+        }
+        [Value::Str(left), Value::Str(right)] if string_concat_id == Some(id) => {
+            stack.push(Value::Str(left.concat(right)));
+            return Ok(());
+        }
+        _ => {}
+    }
     let native_args: Vec<zun_natives::NativeArg> = args.iter().map(to_native_arg).collect();
     let result = zun_natives::dispatch(id, &native_args, interp.output)
         .map_err(|e| native_error_to_run_error(interp, e.0))?;

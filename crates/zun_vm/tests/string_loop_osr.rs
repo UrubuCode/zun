@@ -91,3 +91,28 @@ fn string_stored_in_a_field_survives_compiled_churn() {
     assert_eq!(plain, hooked);
     assert_eq!(plain[1], "kept-name");
 }
+
+#[test]
+fn rope_building_loop_in_an_osr_region_matches_the_interpreter_and_node() {
+    // 12 000 bytes built by 6 000 appends (a rope from the 512th on), read in
+    // the middle of the loop so the node is flattened and extended again. The
+    // expected output is what node prints for the same program.
+    let src = "function main() { \
+        let s: string = \"\"; let total: number = 0; let i: number = 0; \
+        let at: number = 0; let first: number = 0; let second: number = 0; \
+        while (i < 6000) { \
+          s = s + \"ab\"; \
+          if (i % 500 === 0) { at = s.length - 1; total = total + s.charCodeAt(at); total = total + s.length; } \
+          i = i + 1; \
+        } \
+        second = s.length - 2; \
+        total = total + s.length; \
+        total = total + s.charCodeAt(first) * 7; \
+        total = total + s.charCodeAt(second); \
+        print(total); \
+        print(s.length); }";
+    let (plain, hooked, transfers) = run_both(src, 2);
+    assert_eq!(plain, hooked);
+    assert_eq!(plain, ["79976", "12000"]);
+    assert!(transfers > 0, "the string loop must have run natively");
+}

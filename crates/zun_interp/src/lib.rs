@@ -970,9 +970,7 @@ impl Interp<'_> {
                                 other => other.display().into(),
                             }
                         };
-                        stack.push(Value::Str(
-                            zun_core::wtf16::concat(&text(&a), &text(&b)).into(),
-                        ));
+                        stack.push(Value::Str(text(&a).concat(&text(&b))));
                     } else {
                         bin_float(stack, |a, b| a + b)?;
                     }
@@ -1077,9 +1075,7 @@ impl Interp<'_> {
                             other => other.display().into(),
                         }
                     };
-                    stack.push(Value::Str(
-                        zun_core::wtf16::concat_rc(&text(&a), &text(&b)).into(),
-                    ));
+                    stack.push(Value::Str(text(&a).concat(&text(&b))));
                 }
                 Opcode::CmpEq => {
                     self.unify_constructor_operands(stack);

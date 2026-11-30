@@ -80,6 +80,13 @@ pub struct StringSweepStats {
 #[derive(Debug)]
 pub(crate) struct StringTable {
     texts: Vec<zun_core::ZStr>,
+    /// What each slot was charged when it was interned (or last re-measured by
+    /// a sweep), so freeing it subtracts exactly that.
+    charged: Vec<usize>,
+    /// `zun_core::flattened_bytes()` when the last sweep finished: rope nodes
+    /// flattened since then allocated memory the interning charge did not
+    /// know about, and count towards the next sweep.
+    flatten_mark: u64,
     flags: Vec<u8>,
     /// Freed slots ready for reuse.
     free: Vec<u32>,
@@ -102,6 +109,8 @@ impl Default for StringTable {
         let stress = stress_from_env();
         Self {
             texts: Vec::new(),
+            charged: Vec::new(),
+            flatten_mark: zun_core::flattened_bytes(),
             flags: Vec::new(),
             free: Vec::new(),
             quarantine: VecDeque::new(),
@@ -117,8 +126,15 @@ impl Default for StringTable {
     }
 }
 
-fn accounted(text: &str) -> usize {
-    text.len() + SLOT_OVERHEAD
+/// What a string costs the table. A flat string costs its text; a rope node
+/// that has not been flattened costs the node, NOT the length of the text it
+/// stands for (that text does not exist yet: charging it would fire a sweep per
+/// concatenation of `s = s + "x"` for memory nobody holds). The memory a
+/// flatten later materializes is charged when it happens: through
+/// `zun_core::flattened_bytes()` towards the next sweep trigger, and by a
+/// re-measure of the survivors at that sweep.
+fn accounted(text: &zun_core::ZStr) -> usize {
+    text.footprint() + SLOT_OVERHEAD
 }
 
 impl StringTable {
@@ -129,11 +145,13 @@ impl StringTable {
         self.live += 1;
         if let Some(slot) = self.free.pop() {
             self.texts[slot as usize] = text;
+            self.charged[slot as usize] = bytes;
             self.flags[slot as usize] = 0;
             return slot;
         }
         let slot = self.texts.len() as u32;
         self.texts.push(text);
+        self.charged.push(bytes);
         // Slot 0 is the "never written" handle of a string field.
         self.flags.push(if slot == 0 { PINNED } else { 0 });
         slot
@@ -194,7 +212,8 @@ impl StringTable {
     /// floor and what that sweep left alive, so the cost of a sweep (which is
     /// proportional to the heap) is paid for by allocation.
     pub(crate) fn due(&self) -> bool {
-        self.bytes_since_sweep >= self.threshold
+        let flattened = zun_core::flattened_bytes().saturating_sub(self.flatten_mark) as usize;
+        self.bytes_since_sweep.saturating_add(flattened) >= self.threshold
     }
 
     pub(crate) fn is_allocated(&self, handle: u32) -> bool {
@@ -243,7 +262,8 @@ impl StringTable {
             if flags & (FREE | MARK | PINNED) != 0 {
                 continue;
             }
-            self.live_bytes -= accounted(&self.texts[index]);
+            self.live_bytes -= self.charged[index];
+            self.charged[index] = 0;
             self.live -= 1;
             self.texts[index] = self.poison.clone();
             self.flags[index] = FREE;
@@ -253,6 +273,19 @@ impl StringTable {
                 self.free.push(index as u32);
             }
             freed += 1;
+        }
+        let flattened_now = zun_core::flattened_bytes();
+        if flattened_now != self.flatten_mark {
+            // Some rope node was flattened since the last sweep, so what the
+            // survivors hold is no longer what they were charged: measure again.
+            self.live_bytes = 0;
+            for index in 0..self.flags.len() {
+                if self.flags[index] & FREE == 0 {
+                    self.charged[index] = accounted(&self.texts[index]);
+                    self.live_bytes += self.charged[index];
+                }
+            }
+            self.flatten_mark = flattened_now;
         }
         self.bytes_since_sweep = 0;
         self.threshold = if self.stress {

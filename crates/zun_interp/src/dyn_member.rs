@@ -351,7 +351,7 @@ impl Interp<'_> {
             match &concrete {
                 Value::Str(text) => {
                     stack.push(Value::Float(
-                        zun_core::wtf16::len16(text) as f64,
+                        text.len16() as f64,
                         zun_il::NumKind::F64,
                     ));
                     return Ok(ArmFlow::Continue);
@@ -1253,7 +1253,7 @@ impl Interp<'_> {
                         }
                     }
                     Value::Str(name) if &**name == "length" => Some(Value::Float(
-                        zun_core::wtf16::len16(text) as f64,
+                        text.len16() as f64,
                         zun_il::NumKind::F64,
                     )),
                     Value::Str(name) => name

@@ -424,3 +424,39 @@ fn a_provider_that_cannot_vouch_refuses_the_sweep() {
     drop(scope);
     assert!(heap.sweep_strings_inner(&[], false).is_some());
 }
+
+#[test]
+fn a_rope_node_is_accounted_at_its_own_size_until_it_is_flattened() {
+    let mut heap = heap_with_pinned_zero();
+    let before = heap.string_live_bytes();
+    let big = zun_core::ZStr::from("a".repeat(2 * 1024 * 1024));
+    let piece = zun_core::ZStr::from("b");
+    // 2 MiB of text, but the node holds only two references: it must not count
+    // as 2 MiB, or a loop of appends would sweep on every step.
+    let mut handles = Vec::new();
+    for _ in 0..1000 {
+        handles.push(heap.intern_string(big.concat(&piece)));
+    }
+    assert!(
+        !heap.string_sweep_wanted(),
+        "1000 unflattened nodes over a 2 MiB string must not trigger a sweep"
+    );
+    let node_cost = (heap.string_live_bytes() - before) / 1000;
+    assert!(node_cost < 512, "a node was charged {node_cost} bytes");
+
+    // Flattening materializes the text: it counts towards the next sweep, and a
+    // sweep re-measures the survivors at their real size.
+    let wanted_before = heap.string_sweep_wanted();
+    let text_len = heap.string(handles[0]).as_str().len();
+    assert_eq!(text_len, 2 * 1024 * 1024 + 1);
+    assert!(!wanted_before);
+    assert!(heap.string_sweep_wanted(), "a flatten of 2 MiB must make a sweep due");
+    let stats = heap.sweep_strings_inner(&[handles[0]], false).expect("sweep ran");
+    assert!(
+        stats.live_bytes >= text_len,
+        "the survivor's flattened text must be counted after the sweep ({})",
+        stats.live_bytes
+    );
+    // Freed nodes subtract exactly what they were charged.
+    assert_eq!(stats.live, 2, "slot zero and the kept node");
+}

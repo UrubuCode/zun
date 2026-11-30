@@ -52,7 +52,7 @@ pub use views::ByteView;
 pub use views::DataView;
 pub use views::TypedArrayView;
 pub use views::TypedElement;
-pub use zstr::ZStr;
+pub use zstr::{flattened_bytes, ZStr, NODE_BYTES, ROPE_MIN_BYTES};
 
 /// Size of one raw object slot in bytes.
 pub const SLOT_SIZE: usize = 8;

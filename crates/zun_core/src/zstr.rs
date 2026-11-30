@@ -1,34 +1,325 @@
-//! `ZStr` — the engine's managed string value.
+//! `ZStr` -- the engine's managed string value.
 //!
-//! `ZStr` is an **opaque** reference-counted string. Today it wraps an
-//! `Rc<str>` and carries no extra data (PR a: a behavior-neutral newtype), but
-//! its internal representation is deliberately private so a later change — a
-//! cached `{ascii, len16}` header (PR b), a GC-handle string, or WTF-16 storage
-//! — stays internal to this type and never touches the call sites again.
+//! `ZStr` is an **opaque** reference-counted string, either *flat* (an
+//! `Rc<str>`) or a *rope node*: the concatenation of two other `ZStr`s that has
+//! not been copied together yet. Its internal representation is deliberately
+//! private; there is no accessor that hands back an inner `Rc`, so call sites
+//! only ever read text through [`ZStr::as_str`] / [`Deref`] / [`AsRef`] /
+//! [`Borrow`].
 //!
-//! Construct with [`From<&str>`], [`From<String>`], or [`From<Rc<str>>`]; read
-//! as a `&str` through [`Deref`]. There is intentionally no accessor that hands
-//! back the inner `Rc`, so the storage can evolve freely.
+//! # Ropes
+//!
+//! [`ZStr::concat`] is the one constructor for concatenation. A result of at
+//! least [`ROPE_MIN_BYTES`] bytes becomes a node in O(1) with no copy of either
+//! operand, so `s = s + "x"` in a loop is linear instead of quadratic. Shorter
+//! results are copied flat as before.
+//!
+//! * The first read of the bytes ([`ZStr::as_str`] and everything built on it:
+//!   `Deref`, `Hash`, `Eq`, `Display`, ...) flattens the node into ONE
+//!   exactly-sized buffer, caches it in the node and releases the children, so
+//!   the text is not held twice. The cached buffer never changes afterwards, so
+//!   a `&str` handed out stays valid for the borrow of the `ZStr` it came from.
+//!   Flattening happens at most once per node, behind a `OnceCell`.
+//! * Lengths never flatten: every node stores its byte length and UTF-16
+//!   length ([`ZStr::len`], [`ZStr::len16`]).
+//! * A lone high surrogate ending the left operand next to a lone low surrogate
+//!   starting the right one merges into one scalar, which is not a byte-wise
+//!   concatenation. Each string can answer "does my last scalar stand for a lone
+//!   high surrogate" and "does my first stand for a lone low one" without
+//!   flattening (a node caches both bits, computed from its extremes), and a
+//!   concatenation that would merge is performed eagerly and flat.
+//! * Flattening and `Drop` are iterative: a left-leaning chain built by a loop
+//!   is as deep as the loop ran.
 
 use std::borrow::Borrow;
+use std::cell::{Cell, OnceCell};
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::rc::Rc;
+
+use crate::wtf16;
+
+/// Smallest result, in bytes, of a concatenation that becomes a rope node
+/// instead of a flat copy. Measured (release, `a + "b"` repeated, ns per
+/// concatenation): a flat copy costs about 37 ns up to 256 bytes and 50 ns at
+/// 1 KiB (allocation dominates the copy), a node costs about 45 ns at any size
+/// but about 2.5x that once it is read and flattened. A node therefore only beats a
+/// copy from about 1 KiB; below that the copy is as cheap and flat text is
+/// friendlier to the readers that follow.
+pub const ROPE_MIN_BYTES: usize = 1024;
+
+/// Bytes a rope node itself occupies (allocation including the `Rc` header);
+/// what the string table charges for a node that has not been flattened.
+pub const NODE_BYTES: usize = std::mem::size_of::<Node>() + 2 * std::mem::size_of::<usize>();
+
+thread_local! {
+    /// Cumulative bytes materialized by flattening on this thread.
+    static FLATTENED_BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Total bytes this thread has materialized by flattening rope nodes. The
+/// string table watches the difference between two readings so memory that a
+/// flatten allocates (and that its own accounting did not know about when the
+/// node was interned) still counts towards triggering a sweep.
+pub fn flattened_bytes() -> u64 {
+    FLATTENED_BYTES.with(Cell::get)
+}
 
 /// A managed, reference-counted string. Opaque: see the module docs.
 #[derive(Clone)]
 pub struct ZStr {
-    // PR a: a plain `Rc<str>`. PR b replaces this with a header-carrying
-    // representation without changing this type's public surface.
-    data: Rc<str>,
+    repr: Repr,
+}
+
+#[derive(Clone)]
+enum Repr {
+    Flat(Rc<str>),
+    Node(Rc<Node>),
+}
+
+struct Node {
+    /// The flattened text, once somebody needed the bytes.
+    flat: OnceCell<Rc<str>>,
+    /// The operands until the node is flattened; `None` afterwards.
+    children: Cell<Option<(ZStr, ZStr)>>,
+    byte_len: usize,
+    len16: usize,
+    /// The first scalar stands for a lone low surrogate.
+    first_low: bool,
+    /// The last scalar stands for a lone high surrogate.
+    last_high: bool,
+}
+
+impl Node {
+    /// The operands (cheap clones), if the node is not flattened yet.
+    fn operands(&self) -> Option<(ZStr, ZStr)> {
+        let taken = self.children.take();
+        let copy = taken.clone();
+        self.children.set(taken);
+        copy
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        // Unlink a chain of uniquely owned nodes without recursion: each node
+        // handed to `work` has its own operands moved out before it is dropped,
+        // so its `Drop` finds nothing to do.
+        let Some((left, right)) = self.children.get_mut().take() else {
+            return;
+        };
+        let mut work = Vec::new();
+        for operand in [left, right] {
+            if let Repr::Node(node) = operand.repr {
+                work.push(node);
+            }
+        }
+        while let Some(mut node) = work.pop() {
+            if let Some(inner) = Rc::get_mut(&mut node) {
+                if let Some((left, right)) = inner.children.get_mut().take() {
+                    for operand in [left, right] {
+                        if let Repr::Node(node) = operand.repr {
+                            work.push(node);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_lone_high(c: char) -> bool {
+    wtf16::lone_unit(c).is_some_and(|unit| (0xD800..0xDC00).contains(&unit))
+}
+
+fn is_lone_low(c: char) -> bool {
+    wtf16::lone_unit(c).is_some_and(|unit| (0xDC00..0xE000).contains(&unit))
+}
+
+/// Flatten `root` into one exactly-sized buffer, without recursion.
+fn flatten(root: &Node) -> Rc<str> {
+    let total = root.byte_len;
+    let mut buffer: Rc<[MaybeUninit<u8>]> = Rc::new_uninit_slice(total);
+    let destination = Rc::get_mut(&mut buffer)
+        .expect("a fresh allocation has one owner")
+        .as_mut_ptr()
+        .cast::<u8>();
+    // Fill from the end: pop the right operand first, then the left.
+    let mut end = total;
+    let mut write = |text: &str| {
+        assert!(text.len() <= end, "rope byte length out of sync");
+        end -= text.len();
+        // SAFETY: `end + text.len() <= total`, so the destination range lies
+        // inside the buffer, and each byte of the buffer is covered by exactly
+        // one leaf (the ranges are consecutive and never overlap); the source
+        // is a distinct allocation.
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), destination.add(end), text.len()) };
+    };
+    let (left, right) = root
+        .operands()
+        .expect("an unflattened node keeps its operands");
+    // The common shape (a node over two ready texts) needs no work list.
+    let mut work: Vec<ZStr> = match (left.ready_text(), right.ready_text()) {
+        (Some(left), Some(right)) => {
+            write(right);
+            write(left);
+            Vec::new()
+        }
+        _ => vec![left, right],
+    };
+    while let Some(item) = work.pop() {
+        match &item.repr {
+            Repr::Flat(text) => write(text),
+            Repr::Node(node) => match node.flat.get() {
+                Some(text) => write(text),
+                None => {
+                    let (left, right) = node
+                        .operands()
+                        .expect("an unflattened node keeps its operands");
+                    work.push(left);
+                    work.push(right);
+                }
+            },
+        }
+    }
+    assert_eq!(end, 0, "rope byte length out of sync");
+    FLATTENED_BYTES.with(|counter| counter.set(counter.get() + total as u64));
+    // SAFETY: every one of the `total` bytes was initialized above, from
+    // `str`s concatenated without merging a surrogate pair (that case never
+    // builds a node), so the whole buffer is valid UTF-8. `Rc<[u8]>` and
+    // `Rc<str>` share their layout.
+    unsafe {
+        let bytes: Rc<[u8]> = buffer.assume_init();
+        Rc::from_raw(Rc::into_raw(bytes) as *const str)
+    }
 }
 
 impl ZStr {
-    /// The string contents as a `&str`.
+    /// The string contents as a `&str`. A rope node is flattened on the first
+    /// call; the result is cached for the node's lifetime.
     #[inline]
     pub fn as_str(&self) -> &str {
-        &self.data
+        match &self.repr {
+            Repr::Flat(text) => text,
+            Repr::Node(node) => self.node_text(node),
+        }
+    }
+
+    #[inline(never)]
+    fn node_text<'a>(&'a self, node: &'a Node) -> &'a str {
+        let text = node.flat.get_or_init(|| {
+            let text = flatten(node);
+            // The text is held flat now: release the operands so it is not
+            // held twice. Dropping them is iterative (see `Node::drop`).
+            drop(node.children.take());
+            text
+        });
+        text
+    }
+
+    /// The text if it exists already (a flat string or a flattened node).
+    fn ready_text(&self) -> Option<&str> {
+        match &self.repr {
+            Repr::Flat(text) => Some(text),
+            Repr::Node(node) => node.flat.get().map(|text| &**text),
+        }
+    }
+
+    /// Byte length of the UTF-8 storage form, without flattening.
+    #[inline]
+    pub fn len(&self) -> usize {
+        match &self.repr {
+            Repr::Flat(text) => text.len(),
+            Repr::Node(node) => node.byte_len,
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Length in UTF-16 code units (`String.prototype.length`), without
+    /// flattening a rope node.
+    pub fn len16(&self) -> usize {
+        match &self.repr {
+            Repr::Flat(text) => {
+                if text.is_ascii() {
+                    text.len()
+                } else {
+                    wtf16::len16(text)
+                }
+            }
+            Repr::Node(node) => node.len16,
+        }
+    }
+
+    /// Whether the last scalar stands for a lone high surrogate.
+    fn ends_with_lone_high(&self) -> bool {
+        match &self.repr {
+            Repr::Flat(text) => text.chars().next_back().is_some_and(is_lone_high),
+            Repr::Node(node) => node.last_high,
+        }
+    }
+
+    /// Whether the first scalar stands for a lone low surrogate.
+    fn starts_with_lone_low(&self) -> bool {
+        match &self.repr {
+            Repr::Flat(text) => text.chars().next().is_some_and(is_lone_low),
+            Repr::Node(node) => node.first_low,
+        }
+    }
+
+    /// `self + other` with JavaScript semantics: the one concatenation
+    /// constructor of the engine.
+    ///
+    /// O(1) and copy-free once the result reaches [`ROPE_MIN_BYTES`]; a lone
+    /// high surrogate meeting a lone low one merges eagerly into a flat result.
+    pub fn concat(&self, other: &ZStr) -> ZStr {
+        if other.is_empty() {
+            return self.clone();
+        }
+        if self.is_empty() {
+            return other.clone();
+        }
+        if self.ends_with_lone_high() && other.starts_with_lone_low() {
+            return ZStr::from(wtf16::concat(self.as_str(), other.as_str()));
+        }
+        let byte_len = self.len() + other.len();
+        if byte_len < ROPE_MIN_BYTES {
+            return ZStr {
+                repr: Repr::Flat(wtf16::concat_rc(self.as_str(), other.as_str())),
+            };
+        }
+        let first_low = self.starts_with_lone_low();
+        let last_high = other.ends_with_lone_high();
+        ZStr {
+            repr: Repr::Node(Rc::new(Node {
+                flat: OnceCell::new(),
+                len16: self.len16() + other.len16(),
+                children: Cell::new(Some((self.clone(), other.clone()))),
+                byte_len,
+                first_low,
+                last_high,
+            })),
+        }
+    }
+
+    /// Bytes this string occupies on its own, for allocation accounting: the
+    /// text for a flat string, the node for an unflattened rope (its operands
+    /// are separate strings, charged when they were interned or not at all),
+    /// and both for a flattened rope.
+    pub fn footprint(&self) -> usize {
+        match &self.repr {
+            Repr::Flat(text) => text.len(),
+            Repr::Node(node) => match node.flat.get() {
+                Some(text) => NODE_BYTES + text.len(),
+                None => NODE_BYTES,
+            },
+        }
     }
 }
 
@@ -36,21 +327,21 @@ impl Deref for ZStr {
     type Target = str;
     #[inline]
     fn deref(&self) -> &str {
-        &self.data
+        self.as_str()
     }
 }
 
 impl AsRef<str> for ZStr {
     #[inline]
     fn as_ref(&self) -> &str {
-        &self.data
+        self.as_str()
     }
 }
 
 impl Borrow<str> for ZStr {
     #[inline]
     fn borrow(&self) -> &str {
-        &self.data
+        self.as_str()
     }
 }
 
@@ -58,7 +349,7 @@ impl From<&str> for ZStr {
     #[inline]
     fn from(text: &str) -> Self {
         ZStr {
-            data: Rc::from(text),
+            repr: Repr::Flat(Rc::from(text)),
         }
     }
 }
@@ -67,7 +358,7 @@ impl From<String> for ZStr {
     #[inline]
     fn from(text: String) -> Self {
         ZStr {
-            data: Rc::from(text),
+            repr: Repr::Flat(Rc::from(text)),
         }
     }
 }
@@ -75,7 +366,9 @@ impl From<String> for ZStr {
 impl From<Rc<str>> for ZStr {
     #[inline]
     fn from(data: Rc<str>) -> Self {
-        ZStr { data }
+        ZStr {
+            repr: Repr::Flat(data),
+        }
     }
 }
 
@@ -83,7 +376,7 @@ impl From<&String> for ZStr {
     #[inline]
     fn from(text: &String) -> Self {
         ZStr {
-            data: Rc::from(text.as_str()),
+            repr: Repr::Flat(Rc::from(text.as_str())),
         }
     }
 }
@@ -91,43 +384,58 @@ impl From<&String> for ZStr {
 impl PartialEq for ZStr {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        *self.data == *other.data
+        self.len() == other.len() && self.as_str() == other.as_str()
     }
 }
 
 impl Eq for ZStr {}
 
+impl PartialOrd for ZStr {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ZStr {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
 impl PartialEq<str> for ZStr {
     #[inline]
     fn eq(&self, other: &str) -> bool {
-        &*self.data == other
+        self.len() == other.len() && self.as_str() == other
     }
 }
 
 impl PartialEq<&str> for ZStr {
     #[inline]
     fn eq(&self, other: &&str) -> bool {
-        &*self.data == *other
+        self.len() == other.len() && self.as_str() == *other
     }
 }
 
 impl Hash for ZStr {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (*self.data).hash(state);
+        self.as_str().hash(state);
     }
 }
 
 impl fmt::Display for ZStr {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&*self.data, f)
+        fmt::Display::fmt(self.as_str(), f)
     }
 }
 
 impl fmt::Debug for ZStr {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&*self.data, f)
+        fmt::Debug::fmt(self.as_str(), f)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -9,7 +9,7 @@
 pub extern "C" fn zun_jit_string_length(handle: i64) -> i64 {
     zun_gc::with_current_heap(|heap| {
         heap.try_string(handle as u32)
-            .map(|value| zun_core::wtf16::len16(value) as i64)
+            .map(|value| value.len16() as i64)
             .unwrap_or(-1)
     })
 }
@@ -168,8 +168,9 @@ pub extern "C" fn zun_jit_string_concat(left: i64, right: i64) -> i64 {
         };
         // The same join the interpreter's `concat` performs (a lone high and a lone
         // low surrogate meet as one scalar), with one copy of each operand.
-        heap.intern_string_for_compiled(zun_core::wtf16::concat_rc(left.as_ref(), right.as_ref()))
-            .into()
+        // (`ZStr::concat` is also what the interpreter uses: a long result is a
+        // rope node, with no copy.)
+        heap.intern_string_for_compiled(left.concat(&right)).into()
     })
 }
 

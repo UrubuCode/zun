@@ -671,14 +671,13 @@ impl<'a> Interp<'a> {
                     }
                 }
                 let result = if prims.iter().any(|p| matches!(p, Value::Str(_))) {
-                    let text: String = prims
-                        .iter()
-                        .map(|p| match p {
-                            Value::Str(text) => text.to_string(),
-                            other => other.display(),
-                        })
-                        .collect();
-                    Value::Str(text.into())
+                    let operand = |p: &Value| -> zun_core::ZStr {
+                        match p {
+                            Value::Str(text) => text.clone(),
+                            other => other.display().into(),
+                        }
+                    };
+                    Value::Str(operand(&prims[0]).concat(&operand(&prims[1])))
                 } else {
                     let left = self.to_number_value(prims[0].clone())?;
                     let right = self.to_number_value(prims[1].clone())?;
