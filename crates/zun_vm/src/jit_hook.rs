@@ -361,7 +361,9 @@ impl<'a> JitHook<'a> {
     }
 
     /// `ZUN_JIT_TRACE=1`: say on stderr why a hot loop was kept interpreted.
-    fn trace_osr_rejection(&self, method_rid: u32, header_pc: usize) {
+    /// `late` is the reason the build itself found, which the checks below cannot
+    /// recover: the translator's own error, or the local kind that does not pack.
+    fn trace_osr_rejection(&self, method_rid: u32, header_pc: usize, late: Option<String>) {
         if std::env::var_os("ZUN_JIT_TRACE").is_none_or(|v| v.is_empty() || v == "0") {
             return;
         }
@@ -382,21 +384,34 @@ impl<'a> JitHook<'a> {
             .is_some_and(|(start, end)| self.region_allocates(method_rid, start, end))
         {
             "loop allocates (NewObj/NewArray)".to_string()
+        } else if let Some(late) = late {
+            late
         } else {
-            "compile failed or a local is not a packable kind".to_string()
+            // Every known cause is reported above, so this means a new one.
+            "rejected by the OSR build for an unreported reason".to_string()
         };
         eprintln!("[jit] loop {name}@{header_pc:#06x} stays interpreted: {reason}");
     }
 
     fn build_osr_loop(&self, method_rid: u32, header_pc: usize) -> OsrLoop {
-        let built = self.build_osr_loop_untraced(method_rid, header_pc);
+        let mut late = None;
+        let built = self.build_osr_loop_untraced(method_rid, header_pc, &mut late);
         if matches!(built, OsrLoop::Rejected) && method_rid != 0 {
-            self.trace_osr_rejection(method_rid, header_pc);
+            self.trace_osr_rejection(method_rid, header_pc, late);
         }
         built
     }
 
-    fn build_osr_loop_untraced(&self, method_rid: u32, header_pc: usize) -> OsrLoop {
+    /// `late` carries out the reason a rejection found here, for the trace: the
+    /// checks `trace_osr_rejection` can re-run do not cover the translator's own
+    /// error or an unpackable local kind, and reporting those two as one
+    /// ambiguous sentence hid a real cause behind a guess.
+    fn build_osr_loop_untraced(
+        &self,
+        method_rid: u32,
+        header_pc: usize,
+        late: &mut Option<String>,
+    ) -> OsrLoop {
         let Some((start, end)) = zun_codegen::loop_region(self.module, method_rid, header_pc)
         else {
             return OsrLoop::Rejected;
@@ -415,10 +430,20 @@ impl<'a> JitHook<'a> {
             return OsrLoop::Rejected;
         }
         let mut jit = self.jit.borrow_mut();
-        let Ok(id) = jit.ensure_osr_loop_compiled(self.module, method_rid, header_pc) else {
-            return OsrLoop::Rejected;
+        let id = match jit.ensure_osr_loop_compiled(self.module, method_rid, header_pc) {
+            Ok(id) => id,
+            Err(error) => {
+                *late = Some(match error {
+                    zun_codegen::JitError::Compile { detail, .. } => {
+                        format!("OSR translation failed: {detail}")
+                    }
+                    other => format!("OSR translation failed: {other:?}"),
+                });
+                return OsrLoop::Rejected;
+            }
         };
         let Some(kinds) = jit.osr_param_kinds(id) else {
+            *late = Some("the compiled OSR entry reports no local kinds".to_string());
             return OsrLoop::Rejected;
         };
         // Scalars, managed objects/arrays and strings. Input objects are rooted by
@@ -428,8 +453,8 @@ impl<'a> JitHook<'a> {
         // native stack, so the string sweep keeps it alive (it used to stay
         // interpreted because every string result leaked a table entry).
         // Functions stay interpreted: a closure does not fit one packed word.
-        if !kinds.iter().all(|k| {
-            matches!(
+        if let Some(unpackable) = kinds.iter().find(|k| {
+            !matches!(
                 k,
                 JitKind::Num(_)
                     | JitKind::Bool
@@ -439,6 +464,7 @@ impl<'a> JitHook<'a> {
                     | JitKind::Other
             )
         }) {
+            *late = Some(format!("a local is of kind {unpackable:?}, which does not pack"));
             return OsrLoop::Rejected;
         }
         OsrLoop::Ready(id, kinds.to_vec())
