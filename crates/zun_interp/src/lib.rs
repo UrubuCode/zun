@@ -2522,3 +2522,6 @@ impl Interp<'_> {
 }
 #[cfg(test)]
 mod string_sweep_tests;
+
+#[cfg(test)]
+mod add_any_tests;

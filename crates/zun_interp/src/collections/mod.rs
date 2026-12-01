@@ -9,6 +9,7 @@ pub(super) use zun_il::{decode_one, Opcode};
 pub(super) use zun_module::read_body;
 pub(super) use zun_sched::{Continuation, ContinuationId, Settlement, TaskId};
 
+pub(crate) mod add_any;
 mod array_construct;
 mod array_iterate;
 mod array_mutate;
@@ -589,6 +590,11 @@ impl<'a> Interp<'a> {
             | "numberToStringRadixJs" => self.col_string_num(name, args),
             "stringSymbolDispatch" => self.col_string_num(name, args),
             "addAny" => {
+                // Both operands plain numbers: nothing below can change the answer.
+                // Anything else declines and falls through to the general path.
+                if let Some(sum) = add_any::try_numeric_add(args) {
+                    return Ok(sum);
+                }
                 // ECMAScript `+`: ToPrimitive(default) on each operand, then
                 // string concat if either is a string, else numeric add.
                 // BigInt operands: two BigInts add; a BigInt mixed with a non-string
@@ -703,11 +709,9 @@ impl<'a> Interp<'a> {
                 } else {
                     let left = self.to_number_value(prims[0].clone())?;
                     let right = self.to_number_value(prims[1].clone())?;
-                    Value::Float(left + right, zun_il::NumKind::F64)
+                    add_any::add_numbers(left, right)
                 };
-                let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
-                    .unwrap_or_else(zun_core::Any::void);
-                Ok(Value::Any(boxed))
+                Ok(add_any::box_sum(result))
             }
             "functionApply" => self.col_function(name, args),
             "functionCallSpread" => self.col_function(name, args),
