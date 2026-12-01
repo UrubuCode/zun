@@ -25,7 +25,7 @@ use zun_interp::{
 use zun_loader::ModuleLoader;
 use zun_module::{read_body, Module};
 
-use crate::jit_hook::{pack_any, pack_value, unpack_words};
+use crate::jit_hook::{pack_any, pack_any_cell, pack_value, unpack_any, unpack_value, unpack_words};
 
 /// Outcome of a bridged call: the packed return value and a status (0 = the
 /// callee returned normally, 1 = it threw). The thrown value, when present, is
@@ -292,6 +292,7 @@ pub(crate) fn bridge_config() -> zun_codegen::BridgeConfig {
         route_pending: zun_jit_route_pending as *const u8,
         null_deref: zun_jit_null_deref as *const u8,
         unbox_fault: zun_jit_unbox_fault as *const u8,
+        dyn_access: zun_jit_dyn_access as *const u8,
         pending_slot_addr: pending_slot_addr(),
     }
 }
@@ -364,6 +365,71 @@ pub(crate) extern "C" fn zun_jit_unbox_fault(method_rid: i64, pc: i64, tag: u64,
         .annotate(module, method_rid as u32, pc as u32);
     PENDING_FAULT.with(|fault| *fault.borrow_mut() = Some(error));
     set_pending_exception(FAULT_SENTINEL);
+}
+
+/// Park a value a dynamic access threw so every compiled frame unwinds and the
+/// interpreter that entered compiled code re-throws it.
+///
+/// The pending-exception channel carries object addresses, so an object goes
+/// through it and is caught by compiled handlers like any other throw. A value
+/// that is not an object (`throw "x"`, `throw 1`) has no address: it travels as
+/// `RunError::Thrown` in the fault slot, which no compiled handler claims and
+/// which the interpreter delivers as an ordinary throw (see the report: a
+/// compiled `catch` between the throw and the interpreter does not see it).
+fn park_thrown(value: Value) {
+    let value = match value {
+        Value::Any(any) => zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))
+            .unwrap_or(Value::Any(any)),
+        other => other,
+    };
+    match value {
+        Value::Object(object) => set_pending_exception(object.addr() as u64),
+        other => park_fault(RunError::Thrown(other)),
+    }
+}
+
+/// Park an uncatchable error and leave the slot at the fault sentinel.
+fn park_fault(error: RunError) {
+    root_pending_fault();
+    PENDING_FAULT.with(|fault| *fault.borrow_mut() = Some(error));
+    set_pending_exception(FAULT_SENTINEL);
+}
+
+thread_local! {
+    /// Whether the fault slot is registered as a GC root on this thread.
+    static FAULT_ROOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A fault can carry a thrown function value, whose closure environment is a managed
+/// reference. Register the fault slot with the collector, once per thread, so that
+/// environment is kept and rewritten while the throw unwinds.
+fn root_pending_fault() {
+    if FAULT_ROOTED.with(|rooted| rooted.replace(true)) {
+        return;
+    }
+    unsafe fn append(owner: *mut (), roots: &mut Vec<zun_gc::Obj>) {
+        // SAFETY: `owner` is the thread-local fault cell, valid for the thread's life.
+        let fault = unsafe { &*(owner as *const RefCell<Option<RunError>>) };
+        let Ok(fault) = fault.try_borrow() else { return };
+        if let Some(RunError::Thrown(Value::Function(handle))) = &*fault {
+            if let Some(address) = handle.environment() {
+                // SAFETY: an environment address is a live object.
+                roots.push(unsafe { zun_gc::Obj::from_addr(address as *mut u64) });
+            }
+        }
+    }
+    unsafe fn rewrite(owner: *mut (), relocation: &zun_gc::RelocationMap) {
+        // SAFETY: as in `append`; nothing else touches the cell during a collection.
+        let fault = unsafe { &*(owner as *const RefCell<Option<RunError>>) };
+        let Ok(mut fault) = fault.try_borrow_mut() else { return };
+        if let Some(RunError::Thrown(value)) = fault.as_mut() {
+            value.rewrite_managed_reference(relocation);
+        }
+    }
+    let owner = PENDING_FAULT.with(|fault| fault.as_ptr()).cast::<()>();
+    // SAFETY: the cell outlives every collection on this thread.
+    let scope = unsafe { zun_gc::ExternalRootScope::enter(owner, append, rewrite) };
+    std::mem::forget(scope);
 }
 
 /// Take and clear the pending fault, if any (clearing the slot with it).
@@ -516,6 +582,62 @@ pub(crate) extern "C" fn zun_jit_call_indirect(
             }
         }
         Err(_) => 0,
+    }
+}
+
+/// The `extern "C"` entry JIT code calls for one named dynamic member access (`lddyn` /
+/// `stdyn`). `site` encodes the access (see `zun_codegen::translate::dynamic`), `buffer`
+/// holds the receiver, the value and the result as `(tag, payload)` word pairs.
+///
+/// The access is answered by the interpreter's own arms on the interpreter that entered
+/// compiled code, so every receiver kind behaves as it does in Tier 0. A throw is
+/// parked for the frame's post-call check; the result words are zero then.
+pub(crate) extern "C" fn zun_jit_dyn_access(
+    site: i64,
+    buffer: *mut u64,
+    caller_sp: usize,
+    caller_fp: usize,
+) {
+    use zun_codegen::{DYN_SITE_NAME_SHIFT as NAME_SHIFT, DYN_SITE_OBJECT_RECEIVER as OBJECT_RECEIVER, DYN_SITE_STORE as STORE};
+    // SAFETY: the compiled caller passes its own 6-word stack buffer.
+    let words = unsafe { std::slice::from_raw_parts_mut(buffer, 6) };
+    words[4] = 0;
+    words[5] = 0;
+    // The interpreter this call enters can collect: publish the calling compiled frame so
+    // the collection scans it and every compiled caller above it.
+    let _frame = unsafe { zun_gc::SuspendedFrameScope::enter_at_call(caller_sp, caller_fp) };
+    let context = BRIDGE_CONTEXT
+        .with(|cell| *cell.borrow())
+        .expect("bridge context must be installed before bridged code runs");
+    let module = unsafe { &*context.module };
+    let loader = context.loader.map(|loader| unsafe { &*loader });
+    let output = unsafe { &mut *context.output };
+    let heap = zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
+    let (receiver, value) = {
+        let heap = unsafe { &*heap };
+        let receiver = if site & OBJECT_RECEIVER != 0 {
+            unpack_value(words[1], Some(JitKind::Object), heap)
+        } else {
+            unpack_any(words[0], words[1], heap)
+        };
+        let value = (site & STORE != 0).then(|| unpack_any(words[2], words[3], heap));
+        (receiver, value)
+    };
+    let access = if site & STORE != 0 {
+        zun_interp::DynamicAccess::Store
+    } else {
+        zun_interp::DynamicAccess::Load
+    };
+    let name = (site >> NAME_SHIFT) as u32;
+    match zun_interp::dynamic_member_access(module, loader, output, access, name, receiver, value) {
+        Ok(result) => {
+            let heap = zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
+            let (tag, payload) = pack_any_cell(&result, unsafe { &mut *heap });
+            words[4] = tag;
+            words[5] = payload;
+        }
+        Err(RunError::Thrown(value)) => park_thrown(value),
+        Err(other) => park_fault(other),
     }
 }
 
@@ -1134,5 +1256,157 @@ mod tests {
         };
         assert_eq!(result.reclaimed_objects, 1, "the object is now unreachable");
         assert_eq!(take_pending_exception(), Some(FAULT_SENTINEL));
+    }
+
+    /// A program calling `probe` on `arg` four times (the threshold is two, so the
+    /// later calls run compiled), logging what each call answered or threw.
+    fn dyn_program(decls: &str, func: &str, arg: &str) -> String {
+        format!(
+            "{decls}\n{func}\nconst o: any = {arg};\nlet t = 0;\n\
+             for (let i = 0; i < 4; i++) {{ try {{ t = t + probe(o); }} catch (e) {{ console.log('caught', String(e)); }} }}\n\
+             console.log('t', t);"
+        )
+    }
+
+    /// Run `src` on both tiers and require the same output, with `probe` compiled.
+    fn assert_dyn_equivalent(what: &str, src: &str) {
+        let (plain, jitted, defined, _) = tier0_and_jit(src, "probe");
+        assert!(defined, "probe must be compiled ({what}):\n{src}");
+        assert_eq!(plain, jitted, "{what}:\n{src}");
+    }
+
+    /// Every receiver kind the Tier 0 arm distinguishes, read by name from a
+    /// compiled method: own data property, absent key, accessor, prototype chain,
+    /// Proxy trap, class getter, array / typed-array `length`, a string's `length`,
+    /// `__proto__`.
+    #[test]
+    fn a_compiled_named_read_answers_as_tier0_for_every_receiver_kind() {
+        let read = "function probe(o: any): number { return (o.s as number) + 1; }";
+        let length = "function probe(o: any): number { return (o.length as number) + 1; }";
+        let proto = "function probe(o: any): number { return o.__proto__ === null ? 1 : 2; }";
+        for (what, decls, func, arg) in [
+            ("own", "", read, "{ s: 2 }"),
+            ("absent", "", read, "{ t: 2 }"),
+            ("accessor", "", read, "{ get s() { return 5; } }"),
+            ("proto chain", "", read, "Object.create({ s: 9 })"),
+            ("proxy", "", read, "new Proxy({}, { get: (t: any, k: any) => 7 })"),
+            ("class getter", "class A { get s(): number { return 4; } }", read, "new A()"),
+            ("class field", "class A { s: number = 6; }", read, "new A()"),
+            ("array length", "", length, "[1, 2, 3]"),
+            ("typed array length", "", length, "new Uint8Array(4)"),
+            ("string length", "", length, "'abc'"),
+            ("string wrapper length", "", length, "new String('abcd')"),
+            ("null proto", "", proto, "Object.create(null)"),
+            ("plain proto", "", proto, "{}"),
+            ("null receiver", "", read, "null"),
+            ("undefined receiver", "", read, "undefined"),
+            ("number receiver", "", read, "5"),
+        ] {
+            assert_dyn_equivalent(what, &dyn_program(decls, func, arg));
+        }
+    }
+
+    /// The store forms: an own writable property, a new key, a frozen object, a
+    /// read-only key, a setter, a Proxy `set` trap, a class field.
+    #[test]
+    fn a_compiled_named_write_answers_as_tier0_for_every_receiver_kind() {
+        let write = "function probe(o: any): number { o.s = 3; return (o.s as number) + 1; }";
+        for (what, decls, func, arg) in [
+            ("own", "", write, "{ s: 2 }"),
+            ("new key", "", write, "{}"),
+            ("frozen", "", write, "Object.freeze({ s: 1 })"),
+            (
+                "read-only key",
+                "",
+                write,
+                "Object.defineProperty({}, 's', { value: 1, writable: false })",
+            ),
+            (
+                "setter",
+                "let seen = 0;",
+                write,
+                "{ set s(v: number) { seen = v; }, get s() { return seen; } }",
+            ),
+            (
+                "proxy trap",
+                "",
+                write,
+                "new Proxy({}, { set: (t: any, k: any, v: any) => { t[k] = v + 1; return true; }, get: (t: any, k: any) => t[k] })",
+            ),
+            ("class field", "class A { s: number = 6; }", write, "new A()"),
+            ("null receiver", "", write, "null"),
+        ] {
+            assert_dyn_equivalent(what, &dyn_program(decls, func, arg));
+        }
+    }
+
+    /// A getter, setter or trap that throws lands in the right handler: out of the
+    /// compiled frame to the interpreter's `catch`, and into a `try` of the compiled
+    /// method itself, for an object throw and for a value that is not an object.
+    #[test]
+    fn a_throw_from_a_dynamic_access_reaches_the_right_handler() {
+        let read = "function probe(o: any): number { return (o.s as number) + 1; }";
+        let guarded = "function probe(o: any): number { let r = 0; try { r = (o.s as number) + 1; } catch (e) { r = -1; } finally { r = r + 10; } return r; }";
+        let store = "function probe(o: any): number { o.s = 1; return 2; }";
+        let throwing = "{ get s() { throw new Error('boom'); } }";
+        for (what, func, arg) in [
+            ("error to interpreter catch", read, throwing),
+            ("error to compiled catch", guarded, throwing),
+            ("string to interpreter catch", read, "{ get s() { throw 'text'; } }"),
+            ("number to interpreter catch", read, "{ get s() { throw 42; } }"),
+            ("setter error", store, "{ set s(v: number) { throw new RangeError('no'); } }"),
+            ("trap error", read, "new Proxy({}, { get: () => { throw new TypeError('trap'); } })"),
+            ("null receiver to compiled catch", guarded, "null"),
+        ] {
+            assert_dyn_equivalent(what, &dyn_program("", func, arg));
+        }
+    }
+
+    /// The receiver and the value are managed references across a call that
+    /// collects: a getter that allocates enough to trigger collections, while the
+    /// compiled frame keeps other objects live across it.
+    #[test]
+    fn a_dynamic_access_that_collects_keeps_the_compiled_frame_alive() {
+        let churn = "class B { v: number = 0; } let sink: any = 0; function burn(): number { let x: any = [0]; for (let k = 0; k < 4000; k++) { x = [k, x]; } sink = x; return 7; }";
+        let read = "function probe(o: any, p: any): number { const b = new B(); b.v = 5; const q: any = b; const a = o.s as number; return a + (p.k as number) + (p.m.length as number) + b.v + (q.v as number); }";
+        let write = "function probe(o: any, p: any): number { const b = new B(); b.v = 5; const q: any = b; o.s = p; return (o.s.k as number) + (p.k as number) + b.v + (q.v as number); }";
+        for (what, func, arg) in [
+            ("getter allocates", read, "{ get s() { return burn(); } }"),
+            (
+                "setter allocates",
+                write,
+                "{ set s(v: any) { burn(); }, get s() { return { k: 1 }; } }",
+            ),
+            ("trap allocates", read, "new Proxy({}, { get: () => burn() })"),
+        ] {
+            // `p` is a dynamic object the compiled frame holds across the call.
+            let src = format!(
+                "{churn}
+{func}
+const o: any = {arg};
+const p: any = {{ k: 5, m: [1, 2, 3] }};
+let t = 0;
+\n                 for (let i = 0; i < 4; i++) {{ try {{ t = t + probe(o, p); }} catch (e) {{ console.log('caught', String(e)); }} }}
+\n                 console.log('t', t, p.k);"
+            );
+            assert_dyn_equivalent(what, &src);
+        }
+    }
+
+    /// The same accesses inside an OSR loop of a method that is not eligible as a
+    /// whole: the loop runs natively and a throw leaves it like a null dereference.
+    #[test]
+    fn a_dynamic_access_in_an_osr_loop_matches_tier0() {
+        let src = "class B { v: number = 1; }\n\
+            function probe(o: any, n: number, p: any): number { let s = 0; for (let k = 0; k < n; k++) { s = s + (o.s as number); } return s + (p as B).v; }\n\
+            const p: any = new B();\n\
+            console.log(probe({ s: 2 }, 3000, p));\n\
+            try { console.log(probe({ get s() { return 1; } }, 3000, p)); } catch (e) { console.log('c1', String(e)); }\n\
+            try { console.log(probe({ get s() { throw new Error('late'); } }, 3000, p)); } catch (e) { console.log('c2', String(e)); }\n\
+            try { console.log(probe({ get s() { throw 'raw'; } }, 3000, p)); } catch (e) { console.log('c3', String(e)); }";
+        let (plain, jitted, defined, osr) = tier0_and_jit(src, "probe");
+        assert!(!defined, "probe casts to a class, so it is only OSR-compiled");
+        assert!(osr > 0, "the loop must have run natively");
+        assert_eq!(plain, jitted);
     }
 }

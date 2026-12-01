@@ -13,6 +13,7 @@ mod arrays;
 mod builtins;
 pub(crate) mod builtins_table;
 mod calls;
+mod dynamic;
 mod exceptions;
 mod objects;
 mod strings;
@@ -1142,6 +1143,14 @@ impl Translator<'_> {
                     let value = self.builder.ins().iconst(types::I64, rid as i64);
                     stack.push((value, JitKind::Function));
                 }
+                Opcode::LoadDynamic | Opcode::StoreDynamic => self.op_dynamic_access(
+                    instr,
+                    i,
+                    &mut stack,
+                    &mut block_sigs,
+                    offset_of_index,
+                    index_of_offset,
+                )?,
                 Opcode::CallIndirect => self.op_call_indirect(
                     instr,
                     i,

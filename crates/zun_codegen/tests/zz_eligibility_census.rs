@@ -87,6 +87,7 @@ fn eligibility_census() {
                 route_pending: dummy_host as *const u8,
                 null_deref: dummy_host as *const u8,
                 unbox_fault: dummy_host as *const u8,
+                dyn_access: dummy_host as *const u8,
                 pending_slot_addr: 0,
             };
             if let Ok(mut jit) = unsafe { zun_codegen::Jit::new_bridged(&module, config) } {

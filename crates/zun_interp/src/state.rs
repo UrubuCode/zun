@@ -502,10 +502,16 @@ impl<'a> Interp<'a> {
     /// collector reaches it through the pointer registered here.
     pub(super) fn park_side_tables(&mut self) -> zun_gc::ExternalRootScope {
         unsafe fn append(owner: *mut (), roots: &mut Vec<Obj>) {
+            if super::dyn_entry::is_collecting(owner) {
+                return;
+            }
             let interp = unsafe { &*(owner as *const Interp<'_>) };
             interp.append_parked_roots(roots);
         }
         unsafe fn rewrite(owner: *mut (), relocation: &zun_gc::RelocationMap) {
+            if super::dyn_entry::is_collecting(owner) {
+                return;
+            }
             let interp = unsafe { &mut *(owner as *mut Interp<'_>) };
             for frame in [interp.suspended.as_mut(), interp.resume_frame.as_mut()]
                 .into_iter()

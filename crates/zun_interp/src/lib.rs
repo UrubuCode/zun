@@ -13,6 +13,7 @@ mod collections;
 mod decoded;
 mod decorators;
 mod dyn_member;
+mod dyn_entry;
 mod dyn_fast;
 mod errors;
 mod eval;
@@ -163,6 +164,7 @@ use zun_module::{read_body, Module};
 
 pub use errors::RunError;
 pub use eval::{EvalError, EvalHost, Generated, CODEGEN_DISALLOWED};
+pub use dyn_entry::{dynamic_member_access, DynamicAccess};
 pub use hooks::CallHook;
 pub use namespace::{call_namespace_member, materialize_namespace, zun_dynamic_import};
 pub use output::{CaptureOutput, StdoutOutput};
@@ -2158,6 +2160,9 @@ impl Interp<'_> {
         parent: Option<&RootLink>,
         full: bool,
     ) -> usize {
+        // This collection reports the parked side tables itself; the registration the
+        // parking scope made for other collectors must not report them a second time.
+        let _collecting = dyn_entry::CollectScope::enter(self);
         let mut extra_roots = Vec::new();
         // Class-static fields now live on the heap's statics object (a persistent
         // GC root), so the heap marks and rewrites them; no interpreter-side root
@@ -2281,7 +2286,9 @@ impl Interp<'_> {
                         string_roots::append_parked_chain,
                     )
                 };
+                let running = dyn_entry::RunningInterpScope::enter(self);
                 let osr = hook.try_loop_osr(method_rid, target, locals);
+                drop(running);
                 drop(string_roots);
                 if let Some(resume) = osr {
                     // `usize::MAX` is no pc: the compiled loop left by a throw (a null

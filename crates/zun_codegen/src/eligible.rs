@@ -116,6 +116,10 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
             // dispatches through it to the target method.
             | Opcode::LoadFunction
             | Opcode::CallIndirect
+            // A named dynamic member access: one call into the interpreter's own arms
+            // (`translate/dynamic.rs`). Needs the bridge (checked in `method_candidate`).
+            | Opcode::LoadDynamic
+            | Opcode::StoreDynamic
     );
     supported
         || (op == Opcode::CallBuiltin
@@ -1235,6 +1239,7 @@ fn pushes_any(
             .get(slot as usize)
             .is_some_and(|&kind| JitKind::from_byte(kind) == JitKind::Other),
         (Opcode::BoxAny, _) => true,
+        (Opcode::LoadDynamic | Opcode::StoreDynamic, _) => true,
         (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => module
             .tables
             .method_defs
@@ -1725,6 +1730,30 @@ fn any_operand_forms_rejection(
                     ));
                 }
             }
+            // A named access takes its receiver (an `any` or a class reference, never a
+            // string, array or function value) and, for a store, an `any` value.
+            Opcode::LoadDynamic | Opcode::StoreDynamic => {
+                let store = instr.opcode == Opcode::StoreDynamic;
+                if store
+                    && !producer_of(module, instrs, i, 0)
+                        .is_some_and(|p| pushes_any(module, body, instrs, p))
+                {
+                    return Some(format!(
+                        "stdyn of a value that is not an any at {here:#06x}"
+                    ));
+                }
+                let receiver_ok = producer_of(module, instrs, i, usize::from(store)).is_some_and(|p| {
+                    pushes_any(module, body, instrs, p)
+                        || (instrs[p].opcode != Opcode::ConstNull
+                            && pushes_object(module, body, &instrs[p]))
+                });
+                if !receiver_ok {
+                    return Some(format!(
+                        "{:?} on a receiver that is not an any or a class reference at {here:#06x}",
+                        instr.opcode
+                    ));
+                }
+            }
             Opcode::Call | Opcode::CallVirt => {
                 let Operand::Token(token) = instr.operand else {
                     continue;
@@ -2077,6 +2106,13 @@ fn method_candidate(
             return Err(why);
         }
     }
+    if !bridge_available
+        && instrs
+            .iter()
+            .any(|i| matches!(i.opcode, Opcode::LoadDynamic | Opcode::StoreDynamic))
+    {
+        return Err("dynamic member access without a bridge".into());
+    }
     if let Some(i) = instrs.iter().find(|i| requires_exception_bridge(i.opcode)) {
         return Err(format!("opcode {:?} needs the exception bridge", i.opcode));
     }
@@ -2382,6 +2418,8 @@ fn any_aware(op: Opcode) -> bool {
             | Opcode::LoadArray
             | Opcode::StoreArray
             | Opcode::ArrayPush
+            | Opcode::LoadDynamic
+            | Opcode::StoreDynamic
     )
 }
 

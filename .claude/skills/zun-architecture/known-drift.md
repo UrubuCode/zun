@@ -2352,3 +2352,29 @@ New facts, each measured rather than reasoned:
 - A class cannot declare a static and an instance method of one name
   (`methods_by_class` is keyed by name alone), which is what blocks
   `Response.json`.
+
+## `lddyn` / `stdyn` have a Tier 1 lowering (a call into the interpreter's own arms)
+
+- **Done.** A named dynamic access compiles as one call, `zun_jit_dyn_access`, that
+  runs `try_*_dynamic_fast` and `op_load_dynamic` / `op_store_dynamic` (the Tier 0 arms)
+  through `zun_interp::dynamic_member_access`, on the interpreter that entered compiled
+  code (`RunningInterpScope`). It has to be the running interpreter: the arms read
+  `class_named_methods` (a class getter reached through `any`), which a fresh nested
+  `Interp` does not have. While that interpreter is the one collecting, the parking
+  scope's registration of its side tables stays silent (`CollectScope`), or they would
+  be reported and rewritten twice.
+- **OPEN - a value that is not an object, thrown by a getter, setter or Proxy trap,
+  skips compiled handlers.** The pending-exception channel carries object addresses.
+  A thrown object is routed like any bridged callee's throw (compiled `catch`/`finally`,
+  nesting, OSR exit). `throw "x"` / `throw 1` travels as `RunError::Thrown` in the
+  fault slot instead: every compiled frame unwinds and the interpreter that entered
+  compiled code re-throws it, so interpreted handlers see it, but a compiled `catch`
+  between the access and that interpreter does not.
+- **OPEN, predates this - a bridged call swallows a non-object throw.**
+  `bridge_call` / `bridge_call_indirect` pack a thrown value as its address when it is
+  an object and as `0` otherwise, and `0` is "nothing pending": a compiled caller of an
+  interpreted function that does `throw "boom"` continues as if it returned.
+- Not lowered, so the method stays on Tier 0: `lddyn.value` / `stdyn.value`, a receiver
+  that is not an `any` or a class reference, a stored value that is not an `any`
+  (`o.p = null` stores a raw `const.null`), and every consumer without a lowering
+  (`addAny` is the common one: `acc = acc + o.s` on an `any` accumulator).

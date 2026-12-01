@@ -148,6 +148,10 @@ pub struct BridgeConfig {
     /// cannot convert (the same text and source frame), and leave the pending slot
     /// set so every compiled frame unwinds to the host.
     pub unbox_fault: *const u8,
+    /// `extern "C" zun_jit_dyn_access(site, buffer, caller_sp, caller_fp)`: one named dynamic
+    /// member access (`lddyn` / `stdyn`), answered by the interpreter's own arms. Operands and
+    /// the result travel in `buffer` (see `translate/dynamic.rs`); a throw is left pending.
+    pub dyn_access: *const u8,
     /// Address of the per-thread pending-exception slot the JIT loads after calls.
     pub pending_slot_addr: u64,
 }
@@ -161,6 +165,13 @@ pub const OSR_THROW: u64 = u64::MAX;
 /// nonzero so every compiled post-call check unwinds, and never an object address, so
 /// no handler claims it. Anything above it is a thrown object's address.
 pub const PENDING_FAULT_SENTINEL: u64 = 1;
+
+/// The `site` word of `zun_jit_dyn_access`: bit 0 set for a store, bit 1 set when the receiver
+/// is a typed reference (one word) rather than an `any`, the property name's string-heap
+/// index above `DYN_SITE_NAME_SHIFT`. The compiled call site and the host decode one layout.
+pub const DYN_SITE_STORE: i64 = 1;
+pub const DYN_SITE_OBJECT_RECEIVER: i64 = 2;
+pub const DYN_SITE_NAME_SHIFT: u32 = 3;
 
 pub struct Jit {
     module: JITModule,
@@ -723,6 +734,7 @@ impl Jit {
             builder.symbol("zun_jit_route_pending", bridge.route_pending);
             builder.symbol("zun_jit_null_deref", bridge.null_deref);
             builder.symbol("zun_jit_unbox_fault", bridge.unbox_fault);
+            builder.symbol("zun_jit_dyn_access", bridge.dyn_access);
         }
         let module = JITModule::new(builder);
 

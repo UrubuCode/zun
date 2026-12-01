@@ -887,6 +887,8 @@ impl Translator<'_> {
                 | Opcode::UnboxAny
                 | Opcode::LoadArray
                 | Opcode::StoreArray
+                | Opcode::LoadDynamic
+                | Opcode::StoreDynamic
                 | Opcode::ArrayPush
         );
         if handles_any {

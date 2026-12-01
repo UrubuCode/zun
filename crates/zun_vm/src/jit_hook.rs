@@ -837,6 +837,14 @@ pub(crate) fn pack_any(value: &Value, heap: &mut zun_gc::Heap) -> (u64, u64) {
     JitAnyAbi::from_any(any).raw_words()
 }
 
+/// As [`pack_any`], but a function value is wrapped in its function cell (a dynamic
+/// object standing for it) instead of becoming `undefined`: a property read can
+/// answer a callable, and Tier 0 carries it raw.
+pub(crate) fn pack_any_cell(value: &Value, heap: &mut zun_gc::Heap) -> (u64, u64) {
+    let any = value.box_any_cell(heap).unwrap_or_else(zun_core::Any::void);
+    JitAnyAbi::from_any(any).raw_words()
+}
+
 /// Rebuild a value from the two words of an `any` carrier (the shape
 /// `unbox.any` yields, which every interpreter operand accepts).
 pub(crate) fn unpack_any(tag: u64, payload: u64, heap: &zun_gc::Heap) -> Value {

@@ -711,7 +711,7 @@ pub(crate) fn run_method_loaded_on_current_heap(
 
 /// An interpreter with no hook, eval host or suspended state, for a call made from
 /// native code (the JIT bridge) on the current heap.
-fn bare_interp<'a>(
+pub(crate) fn bare_interp<'a>(
     module: &'a Module,
     loader: Option<&'a zun_loader::ModuleLoader>,
     output: &'a mut dyn Output,
@@ -1058,7 +1058,11 @@ impl Interp<'_> {
                     super::string_roots::append_parked_chain,
                 )
             };
+            // Compiled code reaches this interpreter (for a dynamic member access)
+            // only through the scope, which lasts exactly as long as the hook call.
+            let running = super::dyn_entry::RunningInterpScope::enter(self);
             let outcome = hook.try_call(method_rid, &args);
+            drop(running);
             drop(string_roots);
             drop(side_tables);
             // The JIT body may have re-entered the interpreter (a bridged call runs
