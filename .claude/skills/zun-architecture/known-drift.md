@@ -2370,10 +2370,27 @@ New facts, each measured rather than reasoned:
   fault slot instead: every compiled frame unwinds and the interpreter that entered
   compiled code re-throws it, so interpreted handlers see it, but a compiled `catch`
   between the access and that interpreter does not.
-- **OPEN, predates this - a bridged call swallows a non-object throw.**
-  `bridge_call` / `bridge_call_indirect` pack a thrown value as its address when it is
-  an object and as `0` otherwise, and `0` is "nothing pending": a compiled caller of an
-  interpreted function that does `throw "boom"` continues as if it returned.
+- **FIXED (stage 14) - a bridged call swallowed a non-object throw.**
+  `bridge_call` / `bridge_call_indirect` packed a thrown value as its address when it
+  was an object and as `0` otherwise, and `0` is "nothing pending": a compiled caller
+  of an interpreted function that does `throw "boom"` continued as if it returned,
+  with the callee's dummy result. It cost correctness twice over: `try { return g(n) }
+  catch { return -1 }` answered `0` from the second call on (`DEFAULT_THRESHOLD` is 2,
+  so the first call is still interpreted and correct - the call *count* was the hidden
+  variable), and `return g(n)` with no `try` at all swallowed an uncaught throw.
+  `thrown_word()` now parks a non-object throw as a fault with `FAULT_SENTINEL`, so
+  every compiled frame unwinds and the interpreter re-throws it.
+- **OPEN - a compiled `catch` still cannot claim a non-object throw.** The root
+  limitation above is unchanged: the pending-exception channel carries object
+  addresses only, which is sound for CIL (everything thrown derives from `Exception`,
+  a reference type) and insufficient for JS. Stage 14 blocks the hole rather than
+  closing it: `eligible.rs` keeps a method on Tier 0 when a call inside one of its
+  protected regions can reach a callee that may throw a non-object (`region_exposure`
+  + `object_only_throwers`, folded into the call-graph fixpoint), and a `CallIndirect`
+  in a region does the same since the target is unknown. Cost measured: 12 methods,
+  3 of them loops, out of 15008. Closing it at the root means the handler's
+  `[Object]` stack signature carrying an `Any`. The `lddyn` / `stdyn` path above has
+  the same limitation and the region rule was *not* extended to those opcodes.
 - Not lowered, so the method stays on Tier 0: `lddyn.value` / `stdyn.value`, a receiver
   that is not an `any` or a class reference, a stored value that is not an `any`
   (`o.p = null` stores a raw `const.null`), and every consumer without a lowering

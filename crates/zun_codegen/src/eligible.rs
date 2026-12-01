@@ -1932,6 +1932,26 @@ fn analyze(
         }
     }
 
+    // A thrown value that is not an object has no address, so it cannot travel the
+    // pending-exception channel a compiled handler reads: it reaches the interpreter
+    // as a fault no compiled `catch` claims. A compiled method whose protected region
+    // calls something that can surface such a throw would therefore skip its own
+    // `catch`, so it stays on Tier 0. Dropping a method makes it a bridged callee of
+    // its callers, so this shares the call-graph fixpoint below.
+    let exposure: HashMap<u32, RegionExposure> = if bridge_available {
+        candidate
+            .keys()
+            .filter_map(|&rid| {
+                let method = module.tables.method_defs.get(rid as usize - 1)?;
+                Some((
+                    rid,
+                    region_exposure(module, method.body_offset, &methods_by_name),
+                ))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let mut eligible: HashSet<u32> = candidate.keys().copied().collect();
     loop {
         let prev = eligible.clone();
@@ -1949,6 +1969,20 @@ fn analyze(
                 // long as its signature is marshalable by the packed-value ABI.
                 !is_virtual && bridge_available && bridge_marshalable(module, c)
             })
+        });
+        let clean = object_only_throwers(&eligible, &candidate);
+        eligible.retain(|rid| {
+            let Some(found) = exposure.get(rid) else {
+                return true;
+            };
+            let ok = !found.opaque && found.callees.iter().all(|c| clean.contains(c));
+            if !ok {
+                rejected.insert(
+                    *rid,
+                    "protected region calls a callee that may throw a non-object".into(),
+                );
+            }
+            ok
         });
         if eligible.len() == prev.len() {
             break;
@@ -1979,7 +2013,7 @@ fn analyze(
             }
             None => "callee chain".into(),
         };
-        rejected.insert(*rid, why);
+        rejected.entry(*rid).or_insert(why);
     }
     Analysis {
         eligible,
@@ -2269,6 +2303,84 @@ fn method_candidate(
         }
     }
     Ok(callees)
+}
+
+/// What a method's protected regions can reach: the direct and virtual callees of
+/// every call inside one, and whether one holds a call whose target is unknown
+/// (`CallIndirect`), which can surface any thrown value.
+struct RegionExposure {
+    callees: Vec<u32>,
+    opaque: bool,
+}
+
+fn region_exposure(
+    module: &Module,
+    body_offset: u32,
+    methods_by_name: &HashMap<zun_metadata::StringIndex, Vec<u32>>,
+) -> RegionExposure {
+    let mut found = RegionExposure {
+        callees: Vec::new(),
+        opaque: false,
+    };
+    let Ok(body) = read_body(&module.code, body_offset) else {
+        return found;
+    };
+    if body.handlers.is_empty() {
+        return found;
+    }
+    let Ok(instrs) = decode_all(body.code) else {
+        return found;
+    };
+    let mut offset = 0usize;
+    for instr in &instrs {
+        let in_try = body
+            .handlers
+            .iter()
+            .any(|h| (h.try_start as usize) <= offset && offset < h.try_end as usize);
+        offset += instr.encoded_len();
+        if !in_try {
+            continue;
+        }
+        match (instr.opcode, instr.operand) {
+            (Opcode::CallIndirect, _) => found.opaque = true,
+            (Opcode::Call, Operand::Token(token)) => found.callees.push(token.rid()),
+            (Opcode::CallVirt, Operand::Token(token)) => {
+                if let Some(method) = module.tables.method_defs.get(token.rid() as usize - 1) {
+                    found.callees.extend(
+                        methods_by_name
+                            .get(&method.name)
+                            .into_iter()
+                            .flatten()
+                            .copied(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The eligible methods that can only throw an object: they and everything they call
+/// are eligible, so no bridged (interpreted) frame, which may throw any value, sits
+/// below them. The greatest fixpoint, so a recursive cycle of such methods stays in.
+fn object_only_throwers(
+    eligible: &HashSet<u32>,
+    candidate: &HashMap<u32, Vec<(u32, bool)>>,
+) -> HashSet<u32> {
+    let mut clean = eligible.clone();
+    loop {
+        let before = clean.len();
+        let snapshot = clean.clone();
+        clean.retain(|rid| {
+            candidate
+                .get(rid)
+                .is_none_or(|callees| callees.iter().all(|(c, _)| snapshot.contains(c)))
+        });
+        if clean.len() == before {
+            return clean;
+        }
+    }
 }
 
 /// The offending field's declared kind, for `instr_fields_ok` rejections.

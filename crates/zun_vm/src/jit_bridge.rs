@@ -105,10 +105,7 @@ pub(crate) fn bridge_call(
         // A catchable throw becomes a status the JIT frame can route; the thrown
         // object is packed as its handle.
         Err(RunError::Thrown(value)) => {
-            let packed = match value {
-                Value::Object(object) => object.addr() as u64,
-                _ => 0,
-            };
+            let packed = thrown_word(value);
             Ok(BridgeOutcome {
                 packed,
                 status: STATUS_THREW,
@@ -187,10 +184,7 @@ pub(crate) fn bridge_call_indirect(
             })
         }
         Err(RunError::Thrown(value)) => {
-            let packed = match value {
-                Value::Object(object) => object.addr() as u64,
-                _ => 0,
-            };
+            let packed = thrown_word(value);
             Ok(BridgeOutcome {
                 packed,
                 status: STATUS_THREW,
@@ -385,6 +379,20 @@ fn park_thrown(value: Value) {
     match value {
         Value::Object(object) => set_pending_exception(object.addr() as u64),
         other => park_fault(RunError::Thrown(other)),
+    }
+}
+
+/// The pending-slot word for a value a bridged callee threw: an object travels as its
+/// address; any other value (`throw "x"`, `throw 1`) has none, so it is parked as a fault
+/// and the word is [`FAULT_SENTINEL`]. A `0` here would read as "nothing pending" and
+/// the throw would vanish, the caller carrying on with the callee's dummy result.
+fn thrown_word(value: Value) -> u64 {
+    match value {
+        Value::Object(object) => object.addr() as u64,
+        other => {
+            park_fault(RunError::Thrown(other));
+            FAULT_SENTINEL
+        }
     }
 }
 
