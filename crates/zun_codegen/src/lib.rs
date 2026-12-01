@@ -1092,6 +1092,80 @@ impl Jit {
         self.osr_compile(zm, method_rid, target_pc, true)
     }
 
+    /// Make every callee of the loop region `[start, end)` safe to reach from a loop-exit
+    /// OSR body: an eligible callee is defined (with its own callees) before the region
+    /// is translated, and a virtual callee needs every same-named method defined too,
+    /// because the translator dispatches through the vtable and an undefined entry is
+    /// null. A direct call to an ineligible method goes through the bridge instead. A
+    /// callee that cannot be prepared refuses the region, which then stays interpreted.
+    fn prepare_region_callees(
+        &mut self,
+        zm: &Module,
+        method_rid: u32,
+        start: usize,
+        end: usize,
+    ) -> Result<(), JitError> {
+        let refuse = |detail: String| JitError::Compile { method_rid, detail };
+        let body = read_body(
+            &zm.code,
+            zm.tables.method_defs[method_rid as usize - 1].body_offset,
+        )
+        .map_err(|e| refuse(e.to_string()))?;
+        let instrs = zun_il::decode_all(body.code).map_err(|e| refuse(e.to_string()))?;
+        let mut offset = 0usize;
+        for instr in &instrs {
+            let next = offset + instr.encoded_len();
+            let in_region = offset >= start && offset < end;
+            offset = next;
+            if !in_region || !matches!(instr.opcode, zun_il::Opcode::Call | zun_il::Opcode::CallVirt)
+            {
+                continue;
+            }
+            let zun_il::Operand::Token(token) = instr.operand else {
+                continue;
+            };
+            let rid = token.rid();
+            let Some(callee) = zm.tables.method_defs.get(rid as usize - 1) else {
+                return Err(refuse("call to an unknown method".into()));
+            };
+            if instr.opcode == zun_il::Opcode::Call {
+                if self.eligible.contains(&rid) {
+                    if !self.ensure_compiled(zm, rid)? {
+                        return Err(refuse("a callee of the loop did not compile".into()));
+                    }
+                } else if !self.bridge_enabled || callee.body_offset == u32::MAX {
+                    return Err(refuse("a callee of the loop cannot be bridged".into()));
+                }
+                continue;
+            }
+            // A `String` method is lowered inline, not through the vtable.
+            let owner_is_string = zm.tables.type_defs.iter().any(|ty| {
+                zm.strings.get(ty.name) == "String" && (ty.method_start..ty.method_end).contains(&rid)
+            });
+            if owner_is_string {
+                continue;
+            }
+            let name = callee.name;
+            let targets: Vec<u32> = zm
+                .tables
+                .method_defs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.name == name && m.body_offset != u32::MAX)
+                .map(|(index, _)| index as u32 + 1)
+                .collect();
+            for target in targets {
+                if !self.eligible.contains(&target) || !self.ensure_compiled(zm, target)? {
+                    return Err(refuse(
+                        "a virtual callee of the loop has an implementation that is not compiled"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn osr_compile(
         &mut self,
         zm: &Module,
@@ -1105,7 +1179,7 @@ impl Jit {
             return Ok(OsrEntryId(index));
         }
         let region_end = if loop_exit {
-            let (_, end) = eligible::loop_region(zm, method_rid, target_pc).ok_or_else(|| {
+            let (start, end) = eligible::loop_region(zm, method_rid, target_pc).ok_or_else(|| {
                 JitError::Compile {
                     method_rid,
                     detail: "no loop region at the OSR patchpoint".into(),
@@ -1114,6 +1188,7 @@ impl Jit {
             if !eligible::loop_region_eligible(zm, method_rid, target_pc) {
                 return Err(JitError::Ineligible(method_rid));
             }
+            self.prepare_region_callees(zm, method_rid, start, end)?;
             Some(end)
         } else {
             if !self.ensure_compiled(zm, method_rid)? {

@@ -206,12 +206,16 @@ impl Translator<'_> {
     /// emitted by [`Self::finish_exc_exit`] after the main translation, so this
     /// only needs to hand back the block to branch to.
     pub(crate) fn exc_exit_block(&mut self) -> Block {
-        if self.osr_exit.is_some() {
-            // Only a null dereference may leave an OSR region by throwing (see
-            // [`Self::null_exit_block`]); a call's throw still cannot.
-            self.osr_error =
-                Some("OSR loop exit does not support bridged calls that may throw".into());
-        }
+        // In an OSR region this is the same exit a null dereference takes: the locals are
+        // stored and `OSR_THROW` returned, so the interpreter throws at the loop header.
+        // Throwing at the loop header instead of at the call is unobservable because no
+        // handler of this frame can touch an OSR region. `osr_region_info` (translate/mod.rs)
+        // fails the translation when a handler's try range overlaps the region or its
+        // handler entry lies inside it, which covers a `try`/`finally` inside the body
+        // (calls included: a region whose try holds a call is refused too). A loop inside
+        // a `try`, or inside a handler, is refused earlier: `is_osr_patchpoint_allowed`
+        // (zun_vm jit_hook.rs) rejects a header in a protected range. So the exception
+        // unwinds past this frame's handlers whichever pc it left from.
         self.null_exit_block()
     }
 

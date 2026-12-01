@@ -2286,10 +2286,33 @@ impl Interp<'_> {
                         string_roots::append_parked_chain,
                     )
                 };
+                // The loop may call out (a bridged call runs a nested interpreter that
+                // collects and evacuates). This activation and its callers are invisible
+                // to that collection, so publish them as roots for the interval, as
+                // `dispatch` does for a hooked call, and write the relocated addresses
+                // back afterwards.
+                let mut native_roots = Vec::new();
+                if let Some(frame) = parent {
+                    unsafe { frame.append_roots(&mut native_roots) };
+                }
+                roots::collect_frame_roots(&[], locals, &mut native_roots);
+                let native_roots_array = zun_gc::RootArray::from_objects(native_roots);
+                let side_tables = self.park_side_tables();
                 let running = dyn_entry::RunningInterpScope::enter(self);
                 let osr = hook.try_loop_osr(method_rid, target, locals);
                 drop(running);
+                drop(side_tables);
                 drop(string_roots);
+                let mut cursor = 0;
+                if let Some(frame) = parent {
+                    unsafe { frame.restore_roots(&native_roots_array, &mut cursor) };
+                }
+                if osr.is_none() {
+                    // A loop that did not run leaves the locals as they were, so the
+                    // relocated copies are the right ones. A loop that ran has already
+                    // overwritten them with its own post-loop values.
+                    roots::restore_frame_roots(&mut [], locals, &native_roots_array, &mut cursor);
+                }
                 if let Some(resume) = osr {
                     // `usize::MAX` is no pc: the compiled loop left by a throw (a null
                     // dereference), the locals are already written back, and the

@@ -1417,4 +1417,103 @@ let t = 0;
         assert!(osr > 0, "the loop must have run natively");
         assert_eq!(plain, jitted);
     }
+
+    /// The classes and helpers the call-in-an-OSR-loop programs share. `run` is not
+    /// eligible as a whole (it casts to a class after the loop), so only its loop can run
+    /// natively; `relay` is a compiled callee, `thrower` and `throwerStr` are interpreted
+    /// ones reached through the bridge.
+    const LOOP_CALL_PRELUDE: &str = "class C { n: number = 0; acc: number = 0; limit: number; \
+        constructor(limit: number) { this.limit = limit; } \
+        one(): number { return 1; } \
+        relay(): number { return thrower(this); } \
+        relayStr(): number { return throwerStr(this); } }\n\
+        function thrower(c: C): number { c.n += 1; if (c.n === c.limit) { throw new Error('t' + c.n); } return 1; }\n\
+        function throwerStr(c: C): number { c.n += 1; if (c.n === c.limit) { throw 'raw'; } return 1; }\n\
+        function run(c: C, n: number, which: number): number { let a = 0; \
+            for (let k = 0; k < n; k++) { \
+                if (which === 0) { a = a + c.one(); } else if (which === 1) { a = a + c.relay(); } else { a = a + c.relayStr(); } \
+                c.acc = a; } \
+            const q: any = c; return a + (q as C).n * 0; }\n";
+
+    /// A loop that calls through the vtable and through a bridged function runs natively,
+    /// and the answer is the interpreter's. Reverting the OSR exit for a call's throw
+    /// makes the loop refuse to compile, so the transfer count drops to zero.
+    #[test]
+    fn a_call_in_an_osr_loop_runs_natively_and_matches_tier0() {
+        let src = format!(
+            "{LOOP_CALL_PRELUDE}\
+            for (let r = 0; r < 4; r++) {{ const c = new C(1000000); console.log(run(c, 500, 0), c.n, c.acc); }}\n\
+            for (let r = 0; r < 4; r++) {{ const c = new C(1000000); console.log(run(c, 500, 1), c.n, c.acc); }}"
+        );
+        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "run");
+        assert!(!defined, "run casts to a class, so it is only OSR-compiled");
+        assert!(osr > 0, "the loop must have run natively");
+        assert_eq!(plain.0.len(), 8, "{plain:?}");
+        assert_eq!(plain, jitted);
+    }
+
+    /// A throw out of a call inside an OSR loop (an object, then a non-object) leaves the
+    /// loop as it leaves the interpreter: the work before the throwing iteration stays,
+    /// the work after never happens, and the caller's `catch` sees the same value.
+    #[test]
+    fn a_throw_out_of_a_call_in_an_osr_loop_matches_tier0() {
+        let src = format!(
+            "{LOOP_CALL_PRELUDE}\
+            for (let which = 1; which <= 2; which++) {{\n\
+              for (let r = 0; r < 4; r++) {{\n\
+                const c = new C(300);\n\
+                try {{ console.log('ret', run(c, 500, which)); }} catch (e) {{ console.log('caught', String(e), c.n, c.acc); }}\n\
+              }}\n\
+            }}"
+        );
+        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "run");
+        assert!(!defined, "run casts to a class, so it is only OSR-compiled");
+        assert!(osr > 0, "the loop must have run natively");
+        assert_eq!(plain.1, None, "{plain:?}");
+        assert!(
+            plain.0.iter().any(|l| l == "caught Error: t300 300 299"),
+            "{plain:?}"
+        );
+        assert!(plain.0.iter().any(|l| l == "caught raw 300 299"), "{plain:?}");
+        assert_eq!(plain, jitted);
+    }
+
+    /// A virtual call whose callee is not compiled would dispatch through a null vtable
+    /// entry, so such a loop must stay interpreted (and answer as Tier 0 does).
+    #[test]
+    fn a_loop_calling_an_uncompiled_virtual_method_stays_interpreted() {
+        let src = "class D { v: number = 1; s: string = ''; step(i: number): number { this.s = 'k' + i; return this.v; } }\n\
+            function run(d: D, n: number): number { let a = 0; for (let k = 0; k < n; k++) { a = a + d.step(k); } \
+                const q: any = d; return a + (q as D).v * 0; }\n\
+            for (let r = 0; r < 4; r++) { console.log(run(new D(), 300)); }";
+        let (plain, jitted, defined, osr) = tier0_and_jit(src, "run");
+        assert!(!defined);
+        assert_eq!(osr, 0, "the loop must not run natively");
+        assert_eq!(plain.0, vec!["300"; 4], "{plain:?}");
+        assert_eq!(plain, jitted);
+    }
+
+    /// A handler inside the loop body, or a loop inside a `try`, keeps the loop on the
+    /// interpreter: `osr_region_info` refuses a handler that overlaps the region and
+    /// `is_osr_patchpoint_allowed` a header inside a protected range. The throw out of
+    /// the call is still caught (or not) exactly as Tier 0 does.
+    #[test]
+    fn a_handler_in_or_around_an_osr_loop_keeps_it_interpreted() {
+        for body in [
+            "for (let k = 0; k < n; k++) { try { a = a + 1; } finally { c.acc += 1; } a = a + c.relay(); }",
+            "try { for (let k = 0; k < n; k++) { a = a + c.relay(); } } finally { c.acc += 5000; }",
+        ] {
+            let src = format!(
+                "{LOOP_CALL_PRELUDE}\
+                function guarded(c: C, n: number): number {{ let a = 0; {body} const q: any = c; return a + (q as C).n * 0; }}\n\
+                for (let r = 0; r < 4; r++) {{ const c = new C(300); \
+                    try {{ console.log('ret', guarded(c, 500)); }} catch (e) {{ console.log('caught', String(e), c.n, c.acc); }} }}"
+            );
+            let (plain, jitted, defined, osr) = tier0_and_jit(&src, "guarded");
+            assert!(!defined);
+            assert_eq!(osr, 0, "{body}");
+            assert!(plain.0.iter().any(|l| l.starts_with("caught Error: t300 300")), "{plain:?}");
+            assert_eq!(plain, jitted);
+        }
+    }
 }
