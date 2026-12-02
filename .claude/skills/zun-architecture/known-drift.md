@@ -2395,3 +2395,49 @@ New facts, each measured rather than reasoned:
   that is not an `any` or a class reference, a stored value that is not an `any`
   (`o.p = null` stores a raw `const.null`), and every consumer without a lowering
   (`addAny` is the common one: `acc = acc + o.s` on an `any` accumulator).
+
+## OPEN: an OSR region's virtual-callee gate is name-based, so a common method name forfeits the loop
+
+Introduced with the fix that lets an OSR loop contain a call (`17190c87`).
+`prepare_region_callees` must guarantee every vtable entry a `CallVirt` in the
+region could reach is non-null, and it identifies the candidate set **by method
+name** -- the same over-approximation `eligible::analyze` already uses for whole
+methods. If any same-named method anywhere in the module is ineligible, the
+region is refused and the loop stays interpreted.
+
+**Cost, measured:** a loop calling a method named `get` does not speed up at
+all (stays ~8.9 s), because the builtin `decoratorAccessGet` shares the name.
+`get`, `set`, `next`, `value` and `add` are exactly the names ordinary typed
+code uses most, so the over-approximation lands on the common case.
+
+The precise rule is a class-hierarchy walk, and it is only sound if a
+structurally-typed receiver cannot reach an implementation outside the walked
+hierarchy. That is unsettled, and it is the same question the shape/slot work
+has to answer ("which implementations can this receiver reach"), so the two
+should be closed together rather than guessed at here.
+
+**Do not narrow this gate without settling the structural-receiver question: a
+null vtable entry is a call into address zero, not a wrong answer.**
+
+## OPEN (not reachable today): the heap layout keys are address-based, so they have an ABA hazard
+
+`register_heap_layouts` (`crates/zun_codegen/src/lib.rs`) publishes both the
+string layouts and, since `f7d71cf7`, the reference layouts under a key built
+from the `TypeSystem`'s **address** mixed with `types.len()`. If a `Jit` were
+dropped and another allocated at the same address with the same type count,
+against a heap that outlived it, the heap would consider the stale layouts
+current and skip republishing.
+
+For string layouts that is a wrong string sweep. For **reference** layouts it
+is wrong GC tracing: the collector would read reference slots at the previous
+module's offsets, so heap corruption rather than a wrong answer.
+
+**Not reachable in the current code:** there is one `Jit` per run, held in a
+`RefCell<Jit>` inside `JitHook` (`crates/zun_vm/src/jit_hook.rs:51`), created
+once and never replaced. The address scheme predates the reference-layout use;
+it is recorded here rather than fixed because the fix is cheap and obvious (a
+monotonic counter handed out per `Jit`) but untestable while the hazard is
+unreachable, and a test that cannot fail is worse than this note.
+
+**If multi-module loading or `Jit` replacement is ever added, this must be
+changed first.**

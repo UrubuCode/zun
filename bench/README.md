@@ -26,11 +26,35 @@ from the front-end.
 | `gcchurn.ts` | allocation churn → GC marking / minor collections |
 | `errors.ts` | `throw` / `catch` in a loop |
 
-## Headline finding (2026-11-10), superseded -- see the 2026-12-01 numbers below
+## Headline finding (2026-11-10), superseded -- see below
 
-The finding below was true when written and is **no longer true**. It is kept
-because its reasoning still holds and only its magnitude collapsed: the
-top-level loop is still interpreted, but being interpreted no longer costs 297x.
+The finding below was true when written and is **no longer true**, and the
+reason is not the one this file gave for three weeks. The top-level loop is
+**no longer interpreted**: it is OSR-compiled out of the module entry frame.
+
+Per-iteration cost settles it. Both files run the identical 50 x 1,000,000
+iterations of `sum = sum + (i * 3 - 1)`:
+
+| | total | per iteration |
+|---|---|---|
+| `compute.ts` (top level), 2026-11-10 | ~39,300 ms | ~786 ns |
+| `compute.ts` (top level), 2026-12-01 | 326 ms | **6.5 ns** |
+| `compute_fn.ts` (in a function), 2026-12-01 | 137 ms | 2.7 ns |
+
+6.5 ns is about 20 cycles for a three-operation loop body. A bytecode
+interpreter cannot do that; 786 ns is what interpreting it looked like. So the
+~297x collapsed to ~2.4x because the loop is now compiled, and the residual
+2.4x is OSR overhead and whatever the OSR entry's local kinds cost -- **not
+interpretation**.
+
+`ZUN_JIT_TRACE=1` prints nothing for `compute.ts`, which is the confirmation
+rather than a puzzle: the trace reports declines, and there is no decline.
+
+What remains true from the old finding: whole-method eligibility of `<main>` is
+still refused (a module body almost always contains a dynamic op, and the std
+prelude's `any` statics are folded into the entry), so the *method* is never
+Tier 1. Only its loops are, through OSR. The quoted text below is kept for its
+soundness note, which still holds.
 
 > The JIT compiles **functions/methods**, not the module top-level entry, and
 > eligibility is per-method all-or-nothing. The module body almost always
@@ -41,13 +65,11 @@ top-level loop is still interpreted, but being interpreted no longer costs 297x.
 > Measured: `compute.ts` (top level) **~39,300 ms** against `compute_fn.ts` (in
 > a function) **~132 ms**, i.e. **~297x faster** once it is inside a function.
 
-The real fix (JIT the module entry / OSR hot loops out of any frame, as .NET
-does for `Main`) is a large deferred foundation, not a front-end heuristic -- a
-heuristic that drops the realm-store mirror for "unread" top-level bindings was
-prototyped and reverted because it silently breaks self-reassigning top-level
-functions, nested function expressions, exports and `eval` (the soundness
-analysis is whole-program, not local).
-
+JITting the module entry as a whole method (as .NET does for `Main`) is still
+deferred -- a heuristic that drops the realm-store mirror for "unread"
+top-level bindings was prototyped and reverted because it silently breaks
+self-reassigning top-level functions, nested function expressions, exports and
+`eval` (the soundness analysis is whole-program, not local).
 ## Measured 2026-12-01 (exec x3 min, ms)
 
 | workload | ms |
@@ -60,7 +82,8 @@ analysis is whole-program, not local).
 | `gcchurn` | 10274 |
 | `errors` | 1579 |
 
-**The top-level penalty is ~2.4x, not ~297x.** The guidance "put hot work in
+**The top-level penalty is ~2.4x, not ~297x, and it is OSR overhead rather than
+interpretation.** The guidance "put hot work in
 functions" still pays, but it is now one of the smaller effects in this table,
 not the dominant one. `gcchurn` and `methods` are where the time is.
 
