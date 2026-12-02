@@ -28,7 +28,7 @@ mod views;
 pub mod wtf16;
 mod zstr;
 
-pub use any_value::{Any, AnyTag};
+pub use any_value::{Any, AnyTag, ANY_ALIGN, ANY_PAYLOAD_OFFSET, ANY_SIZE, ANY_TAG_OFFSET};
 pub use arrays::{ArrayIterator, ArrayStorage};
 pub use bigint::BigInt;
 pub use byte_buffer::ByteBuffer;

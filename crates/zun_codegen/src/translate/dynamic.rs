@@ -22,10 +22,17 @@
 
 use super::*;
 
-/// Words of the argument/result buffer: receiver `(tag, payload)`, value
-/// `(tag, payload)`, result `(tag, payload)`.
-const BUFFER_WORDS: usize = 6;
-const RESULT_WORD: i32 = 4 * 8;
+use crate::any_abi::{
+    dyn_buf_byte, DYN_BUF_RECEIVER_WORD, DYN_BUF_RESULT_WORD, DYN_BUF_VALUE_WORD, DYN_BUF_WORDS,
+};
+
+/// Byte offset of the tag / payload word of the carrier starting at buffer `word`.
+const fn tag_at(word: usize) -> i32 {
+    dyn_buf_byte(word)
+}
+const fn payload_at(word: usize) -> i32 {
+    dyn_buf_byte(word + 1)
+}
 
 impl Translator<'_> {
     pub(crate) fn op_dynamic_access(
@@ -55,7 +62,7 @@ impl Translator<'_> {
 
         let buf_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            (BUFFER_WORDS * 8) as u32,
+            dyn_buf_byte(DYN_BUF_WORDS) as u32,
             3,
         ));
         let buf = self.builder.ins().stack_addr(types::I64, buf_slot, 0);
@@ -66,8 +73,8 @@ impl Translator<'_> {
                 let payload = self.join_payload(any);
                 self.builder
                     .ins()
-                    .store(MemFlags::trusted(), any.tag, buf, 0);
-                self.builder.ins().store(MemFlags::trusted(), payload, buf, 8);
+                    .store(MemFlags::trusted(), any.tag, buf, tag_at(DYN_BUF_RECEIVER_WORD));
+                self.builder.ins().store(MemFlags::trusted(), payload, buf, payload_at(DYN_BUF_RECEIVER_WORD));
             }
             JitKind::Object => {
                 // A class reference (or a null one: the host reads a zero word as
@@ -75,7 +82,7 @@ impl Translator<'_> {
                 self.builder.declare_value_needs_stack_map(receiver.0);
                 self.builder
                     .ins()
-                    .store(MemFlags::trusted(), receiver.0, buf, 8);
+                    .store(MemFlags::trusted(), receiver.0, buf, payload_at(DYN_BUF_RECEIVER_WORD));
                 site |= crate::DYN_SITE_OBJECT_RECEIVER;
             }
             other => return Err(format!("dynamic access on a {other:?} receiver")),
@@ -85,8 +92,8 @@ impl Translator<'_> {
             let payload = self.join_payload(any);
             self.builder
                 .ins()
-                .store(MemFlags::trusted(), any.tag, buf, 16);
-            self.builder.ins().store(MemFlags::trusted(), payload, buf, 24);
+                .store(MemFlags::trusted(), any.tag, buf, tag_at(DYN_BUF_VALUE_WORD));
+            self.builder.ins().store(MemFlags::trusted(), payload, buf, payload_at(DYN_BUF_VALUE_WORD));
         }
 
         let fref = self.import(
@@ -103,11 +110,11 @@ impl Translator<'_> {
         let tag = self
             .builder
             .ins()
-            .load(types::I64, MemFlags::trusted(), buf, RESULT_WORD);
+            .load(types::I64, MemFlags::trusted(), buf, tag_at(DYN_BUF_RESULT_WORD));
         let payload = self
             .builder
             .ins()
-            .load(types::I64, MemFlags::trusted(), buf, RESULT_WORD + 8);
+            .load(types::I64, MemFlags::trusted(), buf, payload_at(DYN_BUF_RESULT_WORD));
         let any = self.any_from_words(tag, payload);
         self.push_any(stack, any);
         // A thrown value is routed like a callee's. In an OSR region it leaves the

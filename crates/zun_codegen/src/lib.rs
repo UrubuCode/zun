@@ -18,7 +18,10 @@ mod shim;
 mod thunks;
 mod translate;
 
-pub use any_abi::JitAnyAbi;
+pub use any_abi::{
+    dyn_buf_byte, JitAnyAbi, CARRIER_WORDS, DYN_BUF_RECEIVER_WORD, DYN_BUF_RESULT_WORD,
+    DYN_BUF_VALUE_WORD, DYN_BUF_WORDS,
+};
 pub use eligible::{
     eligible_methods, eligible_methods_for_aot, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
     loop_region_eligible, loop_region_rejection,

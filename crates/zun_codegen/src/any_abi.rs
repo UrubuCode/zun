@@ -2,11 +2,50 @@
 
 use zun_il::JitKind;
 
-/// Native layout of the two-word managed `Any` carrier.
-pub const TAG_OFFSET: i32 = 0;
-pub const PAYLOAD_OFFSET: i32 = 8;
-pub const CARRIER_SIZE: u32 = TAG_OFFSET as u32 + 16;
-pub const CARRIER_ALIGN_SHIFT: u8 = 3;
+/// Native layout of the two-word managed `Any` carrier, derived from
+/// [`zun_core::Any`] (whose fields are private to `zun_core`) rather than restated.
+pub const TAG_OFFSET: i32 = zun_core::ANY_TAG_OFFSET as i32;
+pub const PAYLOAD_OFFSET: i32 = zun_core::ANY_PAYLOAD_OFFSET as i32;
+pub const CARRIER_SIZE: u32 = zun_core::ANY_SIZE as u32;
+pub const CARRIER_ALIGN_SHIFT: u8 = zun_core::ANY_ALIGN.trailing_zeros() as u8;
+
+/// Bytes per machine word of the carrier and of the dynamic-access buffer.
+const WORD_BYTES: usize = 8;
+/// Words per carrier: tag word, then payload word.
+pub const CARRIER_WORDS: usize = CARRIER_SIZE as usize / WORD_BYTES;
+
+// Compiled code moves the carrier as two full 8-byte words and the Rust boundary
+// uses `JitAnyAbi`; every view must agree with `Any`'s real layout, or the build
+// breaks here instead of corrupting memory.
+const _: () = {
+    assert!(zun_core::ANY_ALIGN.is_power_of_two());
+    assert!(TAG_OFFSET as usize == core::mem::offset_of!(JitAnyAbi, tag));
+    assert!(PAYLOAD_OFFSET as usize == core::mem::offset_of!(JitAnyAbi, payload));
+    assert!(CARRIER_SIZE as usize == core::mem::size_of::<JitAnyAbi>());
+    assert!(1usize << CARRIER_ALIGN_SHIFT == core::mem::align_of::<JitAnyAbi>());
+    // The tag travels as a full word, so the payload starts one word after it.
+    assert!(PAYLOAD_OFFSET == TAG_OFFSET + WORD_BYTES as i32);
+    assert!(CARRIER_SIZE as usize == 2 * WORD_BYTES);
+};
+
+/// Word layout of the `zun_jit_dyn_access` buffer: receiver, value and result, each
+/// an `Any` carrier (tag word, payload word). The emitter (`translate::dynamic`) and
+/// the host reader (`zun_vm::jit_bridge`) both index through these.
+pub const DYN_BUF_RECEIVER_WORD: usize = 0;
+pub const DYN_BUF_VALUE_WORD: usize = DYN_BUF_RECEIVER_WORD + CARRIER_WORDS;
+pub const DYN_BUF_RESULT_WORD: usize = DYN_BUF_VALUE_WORD + CARRIER_WORDS;
+pub const DYN_BUF_WORDS: usize = 6;
+
+// The parts and the total cannot drift apart.
+const _: () = {
+    assert!(DYN_BUF_RECEIVER_WORD == 0);
+    assert!(DYN_BUF_RESULT_WORD + CARRIER_WORDS == DYN_BUF_WORDS);
+};
+
+/// Byte offset of a buffer word.
+pub const fn dyn_buf_byte(word: usize) -> i32 {
+    (word * WORD_BYTES) as i32
+}
 
 /// Number of machine words occupied by one logical JIT argument.
 #[inline]

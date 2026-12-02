@@ -65,6 +65,14 @@ pub struct Any {
     payload: u64,
 }
 
+/// Byte layout of [`Any`], derived from the struct itself so native code cannot
+/// drift from it. The fields are private, so only this crate can take their offsets;
+/// `zun_codegen::any_abi` consumes these and cross-checks them against its carrier.
+pub const ANY_TAG_OFFSET: usize = std::mem::offset_of!(Any, tag);
+pub const ANY_PAYLOAD_OFFSET: usize = std::mem::offset_of!(Any, payload);
+pub const ANY_SIZE: usize = std::mem::size_of::<Any>();
+pub const ANY_ALIGN: usize = std::mem::align_of::<Any>();
+
 impl Any {
     pub const fn void() -> Self {
         Self {

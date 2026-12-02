@@ -606,11 +606,11 @@ pub(crate) extern "C" fn zun_jit_dyn_access(
     caller_sp: usize,
     caller_fp: usize,
 ) {
-    use zun_codegen::{DYN_SITE_NAME_SHIFT as NAME_SHIFT, DYN_SITE_OBJECT_RECEIVER as OBJECT_RECEIVER, DYN_SITE_STORE as STORE};
-    // SAFETY: the compiled caller passes its own 6-word stack buffer.
-    let words = unsafe { std::slice::from_raw_parts_mut(buffer, 6) };
-    words[4] = 0;
-    words[5] = 0;
+    use zun_codegen::{DYN_BUF_RECEIVER_WORD as RECV, DYN_BUF_RESULT_WORD as RESULT, DYN_BUF_VALUE_WORD as VALUE, DYN_BUF_WORDS, DYN_SITE_NAME_SHIFT as NAME_SHIFT, DYN_SITE_OBJECT_RECEIVER as OBJECT_RECEIVER, DYN_SITE_STORE as STORE};
+    // SAFETY: the compiled caller passes its own `DYN_BUF_WORDS`-word stack buffer.
+    let words = unsafe { std::slice::from_raw_parts_mut(buffer, DYN_BUF_WORDS) };
+    words[RESULT] = 0;
+    words[RESULT + 1] = 0;
     // The interpreter this call enters can collect: publish the calling compiled frame so
     // the collection scans it and every compiled caller above it.
     let _frame = unsafe { zun_gc::SuspendedFrameScope::enter_at_call(caller_sp, caller_fp) };
@@ -624,11 +624,11 @@ pub(crate) extern "C" fn zun_jit_dyn_access(
     let (receiver, value) = {
         let heap = unsafe { &*heap };
         let receiver = if site & OBJECT_RECEIVER != 0 {
-            unpack_value(words[1], Some(JitKind::Object), heap)
+            unpack_value(words[RECV + 1], Some(JitKind::Object), heap)
         } else {
-            unpack_any(words[0], words[1], heap)
+            unpack_any(words[RECV], words[RECV + 1], heap)
         };
-        let value = (site & STORE != 0).then(|| unpack_any(words[2], words[3], heap));
+        let value = (site & STORE != 0).then(|| unpack_any(words[VALUE], words[VALUE + 1], heap));
         (receiver, value)
     };
     let access = if site & STORE != 0 {
@@ -641,8 +641,8 @@ pub(crate) extern "C" fn zun_jit_dyn_access(
         Ok(result) => {
             let heap = zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
             let (tag, payload) = pack_any_cell(&result, unsafe { &mut *heap });
-            words[4] = tag;
-            words[5] = payload;
+            words[RESULT] = tag;
+            words[RESULT + 1] = payload;
         }
         Err(RunError::Thrown(value)) => park_thrown(value),
         Err(other) => park_fault(other),
