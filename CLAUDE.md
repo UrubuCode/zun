@@ -56,8 +56,11 @@ the contract. Compile-time crates and runtime crates both depend on the format, 
 plus these project rules distilled from its pitfalls section:
 
 - Use `CallConv::Tail` for all managed (user/std) functions; `SystemV` /
-  `WindowsFastcall` only at the native FFI boundary. Set `preserve_frame_pointers`,
-  `use_egraphs`, `enable_alias_analysis` in the ISA flags.
+  `WindowsFastcall` only at the native FFI boundary. Set `preserve_frame_pointers`
+  and `opt_level = "speed"` in the ISA flags — `opt_level` defaults to `"none"`,
+  which gates out the whole e-graph mid-end. There is no `use_egraphs` flag in
+  Cranelift 0.131 (the mid-end is unconditional), and `enable_alias_analysis`
+  already defaults to true.
 - **Dedup `FuncRef`/`SigRef` imports**: cache a `FuncRef` per `FuncId` per function
   (see reference §16). Never call `declare_func_in_func` repeatedly for the same
   callee.

@@ -140,8 +140,9 @@ let mut flag_builder = settings::builder();
 flag_builder.set("opt_level", "speed").unwrap();       // "none" | "speed" | "speed_and_size"
 flag_builder.set("is_pic", "false").unwrap();          // position-independent code
 flag_builder.set("preserve_frame_pointers", "true").unwrap(); // required for tail calls on x86-64
-flag_builder.set("use_egraphs", "true").unwrap();      // e-graph optimizer (recommended)
-flag_builder.set("enable_alias_analysis", "true").unwrap();
+// `enable_alias_analysis` already defaults to true in 0.131 — setting it is a
+// no-op. There is no `use_egraphs` flag any more: the e-graph mid-end runs
+// whenever `opt_level` is not "none". See §22.
 let flags = settings::Flags::new(flag_builder);
 
 let isa = cranelift_native::builder()
@@ -1115,17 +1116,37 @@ builder.declare_value_needs_stack_map(gc_handle_value);
 ### Extract stack map after compilation
 
 ```rust
-use cranelift_codegen::CompiledCode;
+use cranelift_codegen::ir;
 
 // After module.define_function(func_id, &mut ctx):
-let compiled: &CompiledCode = ctx.compiled_code().unwrap();
-let stack_maps: &[MachStackMap] = compiled.buffer.stack_maps();
-
-for sm in stack_maps {
-    // sm.offset_end = offset from function start where this map is valid
-    // sm.map = bitset of stack slots holding live GC values
+let compiled = ctx.compiled_code().unwrap();
+// &[(CodeOffset, u32, ir::UserStackMap)]
+for &(code_offset, span, ref stack_map) in compiled.buffer.user_stack_maps() {
+    // code_offset: where this map is valid, relative to the function start
+    // span:        the size of the call site it covers
+    // stack_map.entries(): (Type, offset) per live GC value, as stack offsets
+    for (ty, offset) in stack_map.entries() {
+        let _ = (ty, offset);
+    }
 }
 ```
+
+`MachStackMap` and `buffer.stack_maps()` belonged to an older Cranelift and do
+not exist in 0.131 — `ir::UserStackMap` and `buffer.user_stack_maps()` replaced
+them. `zun_codegen/src/lib.rs:1036` and `:1312` are the two call sites in this
+project, and they are the pattern to copy.
+
+Two things that bite:
+
+- `declare_value_needs_stack_map` **asserts** the value is at most 16 bytes and a
+  power of two, so a 16-byte tagged carrier *can* be declared whole. If you do,
+  the `Type` from `entries()` stops being decoration: a consumer that drops it
+  and assumes every entry is an 8-byte reference will mis-trace. This project
+  avoids the question by splitting an `Any` into two `I64` values and rooting
+  only the object half (`translate/mod.rs:209-211`), which is why dropping the
+  type there is safe.
+- Cranelift inserts the safepoint spills itself (`insert_safepoint_spills`); you
+  do not place them.
 
 ### JIT: map function-relative offsets to absolute addresses
 
@@ -1134,11 +1155,18 @@ for sm in stack_maps {
 let fn_ptr = module.get_finalized_function(func_id);
 let fn_base = fn_ptr as usize;
 
-for sm in &stack_maps {
-    let call_site_pc = fn_base + sm.offset_end as usize;
-    gc_registry.register(call_site_pc, &sm.map);
+// `code_offset` is the one collected above, not an `offset_end` field.
+for (code_offset, _span, entries) in &collected_maps {
+    let call_site_pc = fn_base + *code_offset as usize;
+    gc_registry.register(call_site_pc, entries);
 }
 ```
+
+**A collection point is a call site, and only a call site.** That is the whole
+contract of this section, and it is what makes a loop body containing no call
+safe to hoist an address out of — and what makes hoisting one across a call
+unsound, because a stack map relocates the *reference* it recorded and knows
+nothing about a derived address you computed from it.
 
 ---
 
@@ -1152,14 +1180,15 @@ let mut b = settings::builder();
 // Optimization level
 b.set("opt_level", "speed").unwrap();          // "none" | "speed" | "speed_and_size"
 
-// E-graph based optimizer (best overall improvement, recommended on)
-b.set("use_egraphs", "true").unwrap();
+// The e-graph mid-end: NOT a flag. `use_egraphs` was removed; `Context::optimize`
+// runs `egraph_pass` unconditionally (`context.rs:186`). `opt_level` above is what
+// gates it, and its default is "none".
 
-// Alias analysis (enables load/store motion)
+// Alias analysis (enables load/store motion) — DEFAULTS TO TRUE, so setting it
+// changes nothing. Kept here only to say so.
 b.set("enable_alias_analysis", "true").unwrap();
 
-// Jump tables (enables br_table instead of branch chains)
-b.set("enable_jump_tables", "true").unwrap();
+// There is no `enable_jump_tables` flag in 0.131. `br_table` is always available.
 
 // Frame pointers (required for tail calls and stack walking on x86-64)
 b.set("preserve_frame_pointers", "true").unwrap();
@@ -1426,10 +1455,21 @@ value from the `args` list in any `jump` or `brif` that targets the block.
 Do not confuse with `append_block_params_for_function_params`, which wires
 the entry block's params to the function's ABI parameters.
 
-### `use_egraphs` is the main optimizer
-Without `use_egraphs = true`, Cranelift does very little optimization. Enable
-it in production. The e-graph pass handles constant folding, CSE, and algebraic
-identities (e.g., `x + 0 → x`, `x * 1 → x`, `x & 0 → 0`).
+### `opt_level` is what gates the optimizer, and its default is `none`
+There is no `use_egraphs` flag in 0.131 — it was removed and the e-graph mid-end
+is now unconditional (`Context::optimize` calls `egraph_pass`). What still
+applies is the magnitude: with `opt_level = "none"` the whole mid-end is gated
+out — no GVN, no LICM, no redundant-load elimination — so set
+`opt_level = "speed"` in production. The e-graph pass handles constant folding,
+CSE, and algebraic identities (e.g., `x + 0 → x`, `x * 1 → x`, `x & 0 → 0`).
+
+**And the corollary that matters for any poll or flag read inside a loop:** once
+the mid-end runs, a load of a global whose address nothing in the loop writes is
+exactly what GVN/LICM hoists out. CoreCLR introduces its GC-poll flag read
+"really late after all major optimizations are done" for this reason
+(`jit/flowgraph.cpp:329-334`). A hoisted flag load still compiles, still looks
+correct, and never observes a change — so it needs a behavioural test that flips
+the flag mid-loop, not a code review.
 
 ### I128 has limited backend support
 `types::I128` is supported for basic arithmetic and loads/stores, but some

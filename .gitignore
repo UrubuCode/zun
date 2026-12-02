@@ -10,3 +10,5 @@ Cargo.lock
 .claude/worktrees/
 .claude/scheduled_tasks.lock
 ZUN_PLAN.MD
+
+ZUN_MACHINE_STUDY.MD
