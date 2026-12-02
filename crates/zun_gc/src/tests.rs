@@ -2551,3 +2551,23 @@ fn plain_store_overwrites_in_place_and_declines_what_the_general_path_must_judge
     heap.dynamic_set(array, "tag", zun_core::Any::int(1));
     assert!(!heap.dynamic_plain_store_existing(array, "tag", |_| Some(zun_core::Any::int(9))));
 }
+
+#[test]
+fn reference_layouts_publish_once_per_key_and_again_after_another_module() {
+    let mut heap = Heap::new();
+    assert!(!heap.reference_layouts_registered(7));
+    heap.register_reference_layouts(7, vec![(1, vec![0]), (2, vec![0, 8])]);
+    assert!(heap.reference_layouts_registered(7));
+    assert_eq!(&*heap.reference_slots[&2], &[0, 8]);
+
+    // Same key: a no-op, so a later per-call publish costs one comparison.
+    heap.register_reference_layouts(7, vec![(2, vec![16])]);
+    assert_eq!(&*heap.reference_slots[&2], &[0, 8]);
+
+    // Another module takes over the rids; the first one is no longer in place
+    // and must publish again, not be skipped by a stale "already done" flag.
+    heap.register_reference_layouts(9, vec![(2, vec![24])]);
+    assert!(!heap.reference_layouts_registered(7));
+    heap.register_reference_layouts(7, vec![(2, vec![0, 8])]);
+    assert_eq!(&*heap.reference_slots[&2], &[0, 8]);
+}

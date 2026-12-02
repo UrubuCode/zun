@@ -255,11 +255,17 @@ impl core::fmt::Debug for Jit {
 
 impl Jit {
     fn register_heap_layouts(&self, heap: &mut zun_gc::Heap) {
-        for type_rid in 1.. {
-            if self.types.get(type_rid).is_none() {
-                break;
-            }
-            heap.register_reference_slots(type_rid, self.types.reference_slots(type_rid).to_vec());
+        // Published once per (type system, size): the per-call rebuild of every
+        // type's slot list was the whole cost of an interpreter-to-JIT call.
+        let ref_key = (&self.types as *const zun_types::TypeSystem as u64).rotate_left(5)
+            ^ self.types.len() as u64;
+        if !heap.reference_layouts_registered(ref_key) {
+            let layouts = (1..).map_while(|type_rid| {
+                self.types
+                    .get(type_rid)
+                    .map(|_| (type_rid, self.types.reference_slots(type_rid).to_vec()))
+            });
+            heap.register_reference_layouts(ref_key, layouts);
         }
         // The string sweep reads string-kind slots out of every object, so the
         // layouts must be known before any compiled code allocates one. Merged
@@ -2331,3 +2337,4 @@ mod tests {
         assert_eq!(owner.field(0), child.addr() as u64);
     }
 }
+

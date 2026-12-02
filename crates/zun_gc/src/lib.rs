@@ -295,6 +295,10 @@ pub struct Heap {
     string_slots: HashMap<u32, std::rc::Rc<[usize]>>,
     /// Keys of the module layouts already merged into `string_slots`.
     string_layout_keys: HashSet<u64>,
+    /// Key of the module whose reference layouts were published last. Layouts are
+    /// keyed by type rid, so a second module overwrites the first; only the most
+    /// recent publisher is known to be in place.
+    reference_layout_key: Option<u64>,
     /// Allocations since the last native safepoint collection.
     native_allocations: usize,
     /// Young native safepoint collections since the last native compaction.
@@ -519,6 +523,34 @@ impl Heap {
             function,
         );
     }
+    /// The published reference-slot list of `type_rid`, if any module published one.
+    pub fn reference_slots_for(&self, type_rid: u32) -> Option<std::rc::Rc<[usize]>> {
+        self.reference_slots.get(&type_rid).cloned()
+    }
+
+    /// Whether the reference layouts under `key` (one module type system) are the
+    /// ones currently published, so a caller can skip rebuilding them.
+    pub fn reference_layouts_registered(&self, key: u64) -> bool {
+        self.reference_layout_key == Some(key)
+    }
+
+    /// Publish a whole module's reference layouts under `key`, until another module publishes.
+    /// A repeat call with the same key is a no-op; a type system that grew has a
+    /// different key and is published again in full.
+    pub fn register_reference_layouts(
+        &mut self,
+        key: u64,
+        layouts: impl IntoIterator<Item = (u32, Vec<usize>)>,
+    ) {
+        if self.reference_layout_key == Some(key) {
+            return;
+        }
+        self.reference_layout_key = Some(key);
+        for (type_rid, slots) in layouts {
+            self.register_reference_slots(type_rid, slots);
+        }
+    }
+
     /// Publish the reference slots for a module type before entering JIT code.
     pub fn register_reference_slots(&mut self, type_rid: u32, slots: Vec<usize>) {
         self.reference_slots

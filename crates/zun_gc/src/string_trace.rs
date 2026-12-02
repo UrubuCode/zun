@@ -45,6 +45,7 @@ impl Heap {
             reference_slots: _,
             string_slots,
             string_layout_keys: _,
+            reference_layout_key: _,
             // Symbols carry their description as a Rust string, not a handle.
             symbols: _,
             // Object records: string-kind fields.

@@ -218,3 +218,35 @@ fn aliased_intrinsic_import_uses_the_local_binding() {
         Ok(5)
     ));
 }
+
+/// Interpreter-to-JIT calls must not republish every type's layout per call:
+/// that rebuild cost ~15000 cycles and was 92% of a bridged call. A layout that
+/// a host overwrote after the first call therefore survives the second.
+#[test]
+fn heap_layouts_are_published_once_per_heap_not_per_call() {
+    let module = zun_compiler::compile(
+        r#"class Node { next: Node | null = null; }
+        function probe(): u64 { return 1; }
+        function main(): u64 { return 0; }"#,
+    )
+    .expect("compile");
+    let probe = module
+        .tables
+        .method_defs
+        .iter()
+        .position(|method| module.strings.get(method.name) == "probe")
+        .map(|index| index as u32 + 1)
+        .expect("probe method");
+    let jit = zun_codegen::Jit::compile(&module).expect("jit builds");
+    let mut heap = zun_gc::Heap::new();
+    jit.call_packed_with_heap(probe, &[], &mut heap).unwrap();
+    let rid = (1..64u32)
+        .find(|&rid| heap.reference_slots_for(rid).is_some_and(|s| !s.is_empty()))
+        .expect("the class with a reference field was published");
+    heap.register_reference_slots(rid, vec![]);
+    jit.call_packed_with_heap(probe, &[], &mut heap).unwrap();
+    assert!(
+        heap.reference_slots_for(rid).unwrap().is_empty(),
+        "a second call republished the layouts"
+    );
+}
