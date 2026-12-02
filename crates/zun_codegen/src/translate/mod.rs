@@ -276,9 +276,6 @@ pub fn translate_body(
         }
         _ => None,
     };
-    let osr_counter = builder.declare_var(types::I64);
-    let initial_osr_counter = builder.ins().iconst(types::I64, 1000);
-    builder.def_var(osr_counter, initial_osr_counter);
     // OSR: jump straight to the patchpoint block; IL block 0 is left
     // unreachable but is still lowered so every block ends up filled.
     builder
@@ -319,8 +316,8 @@ pub fn translate_body(
         literal_data_ids,
         module,
         zm,
-        osr_counter,
         null_deref_ref: None,
+        poll_flag: None,
         // Region mode returns the resume PC (u64).
         method_return_kind: if region.is_some() {
             JitKind::Num(NumKind::U64)
@@ -520,9 +517,10 @@ pub(crate) struct Translator<'a> {
     pub(crate) virtual_table_ptrs: *const u64,
     pub(crate) literal_ptrs: *const u64,
     pub(crate) literal_data_ids: *const u32,
-    pub(crate) osr_counter: Variable,
     /// The `zun_jit_null_deref` import of the function being built (declared once).
     pub(crate) null_deref_ref: Option<cranelift_codegen::ir::FuncRef>,
+    /// The `zun_jit_poll_flag` data import of the function being built.
+    pub(crate) poll_flag: Option<cranelift_codegen::ir::GlobalValue>,
     pub(crate) method_return_kind: JitKind,
     /// Exception regions of the method body (same-frame catch-all slice only).
     pub(crate) handlers: Vec<zun_module::ExceptionHandler>,
@@ -1226,14 +1224,46 @@ impl Translator<'_> {
         Ok(idx <= i)
     }
 
+    /// Back-edge safepoint poll, CoreCLR's `GCPOLL_INLINE` shape: load the
+    /// runtime-owned poll flag, and only when it is non-zero take a cold block
+    /// that calls `zun_jit_osr_poll`. The hot path is one load, a compare and a
+    /// not-taken branch, and no call.
+    ///
+    /// The load must stay in the loop. It is deliberately not `readonly` and
+    /// not `can_move` (the only flavours Cranelift's e-graph pass will hoist or
+    /// merge), and the cold block's call clobbers the alias analysis state on
+    /// the taken path. The behavioural test
+    /// `jit_backedge_poll_observes_a_flag_set_while_the_loop_runs` fails if the
+    /// load is ever hoisted.
     fn poll_backedge(&mut self) {
-        let counter = self.builder.use_var(self.osr_counter);
-        let one = self.builder.ins().iconst(types::I64, 1);
-        let decremented = self.builder.ins().isub(counter, one);
-        let fref = self.osr_poll_fref();
-        let call = self.builder.ins().call(fref, &[decremented]);
-        let replenished = self.builder.inst_results(call)[0];
-        self.builder.def_var(self.osr_counter, replenished);
+        let global = match self.poll_flag {
+            Some(global) => global,
+            None => {
+                let id = self
+                    .module
+                    .declare_data("zun_jit_poll_flag", Linkage::Import, true, false)
+                    .expect("declare zun_jit_poll_flag");
+                let global = self.module.declare_data_in_func(id, self.builder.func);
+                self.poll_flag = Some(global);
+                global
+            }
+        };
+        let addr = self.builder.ins().global_value(types::I64, global);
+        let flag = self
+            .builder
+            .ins()
+            .load(types::I32, MemFlags::new().with_notrap().with_aligned(), addr, 0);
+        let cold = self.builder.create_block();
+        let resume = self.builder.create_block();
+        self.builder.ins().brif(flag, cold, &[], resume, &[]);
+        self.builder.set_cold_block(cold);
+        self.builder.seal_block(cold);
+        self.builder.switch_to_block(cold);
+        let fref = self.import("zun_jit_osr_poll", &[], &[]);
+        self.builder.ins().call(fref, &[]);
+        self.builder.ins().jump(resume, &[]);
+        self.builder.seal_block(resume);
+        self.builder.switch_to_block(resume);
     }
 
     fn fallthrough(&self, i: usize) -> Result<Block, String> {
@@ -1241,20 +1271,6 @@ impl Translator<'_> {
             .get(&(i + 1))
             .copied()
             .ok_or_else(|| "missing fall-through block".into())
-    }
-
-    /// Import `zun_rt_alloc(type_rid: i32, field_count: i64, caller_sp: i64) ->
-    /// ptr` into the current function. The caller SP lets the allocation
-    /// safepoint publish the stopped JIT frame without guessing its layout.
-    fn osr_poll_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_osr_poll", Linkage::Import, &sig)
-            .expect("declare zun_jit_osr_poll");
-        self.module.declare_func_in_func(id, self.builder.func)
     }
 }
 

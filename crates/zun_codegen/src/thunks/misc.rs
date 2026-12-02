@@ -32,18 +32,37 @@ pub extern "C" fn zun_jit_array_new(length: i64) -> i64 {
     zun_gc::with_current_heap_mut(|heap| heap.alloc_array(length as usize).addr() as i64)
 }
 
-/// Observe a Tier 1 loop backedge and replenish its local OSR counter.
+/// The runtime-owned safepoint poll flag (CoreCLR's `g_TrapReturningThreads`).
 ///
-/// Frame replacement is intentionally not performed here yet; keeping the
-/// counter in native code establishes the patchpoint contract without
-/// changing execution semantics.
-#[inline]
-pub extern "C" fn zun_jit_osr_poll(counter: i64) -> i64 {
-    if counter <= 0 {
-        1000
-    } else {
-        counter
-    }
+/// Every compiled loop back-edge loads this word and calls [`zun_jit_osr_poll`]
+/// only when it is non-zero. Whatever needs to interrupt or redirect running
+/// compiled code (deopt, tiering, a future thread scheduler) sets it with
+/// [`request_backedge_poll`]; the poll helper is the single place that reacts.
+pub static ZUN_JIT_POLL_FLAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Number of times a compiled loop took the poll slow path (diagnostics, tests).
+static POLL_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ask every running compiled loop to enter [`zun_jit_osr_poll`] at its next
+/// back-edge.
+pub fn request_backedge_poll() {
+    ZUN_JIT_POLL_FLAG.store(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How many times a compiled back-edge has observed the poll flag.
+pub fn backedge_poll_hits() -> u64 {
+    POLL_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Cold path of a Tier 1 loop back-edge, reached only when the poll flag is set.
+///
+/// Frame replacement is intentionally not performed here yet; this is the
+/// placeholder for deopt, tier transfer and cooperative scheduling. It consumes
+/// the request so the loop returns to the flag-test-only fast path.
+#[inline(never)]
+pub extern "C" fn zun_jit_osr_poll() {
+    POLL_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ZUN_JIT_POLL_FLAG.store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Read a numeric dynamic array element without allocating or collecting.

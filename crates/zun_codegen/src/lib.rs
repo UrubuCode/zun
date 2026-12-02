@@ -607,6 +607,10 @@ impl Jit {
         builder.symbol("zun_jit_array_new", zun_jit_array_new as *const u8);
         builder.symbol("zun_jit_osr_poll", zun_jit_osr_poll as *const u8);
         builder.symbol(
+            "zun_jit_poll_flag",
+            std::ptr::addr_of!(ZUN_JIT_POLL_FLAG) as *const u8,
+        );
+        builder.symbol(
             "zun_jit_array_load_f64",
             zun_jit_array_load_f64 as *const u8,
         );

@@ -622,6 +622,50 @@ mod tests {
         assert!(matches!(jit, Value::Int(2, zun_il::NumKind::U64)));
     }
 
+    /// The back-edge poll is an inline load of `ZUN_JIT_POLL_FLAG`. If Cranelift
+    /// ever hoists or merges that load out of the loop, the poll still compiles
+    /// and looks right but never sees a later change, so this test sets the flag
+    /// from another thread while a compiled loop runs and requires the loop to
+    /// observe it. A hoisted load fails the lower bound (never observed) or the
+    /// upper bound (observed the stale `1` on every iteration); it cannot hang
+    /// because the loop count is fixed.
+    #[test]
+    fn jit_backedge_poll_observes_a_flag_set_while_the_loop_runs() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::Arc;
+        // Nested so both an inner and an outer back-edge carry a poll.
+        let source = "function spin(): int { let s: int = 0; for (let a: int = 0; a < 40; a = a + 1) { for (let i: int = 0; i < 25000000; i = i + 1) { s = s + (i & 7); } } return s; } function main(): int { return spin(); }";
+        let bytes = zun_compiler::compile(source).unwrap().write();
+        let hits_before = zun_codegen::backedge_poll_hits();
+        let done = Arc::new(AtomicBool::new(false));
+        let sets = Arc::new(AtomicU64::new(0));
+        let setter = {
+            let (done, sets) = (done.clone(), sets.clone());
+            std::thread::spawn(move || {
+                while !done.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    zun_codegen::request_backedge_poll();
+                    sets.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        let mut output = zun_interp::CaptureOutput::default();
+        let result = execute_with(&bytes, &mut output).expect("JIT spin loop");
+        done.store(true, Ordering::SeqCst);
+        setter.join().unwrap();
+        assert!(matches!(result, Value::Int(_, zun_il::NumKind::I32)));
+        let hits = zun_codegen::backedge_poll_hits() - hits_before;
+        let sets = sets.load(Ordering::SeqCst);
+        assert!(
+            hits >= 3,
+            "the loop observed the poll flag {hits} times; the flag load was hoisted or removed"
+        );
+        assert!(
+            hits <= sets,
+            "the loop took the poll path {hits} times for {sets} requests; a stale flag value is being reused"
+        );
+    }
+
     #[test]
     fn jit_allocation_safepoint_preserves_interpreter_jit_equivalence() {
         let source = "class Box { value: int; } function allocate(): int { let index: int = 0; while (index < 300) { let item = new Box(0); item.value = index; index = index + 1; } return index; } function main(): int { return allocate(); }";
