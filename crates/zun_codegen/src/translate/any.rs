@@ -752,6 +752,88 @@ impl Translator<'_> {
     }
 }
 
+impl Translator<'_> {
+    /// `arrayIteratorNew`: the iterator is a raw object reference (Tier 0 pushes a
+    /// `Value::Object`, with no `box.any`); a following `stloc` into an `any` local
+    /// boxes it.
+    pub(crate) fn emit_array_iterator_new(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
+        let (array, kind) = stack.pop().ok_or("arrayIteratorNew operand")?;
+        if !matches!(kind, JitKind::Array | JitKind::Object) {
+            return Err("arrayIteratorNew requires an array".into());
+        }
+        self.builder.declare_value_needs_stack_map(array);
+        let new = self.import("zun_jit_array_iterator_new", &[types::I64], &[types::I64]);
+        let call = self.builder.ins().call(new, &[array]);
+        let iterator = self.builder.inst_results(call)[0];
+        self.builder.declare_value_needs_stack_map(iterator);
+        stack.push((iterator, JitKind::Object));
+        Ok(())
+    }
+
+    /// The iterator reference of an `any` operand. Eligibility admits an `any`
+    /// here only on a local written solely by `arrayIteratorNew`, so the payload
+    /// is always the iterator object.
+    fn array_iterator_operand(&mut self, stack: &mut Vec<Slot>) -> Result<Value, String> {
+        let slot = stack.pop().ok_or("array iterator operand")?;
+        match slot.1 {
+            JitKind::Other => {
+                let any = self.any_of(slot)?;
+                self.builder.declare_value_needs_stack_map(any.obj);
+                Ok(self.join_payload(any))
+            }
+            JitKind::Object => {
+                self.builder.declare_value_needs_stack_map(slot.0);
+                Ok(slot.0)
+            }
+            other => Err(format!("array iterator operand of kind {other:?}")),
+        }
+    }
+
+    /// `arrayIteratorDone`: a flag, from the same `Heap::array_iterator_done` as Tier 0.
+    pub(crate) fn emit_array_iterator_done(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
+        let iterator = self.array_iterator_operand(stack)?;
+        let done = self.import("zun_jit_array_iterator_done", &[types::I64], &[types::I32]);
+        let call = self.builder.ins().call(done, &[iterator]);
+        let flag = self.builder.inst_results(call)[0];
+        stack.push((flag, JitKind::Bool));
+        Ok(())
+    }
+
+    /// `arrayIteratorNext`: an `any` through the carrier, `undefined` when the
+    /// iterator is exhausted (as Tier 0's `unwrap_or(Value::Void)`). The step can
+    /// allocate in key/entries mode, so the result is an ordinary stack-mapped `any`.
+    pub(crate) fn emit_array_iterator_next(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
+        let iterator = self.array_iterator_operand(stack)?;
+        let carrier = self.carrier_area();
+        let void_tag = self
+            .builder
+            .ins()
+            .iconst(types::I64, zun_core::AnyTag::Void as i64);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().store(
+            MemFlags::trusted(),
+            void_tag,
+            carrier,
+            crate::any_abi::TAG_OFFSET,
+        );
+        self.builder.ins().store(
+            MemFlags::trusted(),
+            zero,
+            carrier,
+            crate::any_abi::PAYLOAD_OFFSET,
+        );
+        let next = self.import(
+            "zun_jit_array_iterator_next",
+            &[types::I64, types::I64],
+            &[types::I32],
+        );
+        self.builder.ins().call(next, &[iterator, carrier]);
+        let any = self.load_carrier(carrier);
+        self.push_any(stack, any);
+        Ok(())
+    }
+}
+
 /// How the result of an `unbox.any` is consumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UnboxUse {

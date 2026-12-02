@@ -383,7 +383,10 @@ fn collection_builtin(instr: &zun_il::Instruction) -> bool {
     matches!(
         zun_natives::by_id(id as u32).map(|f| f.name),
         Some(
-            "mapSize"
+            "arrayIteratorNew"
+                | "arrayIteratorDone"
+                | "arrayIteratorNext"
+                | "mapSize"
                 | "mapHasF64"
                 | "setSize"
                 | "setHasF64"
@@ -1066,6 +1069,25 @@ pub fn loop_region(module: &Module, method_rid: u32, target_pc: usize) -> Option
     end.map(|e| (target_pc, e))
 }
 
+/// The whole-method rule for function values, applied to one instruction: an indirect
+/// call must target a concrete (rid != 0), marshalable signature, and no call may
+/// return a function value. A loop region is gated per instruction, so it needs the
+/// same check or a dynamic rid-0 `CallIndirect` reaches the translator.
+fn function_value_call_ok(module: &Module, instr: &zun_il::Instruction) -> bool {
+    let function_byte = JitKind::Function.to_byte();
+    match (instr.opcode, instr.operand) {
+        (Opcode::CallIndirect, Operand::Token(t)) => {
+            t.rid() != 0
+                && bridge_marshalable(module, t.rid())
+                && !call_returns_function(module, t.rid(), function_byte)
+        }
+        (Opcode::Call | Opcode::CallVirt, Operand::Token(t)) => {
+            !call_returns_function(module, t.rid(), function_byte)
+        }
+        _ => true,
+    }
+}
+
 /// Whether every instruction in the loop region at `target_pc` is JIT-lowerable,
 /// independent of any ineligible dynamic op in the method's head or tail. This
 /// is the gate an OSR entry compiler consumes: a method whose `<main>`-style
@@ -1120,6 +1142,8 @@ pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize)
                 Some("field kind not lowered")
             } else if !callvirt_is_non_overridden(module, instr, &string_method_rids) {
                 Some("overridden virtual call")
+            } else if !function_value_call_ok(module, instr) {
+                Some("dynamic indirect call or call returning a function")
             } else {
                 None
             };
@@ -1223,6 +1247,39 @@ fn pushes_object(
     }
 }
 
+/// Whether `instr` loads a local that only `arrayIteratorNew` ever writes: the one
+/// shape where an `any` operand of `arrayIteratorDone` / `arrayIteratorNext` is
+/// known to be an iterator object. The `zun:core` export can hand those natives
+/// an arbitrary object, which stays on Tier 0.
+fn is_array_iterator_local(
+    body: &zun_module::MethodBody<'_>,
+    instrs: &[zun_il::Instruction],
+    instr: &zun_il::Instruction,
+) -> bool {
+    let (Opcode::LoadLocal, Operand::Local(slot)) = (instr.opcode, instr.operand) else {
+        return false;
+    };
+    if slot < body.param_count {
+        return false;
+    }
+    let mut writes = 0;
+    for (i, other) in instrs.iter().enumerate() {
+        if other.opcode == Opcode::StoreLocal && other.operand == Operand::Local(slot) {
+            writes += 1;
+            let from_new = i > 0
+                && matches!(
+                    (instrs[i - 1].opcode, instrs[i - 1].operand),
+                    (Opcode::CallBuiltin, Operand::Imm32(id))
+                        if zun_natives::by_id(id as u32).map(|f| f.name) == Some("arrayIteratorNew")
+                );
+            if !from_new {
+                return false;
+            }
+        }
+    }
+    writes > 0
+}
+
 /// Whether instruction `index` pushes an `any` value (a `JitKind::Other` stack
 /// entry in the translator): an `any` local, a call returning one, a `box.any`,
 /// or an element / `Map.get` read. Used to decide what a `null` is compared with.
@@ -1250,7 +1307,10 @@ fn pushes_any(
             }),
         (Opcode::LoadArray, _) => array_load_is_any(body, instrs, index),
         (Opcode::CallBuiltin, Operand::Imm32(id)) => {
-            zun_natives::by_id(id as u32).map(|f| f.name) == Some("mapGet")
+            matches!(
+                zun_natives::by_id(id as u32).map(|f| f.name),
+                Some("mapGet" | "arrayIteratorNext")
+            )
         }
         _ => false,
     }
@@ -1825,6 +1885,16 @@ fn any_operand_forms_rejection(
                     continue;
                 };
                 let name = zun_natives::by_id(id as u32).map(|f| f.name);
+                if matches!(name, Some("arrayIteratorDone" | "arrayIteratorNext")) {
+                    if !producer_of(module, instrs, i, 0)
+                        .is_some_and(|p| is_array_iterator_local(body, instrs, &instrs[p]))
+                    {
+                        return Some(format!(
+                            "an array iterator operand that is not a local written only by arrayIteratorNew at {here:#06x}"
+                        ));
+                    }
+                    continue;
+                }
                 if matches!(name, Some("mapGet" | "mapClear" | "setClear")) {
                     continue;
                 }
@@ -2475,7 +2545,14 @@ mod invariant_tests {
     #[test]
     fn every_eligible_builtin_has_a_lowering() {
         // Builtins lowered by name in `op_call_builtin` rather than `builtin_desc`.
-        const HAND_LOWERED: &[&str] = &["mapClear", "setClear", "mapGet"];
+        const HAND_LOWERED: &[&str] = &[
+            "mapClear",
+            "setClear",
+            "mapGet",
+            "arrayIteratorNew",
+            "arrayIteratorDone",
+            "arrayIteratorNext",
+        ];
         for id in 0u32..4096 {
             let Some(f) = zun_natives::by_id(id) else {
                 continue;

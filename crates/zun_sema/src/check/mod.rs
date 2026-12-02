@@ -833,6 +833,10 @@ struct FunctionCx {
     /// Locals declared `: number[]` and never reassigned: an index read of one
     /// is a `number` when it is consumed numerically (see `typed_array_read`).
     number_arrays: HashSet<hir::LocalSlot>,
+    /// `for (const x of a)` bindings over a `number_arrays` local, never assigned:
+    /// a read of one is typed like an element read of that array (see
+    /// `type_number_array_reads`).
+    number_elements: HashSet<hir::LocalSlot>,
 }
 
 #[derive(Default)]

@@ -83,6 +83,10 @@ impl Checker<'_> {
         body: &ast::Block,
     ) -> hir::Stmt {
         let span = iterable_expr.span;
+        // The iterable is a `: number[]` local that is never reassigned: the
+        // loop binding's reads are typed like element reads of it.
+        let iterates_number_array = new_name == "arrayIteratorNew"
+            && matches!(iterable_expr.kind, hir::ExprKind::Local(slot) if cx.number_arrays.contains(&slot));
         let Some((new_id, _)) = zun_natives::resolve("buffer", new_name) else {
             self.error(span, "missing iterator constructor intrinsic");
             return hir::Stmt::Expr(self.poison(span));
@@ -144,6 +148,14 @@ impl Checker<'_> {
                     && !matches!(declared, Ty::Function(_))
                 {
                     cx.boxed.insert(slot);
+                }
+                if iterates_number_array
+                    && declared == Ty::Any
+                    && ty.is_none()
+                    && !cx.boxed.contains(&slot)
+                    && !cx.mutated_names.contains(&name_text)
+                {
+                    cx.number_elements.insert(slot);
                 }
                 (slot, Vec::new())
             }

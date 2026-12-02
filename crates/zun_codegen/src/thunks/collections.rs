@@ -339,3 +339,39 @@ pub extern "C" fn zun_jit_map_set_i32(address: i64, key: i32, value: i32) -> i32
         .is_none() as i32
     })
 }
+
+/// `arrayIteratorNew`: a fresh array iterator over `array`. Shares
+/// `Heap::alloc_array_iterator` with the Tier 0 native; a non-array operand
+/// yields the null reference (Tier 0 raises `BadToken` there, which no
+/// `for-of` over a typed array reaches).
+pub extern "C" fn zun_jit_array_iterator_new(array: i64) -> i64 {
+    let array = unsafe { zun_gc::Obj::from_addr(array as *mut u64) };
+    zun_gc::with_current_heap_mut(|heap| heap.alloc_array_iterator(array))
+        .map_or(0, |iterator| iterator.addr() as i64)
+}
+
+/// `arrayIteratorDone`: shares `Heap::array_iterator_done` with Tier 0. Eligibility
+/// admits this only on a local written solely by `arrayIteratorNew`, so the
+/// iterator is always valid; an unknown one reads as exhausted rather than
+/// raising (Tier 0 raises `BadToken`).
+pub extern "C" fn zun_jit_array_iterator_done(iterator: i64) -> i32 {
+    let iterator = unsafe { zun_gc::Obj::from_addr(iterator as *mut u64) };
+    zun_gc::with_current_heap(|heap| heap.array_iterator_done(iterator)).unwrap_or(true) as i32
+}
+
+/// `arrayIteratorNext` into the two-word `any` carrier. Shares
+/// `Heap::array_iterator_next` with Tier 0; exhaustion and an unknown iterator
+/// both produce `undefined`, as the interpreter does. In key/entries mode this
+/// allocates, so the result travels through the carrier (and the caller's
+/// stack-map path) rather than a typed return.
+#[allow(clippy::missing_safety_doc)] // JIT thunk ABI; safety is the module-wide JIT calling contract
+pub unsafe extern "C" fn zun_jit_array_iterator_next(iterator: i64, out: *mut JitAnyAbi) -> i32 {
+    if out.is_null() {
+        return 0;
+    }
+    let iterator = unsafe { zun_gc::Obj::from_addr(iterator as *mut u64) };
+    let value = zun_gc::with_current_heap_mut(|heap| heap.array_iterator_next(iterator))
+        .unwrap_or_else(zun_core::Any::void);
+    unsafe { out.write(JitAnyAbi::from_any(value)) };
+    1
+}

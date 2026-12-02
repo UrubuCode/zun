@@ -207,11 +207,14 @@ impl Translator<'_> {
             Operand::Token(token) => token,
             _ => return Err("callindirect operand".into()),
         };
-        let signature = read_body(
-            &self.zm.code,
-            self.zm.tables.method_defs[token.rid() as usize - 1].body_offset,
-        )
-        .map_err(|e| e.to_string())?;
+        let method = self
+            .zm
+            .tables
+            .method_defs
+            .get((token.rid() as usize).wrapping_sub(1))
+            .ok_or("callindirect without a concrete signature (rid 0)")?;
+        let signature =
+            read_body(&self.zm.code, method.body_offset).map_err(|e| e.to_string())?;
         let argc = signature.param_count as usize;
         if stack.len() < argc + 1 {
             return Err("stack underflow at callindirect".into());

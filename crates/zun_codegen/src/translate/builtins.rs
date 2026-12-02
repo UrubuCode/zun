@@ -49,6 +49,12 @@ impl Translator<'_> {
             self.push_any_const(stack, AnyConst::Undef);
             return Ok(());
         }
+        match zun_natives::by_id(id).map(|f| f.name) {
+            Some("arrayIteratorNew") => return self.emit_array_iterator_new(stack),
+            Some("arrayIteratorDone") => return self.emit_array_iterator_done(stack),
+            Some("arrayIteratorNext") => return self.emit_array_iterator_next(stack),
+            _ => {}
+        }
         if zun_natives::by_id(id).map(|f| f.name) == Some("mapGet") {
             if stack.len() < 2 {
                 return Err("mapGet requires two arguments".into());

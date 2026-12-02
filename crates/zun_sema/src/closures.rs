@@ -81,6 +81,7 @@ impl Checker<'_> {
             is_module_scope: false,
             finally_depth: 0,
             number_arrays: HashSet::new(),
+            number_elements: HashSet::new(),
         };
         // The hidden environment is always local zero. User parameters and
         // ordinary locals follow it, matching the indirect-call ABI.

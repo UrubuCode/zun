@@ -738,11 +738,14 @@ impl Checker<'_> {
     /// local (see `FunctionCx::number_arrays`).
     fn is_number_array_read(cx: &FunctionCx, expr: &hir::Expr) -> bool {
         expr.ty == Ty::Any
-            && matches!(
-                &expr.kind,
-                hir::ExprKind::ArrayGet { object, .. }
-                    if matches!(object.kind, hir::ExprKind::Local(slot) if cx.number_arrays.contains(&slot))
-            )
+            && match &expr.kind {
+                hir::ExprKind::ArrayGet { object, .. } => {
+                    matches!(object.kind, hir::ExprKind::Local(slot) if cx.number_arrays.contains(&slot))
+                }
+                // The binding of `for (const x of a)` over such a local.
+                hir::ExprKind::Local(slot) => cx.number_elements.contains(slot),
+                _ => false,
+            }
     }
 
     /// Give the element read of a `number[]` the type `number` when the

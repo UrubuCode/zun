@@ -560,6 +560,18 @@ impl Jit {
             zun_jit_map_get_f64_or as *const u8,
         );
         builder.symbol("zun_jit_map_get_any", zun_jit_map_get_any as *const u8);
+        builder.symbol(
+            "zun_jit_array_iterator_new",
+            zun_jit_array_iterator_new as *const u8,
+        );
+        builder.symbol(
+            "zun_jit_array_iterator_done",
+            zun_jit_array_iterator_done as *const u8,
+        );
+        builder.symbol(
+            "zun_jit_array_iterator_next",
+            zun_jit_array_iterator_next as *const u8,
+        );
         builder.symbol("zun_jit_map_has_i64", zun_jit_map_has_i64 as *const u8);
         builder.symbol("zun_jit_map_has_i32", zun_jit_map_has_i32 as *const u8);
         builder.symbol("zun_jit_set_has_i64", zun_jit_set_has_i64 as *const u8);

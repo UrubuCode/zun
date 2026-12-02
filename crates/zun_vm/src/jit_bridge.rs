@@ -1452,6 +1452,47 @@ let t = 0;
         assert_eq!(plain, jitted);
     }
 
+    const FOR_OF_PRELUDE: &str = "class B { v: number = 1; }\n\
+        function total(a: number[], p: any): number { let s = 0; for (const x of a) { s += x * 2; } return s + (p as B).v; }\n\
+        function fill(n: number, hole: number): number[] { const r: number[] = []; for (let i = 0; i < n; i++) { r.push(i); } if (hole >= 0) { r[hole + n] = 1; } return r; }\n\
+        const o: any = new B();\n";
+
+    /// `for (const x of numbers)` in a method that is only OSR-compiled (it casts to a
+    /// class after the loop) runs natively through the array-iterator thunks and gives
+    /// the interpreter's answer, including over an array with holes.
+    #[test]
+    fn a_for_of_in_an_osr_loop_runs_natively_and_matches_tier0() {
+        let src = format!(
+            "{FOR_OF_PRELUDE}\
+            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, -1), o)); }}\n\
+            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, 5), o)); }}"
+        );
+        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "total");
+        assert!(!defined, "total casts to a class, so it is only OSR-compiled");
+        assert!(osr > 0, "the for-of loop must have run natively");
+        assert_eq!(plain.0.len(), 8, "{plain:?}");
+        assert_eq!(plain, jitted);
+    }
+
+    /// A string put into a `number[]` through `any` meets the loop's numeric read in
+    /// a compiled loop exactly as it does in Tier 0: the same uncatchable "cannot
+    /// convert" error, after the same output.
+    #[test]
+    fn a_string_in_a_number_array_fails_alike_in_an_osr_for_of() {
+        let src = format!(
+            "{FOR_OF_PRELUDE}\
+            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, -1), o)); }}\n\
+            const bag: any = fill(3000, -1); bag[2500] = 'a';\n\
+            console.log('before'); console.log(total(bag, o)); console.log('after');"
+        );
+        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "total");
+        assert!(!defined);
+        assert!(osr > 0, "the for-of loop must have run natively");
+        assert!(plain.1.as_deref().is_some_and(|e| e.contains("cannot convert")), "{plain:?}");
+        assert_eq!(plain, jitted);
+    }
+
+
     /// A throw out of a call inside an OSR loop (an object, then a non-object) leaves the
     /// loop as it leaves the interpreter: the work before the throwing iteration stays,
     /// the work after never happens, and the caller's `catch` sees the same value.
