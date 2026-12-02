@@ -25,8 +25,8 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
             | Opcode::ConstTrue
             | Opcode::ConstFalse
             | Opcode::ConstStr
-            // A nullable class reference's `null`: the zero handle. The translator
-            // refuses it wherever the target is not an `Object` slot.
+            // `null`, in whichever of its two representations the instruction's
+            // kind operand names.
             | Opcode::ConstNull
             // `undefined`: only ever an `any` (the `Void` tag).
             | Opcode::ConstUndef
@@ -1121,9 +1121,6 @@ pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize)
         .filter(|ty| module.strings.get(ty.name) == "String")
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
-    if const_null_modes(module, &body, &instrs, start..end).is_none() {
-        return Some("const.null/const.undef whose use is not a lowered form".into());
-    }
     if let Some(why) = unbox_any_use_rejection(&instrs, start..end) {
         return Some(why);
     }
@@ -1234,7 +1231,11 @@ fn pushes_object(
         (Opcode::LoadField | Opcode::LoadStatic, Operand::Token(token)) => {
             field_is_object(token.rid())
         }
-        (Opcode::NewObj | Opcode::ConstNull, _) => true,
+        (Opcode::NewObj, _) => true,
+        // A `const.null` is a class reference only when its kind operand says so.
+        (Opcode::ConstNull, Operand::Imm32(imm)) => {
+            zun_il::NullKind::from_imm(imm) == Some(zun_il::NullKind::Reference)
+        }
         (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => module
             .tables
             .method_defs
@@ -1243,6 +1244,21 @@ fn pushes_object(
             .is_some_and(|callee| {
                 callee.returns_value && JitKind::from_byte(callee.return_kind) == JitKind::Object
             }),
+        _ => false,
+    }
+}
+
+/// Whether `instr` is a literal nullish `any`: `const.undef`, or a `const.null`
+/// whose kind operand says it is the `null` of an `any`. The translator pushes
+/// an `Any` with the `Void` / `Null` tag for these, so they can be stored into
+/// an `any` or boxed; they are kept apart from [`pushes_any`] because a
+/// comparison against a literal is decided by `decidable` instead.
+fn pushes_nullish_any(instr: &zun_il::Instruction) -> bool {
+    match (instr.opcode, instr.operand) {
+        (Opcode::ConstUndef, _) => true,
+        (Opcode::ConstNull, Operand::Imm32(imm)) => {
+            zun_il::NullKind::from_imm(imm) == Some(zun_il::NullKind::Any)
+        }
         _ => false,
     }
 }
@@ -1282,7 +1298,9 @@ fn is_array_iterator_local(
 
 /// Whether instruction `index` pushes an `any` value (a `JitKind::Other` stack
 /// entry in the translator): an `any` local, a call returning one, a `box.any`,
-/// or an element / `Map.get` read. Used to decide what a `null` is compared with.
+/// or an element / `Map.get` read. Used to decide what a `null` is compared with,
+/// so a literal `null` / `undefined` is deliberately *not* one of these: see
+/// [`pushes_nullish_any`] for the places where the literal itself counts.
 fn pushes_any(
     module: &Module,
     body: &zun_module::MethodBody<'_>,
@@ -1379,204 +1397,6 @@ fn producer_of(
         depth = depth - pushes + pops;
     }
     None
-}
-
-/// What a `const.null` / `const.undef` stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NullMode {
-    /// The zero handle of a nullable class reference.
-    Reference,
-    /// The `null` / `undefined` value of an `any`.
-    Any,
-}
-
-/// Classify every `const.null` / `const.undef` whose byte offset is in `within`
-/// by what *consumes* it, or `None` when some use is not one the typed JIT
-/// lowers.
-///
-/// `null` is the zero handle of a class reference, so it is only a reference where
-/// one is: compared with one, or stored, passed or returned into a slot of class
-/// type. Stored, passed, returned or compared into an `any` slot it is the `null`
-/// value of that `any` (`undefined` can only ever be the latter). Anywhere else
-/// (a number parameter that defaults when `null` is passed) zero means something
-/// else, and the translator would refuse it; saying so here keeps eligibility
-/// equal to what is lowered.
-///
-/// The rule is about what *consumes* each value, not about where it sits: the
-/// operand stack is followed forward from the constant (by declared stack effect,
-/// with call arity read from metadata, across `dup`, and along an unconditional
-/// `br`) until an instruction pops it, and the slot it lands in must be of one
-/// kind. Conditional control flow between the constant and its consumer, or an
-/// instruction whose effect is not known here, declines the method.
-pub(crate) fn const_null_modes(
-    module: &Module,
-    body: &zun_module::MethodBody<'_>,
-    instrs: &[zun_il::Instruction],
-    within: std::ops::Range<usize>,
-) -> Option<HashMap<usize, NullMode>> {
-    let field_is_object = |token: zun_metadata::Token| {
-        module
-            .tables
-            .field_defs
-            .get((token.rid() as usize).wrapping_sub(1))
-            .is_some_and(|field| JitKind::from_byte(field.kind) == JitKind::Object)
-    };
-    let callee_of = |token: zun_metadata::Token| {
-        module
-            .tables
-            .method_defs
-            .get((token.rid() as usize).wrapping_sub(1))
-            .and_then(|method| read_body(&module.code, method.body_offset).ok())
-    };
-    let mut offsets = Vec::with_capacity(instrs.len());
-    let mut running = 0usize;
-    for instr in instrs {
-        offsets.push(running);
-        running += instr.encoded_len();
-    }
-    let slot_mode = |kind: Option<JitKind>| match kind {
-        Some(JitKind::Object) => Some(Some(NullMode::Reference)),
-        Some(JitKind::Other) => Some(Some(NullMode::Any)),
-        _ => None,
-    };
-    let mut modes = HashMap::new();
-    for (i, instr) in instrs.iter().enumerate() {
-        if !matches!(instr.opcode, Opcode::ConstNull | Opcode::ConstUndef)
-            || !within.contains(&offsets[i])
-        {
-            continue;
-        }
-        let is_undef = instr.opcode == Opcode::ConstUndef;
-        // Depths (from the top of the stack) of the live copies of the constant.
-        let mut tracked: Vec<usize> = vec![0];
-        let mut mode: Option<NullMode> = None;
-        let mut j = i + 1;
-        let mut steps = 0usize;
-        while !tracked.is_empty() {
-            steps += 1;
-            let next = instrs.get(j)?;
-            if steps > 256 {
-                return None;
-            }
-            // An unconditional `br` keeps the stack: follow it.
-            if next.opcode == Opcode::Branch {
-                let Operand::Branch(disp) = next.operand else {
-                    return None;
-                };
-                let target = offsets[j] as i64 + next.encoded_len() as i64 + i64::from(disp);
-                j = offsets.binary_search(&usize::try_from(target).ok()?).ok()?;
-                continue;
-            }
-            if matches!(next.operand, Operand::Branch(_)) {
-                return None;
-            }
-            // Arity of the instruction: how many operands it pops, and how many
-            // values it leaves.
-            let (pops, pushes) = match (next.opcode, next.operand) {
-                (Opcode::Ret, _) => (1, 0),
-                (Opcode::StoreField, _) => (2, 0),
-                (Opcode::StoreStatic, _) => (1, 0),
-                (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => {
-                    let callee = callee_of(token)?;
-                    (callee.param_count as usize, usize::from(callee.returns_value))
-                }
-                (Opcode::NewObj, Operand::Token(token)) => {
-                    let ty = module
-                        .tables
-                        .type_defs
-                        .get((token.rid() as usize).wrapping_sub(1))?;
-                    ((ty.field_end - ty.field_start) as usize, 1)
-                }
-                (op, _) => match op.stack_effect() {
-                    zun_il::StackEffect::Fixed { pops, pushes } => (pops as usize, pushes as usize),
-                    _ => return None,
-                },
-            };
-            let mut next_tracked = Vec::new();
-            for &depth in &tracked {
-                if pops <= depth {
-                    next_tracked.push(depth - pops + pushes);
-                    continue;
-                }
-                // `next` pops this copy, as operand `index` of its `pops` operands.
-                let index = pops - 1 - depth;
-                let consumed: Option<Option<NullMode>> = match (next.opcode, next.operand) {
-                    (Opcode::Dup, _) => {
-                        next_tracked.push(0);
-                        next_tracked.push(1);
-                        continue;
-                    }
-                    (Opcode::Pop, _) => Some(None),
-                    (Opcode::Ret, _) => {
-                        if depth == 0 && body.returns_value {
-                            slot_mode(Some(JitKind::from_byte(body.return_kind)))
-                        } else {
-                            None
-                        }
-                    }
-                    (Opcode::StoreLocal, Operand::Local(slot)) => slot_mode(
-                        body.local_kinds
-                            .get(slot as usize)
-                            .map(|&kind| JitKind::from_byte(kind)),
-                    ),
-                    (Opcode::StoreField, Operand::Token(token)) => {
-                        (index == 1 && field_is_object(token)).then_some(Some(NullMode::Reference))
-                    }
-                    (Opcode::StoreStatic, Operand::Token(token)) => {
-                        field_is_object(token).then_some(Some(NullMode::Reference))
-                    }
-                    (Opcode::NewObj, Operand::Token(token)) => module
-                        .tables
-                        .type_defs
-                        .get((token.rid() as usize).wrapping_sub(1))
-                        .and_then(|ty| module.tables.field_defs.get(ty.field_start as usize + index - 1))
-                        .is_some_and(|field| JitKind::from_byte(field.kind) == JitKind::Object)
-                        .then_some(Some(NullMode::Reference)),
-                    (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => {
-                        let callee = callee_of(token)?;
-                        slot_mode(
-                            callee
-                                .local_kinds
-                                .get(index)
-                                .map(|&kind| JitKind::from_byte(kind)),
-                        )
-                    }
-                    // `p === null`: the other operand is whatever produced the value
-                    // beside the constant on the operand stack.
-                    (Opcode::CmpEq | Opcode::CmpNe, _) => {
-                        // The constant is operand `index` of two; the other is `1 - index`,
-                        // at depth `index` from the top (the top operand is depth 0).
-                        let other_depth = index;
-                        match producer_of(module, instrs, j, other_depth) {
-                            Some(p) if pushes_object(module, body, &instrs[p]) => {
-                                Some(Some(NullMode::Reference))
-                            }
-                            Some(p) if pushes_any(module, body, instrs, p) => {
-                                Some(Some(NullMode::Any))
-                            }
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                match consumed? {
-                    None => {}
-                    Some(wanted) => {
-                        if (is_undef && wanted == NullMode::Reference)
-                            || mode.is_some_and(|seen| seen != wanted)
-                        {
-                            return None;
-                        }
-                        mode = Some(wanted);
-                    }
-                }
-            }
-            tracked = next_tracked;
-            j += 1;
-        }
-        modes.insert(i, mode.unwrap_or(NullMode::Reference));
-    }
-    Some(modes)
 }
 
 /// Each `unbox.any` is lowered by looking at what consumes its result (the
@@ -1750,6 +1570,7 @@ fn any_operand_forms_rejection(
                         || produces_scalar(module, body, instrs, p)
                         || pushes_object(module, body, &instrs[p])
                         || pushes_any(module, body, instrs, p)
+                        || pushes_nullish_any(&instrs[p])
                 });
                 if !ok {
                     return Some(format!(
@@ -1795,17 +1616,21 @@ fn any_operand_forms_rejection(
             Opcode::LoadDynamic | Opcode::StoreDynamic => {
                 let store = instr.opcode == Opcode::StoreDynamic;
                 if store
-                    && !producer_of(module, instrs, i, 0)
-                        .is_some_and(|p| pushes_any(module, body, instrs, p))
+                    && !producer_of(module, instrs, i, 0).is_some_and(|p| {
+                        pushes_any(module, body, instrs, p) || pushes_nullish_any(&instrs[p])
+                    })
                 {
                     return Some(format!(
                         "stdyn of a value that is not an any at {here:#06x}"
                     ));
                 }
                 let receiver_ok = producer_of(module, instrs, i, usize::from(store)).is_some_and(|p| {
-                    pushes_any(module, body, instrs, p)
-                        || (instrs[p].opcode != Opcode::ConstNull
-                            && pushes_object(module, body, &instrs[p]))
+                    // A literal `null` receiver is declined whichever kind it is:
+                    // the access would fault, and only the nullish guard around
+                    // it keeps it unreached.
+                    instrs[p].opcode != Opcode::ConstNull
+                        && (pushes_any(module, body, instrs, p)
+                            || pushes_object(module, body, &instrs[p]))
                 });
                 if !receiver_ok {
                     return Some(format!(
@@ -2228,9 +2053,6 @@ fn method_candidate(
     if let Some(why) = first_unsupported(&instrs) {
         return Err(why);
     }
-    if const_null_modes(module, &body, &instrs, 0..usize::MAX).is_none() {
-        return Err("const.null/const.undef whose use is not a lowered form".into());
-    }
     if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX) {
         return Err(why);
     }
@@ -2511,9 +2333,6 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
                 out.push(why);
             }
         }
-    }
-    if const_null_modes(module, &body, &instrs, 0..usize::MAX).is_none() {
-        out.push("const.null/const.undef whose use is not a lowered form".into());
     }
     if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX) {
         let why = why.split(" at ").next().unwrap_or(&why).to_string();

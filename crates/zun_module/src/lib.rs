@@ -58,9 +58,16 @@ use zun_metadata::{BlobHeap, StringHeap, Tables, Token};
 /// File magic, `b"ZUNM"`.
 pub const MAGIC: [u8; 4] = *b"ZUNM";
 /// Current format major version. Bump only on breaking layout changes.
-pub const FORMAT_MAJOR: u16 = 1;
+///
+/// 2: `const.null` carries a `NullKind` immediate, so it is five bytes wide
+/// where a major-1 module encoded it in one. A major-1 code section cannot be
+/// decoded under this version, so the loader rejects it outright rather than
+/// mis-reading the instruction stream.
+pub const FORMAT_MAJOR: u16 = 2;
+/// Oldest format major version this build can read.
+pub const FORMAT_MIN_MAJOR: u16 = 2;
 /// Current format minor version. Bump on backward-compatible additions.
-pub const FORMAT_MINOR: u16 = 3;
+pub const FORMAT_MINOR: u16 = 0;
 
 /// Engine core contract version (PLAN section 4: `.zm` format + intrinsic ids +
 /// core-type layouts + host ABI). Bump whenever any of those change
@@ -241,7 +248,7 @@ impl Module {
             return Err(ReadError::BadMagic);
         }
         let major = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-        if major > FORMAT_MAJOR {
+        if major > FORMAT_MAJOR || major < FORMAT_MIN_MAJOR {
             return Err(ReadError::UnsupportedVersion { major });
         }
         let entry_raw = u32::from_le_bytes(bytes[8..12].try_into().unwrap());

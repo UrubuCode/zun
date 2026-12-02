@@ -173,3 +173,18 @@ fn truncated_file_is_rejected() {
 fn magic_spells_zunm() {
     assert_eq!(&MAGIC, b"ZUNM");
 }
+
+#[test]
+fn older_major_version_is_rejected() {
+    // A major-1 `.zm` encoded `const.null` in one byte; decoding its code
+    // section under this format would silently mis-read the stream, so the
+    // loader refuses it instead.
+    let mut bytes = sample_module().write();
+    bytes[4..6].copy_from_slice(&(zun_module::FORMAT_MIN_MAJOR - 1).to_le_bytes());
+    match Module::read(&bytes) {
+        Err(ReadError::UnsupportedVersion { major }) => {
+            assert_eq!(major, zun_module::FORMAT_MIN_MAJOR - 1)
+        }
+        other => panic!("expected version rejection, got {other:?}"),
+    }
+}

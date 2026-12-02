@@ -16,7 +16,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             ExprKind::String(s) => self.lower_string_literal(s),
             ExprKind::Boolean(true) => self.emit(Instruction::simple(Opcode::ConstTrue)),
             ExprKind::Boolean(false) => self.emit(Instruction::simple(Opcode::ConstFalse)),
-            ExprKind::Null => self.emit(Instruction::simple(Opcode::ConstNull)),
+            // Sema retyped the literal to the class it flows into when it is a
+            // reference null; otherwise it stayed `any`.
+            ExprKind::Null => self.emit_null_for(e.ty),
             ExprKind::Local(slot) => {
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(*slot)));
             }

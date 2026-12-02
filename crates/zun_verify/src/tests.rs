@@ -1103,3 +1103,33 @@ fn fixture_invalid_import_dynamic_underflow() {
         })
     ));
 }
+
+#[test]
+fn fixture_valid_const_null_kinds() {
+    // Both `NullKind` values are accepted, and `const.undef` carries no kind.
+    for kind in [zun_il::NullKind::Reference, zun_il::NullKind::Any] {
+        let code = asm(&[
+            Instruction::new(Opcode::ConstNull, Operand::Imm32(kind.to_imm())),
+            Instruction::simple(Opcode::Pop),
+            Instruction::simple(Opcode::ConstUndef),
+            Instruction::simple(Opcode::Pop),
+            Instruction::simple(Opcode::Ret),
+        ]);
+        assert!(check(&code, VOID).is_ok(), "{kind:?}");
+    }
+}
+
+#[test]
+fn fixture_invalid_const_null_kind() {
+    // 2 is not a `NullKind`: a module claiming a third representation of `null`
+    // is rejected rather than guessed at.
+    let code = asm(&[
+        Instruction::new(Opcode::ConstNull, Operand::Imm32(2)),
+        Instruction::simple(Opcode::Pop),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check(&code, VOID).unwrap_err().kind,
+        ErrorKind::InvalidNullKind(2)
+    );
+}

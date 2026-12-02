@@ -287,15 +287,6 @@ pub fn translate_body(
         first.expect("block 0")
     });
 
-    let null_scan_range = match &region {
-        Some(r) => {
-            let end = offset_of_index.get(r.end_idx).copied().unwrap_or(usize::MAX);
-            offset_of_index[r.start_idx]..end
-        }
-        None => 0..usize::MAX,
-    };
-    let null_modes = crate::eligible::const_null_modes(zm, body, &instrs, null_scan_range)
-        .ok_or("const.null/const.undef has a use the typed JIT does not lower")?;
     let mut t = Translator {
         builder,
         vars,
@@ -306,7 +297,6 @@ pub fn translate_body(
         any_boxed: HashMap::new(),
         method_rid,
         body_returns_any: body.returns_value && JitKind::from_byte(body.return_kind) == JitKind::Other,
-        null_modes,
         local_kinds,
         blocks,
         func_ids,
@@ -506,8 +496,6 @@ pub(crate) struct Translator<'a> {
     pub(crate) method_rid: u32,
     /// Whether the method body returns an `any` (an OSR region itself returns the resume pc).
     pub(crate) body_returns_any: bool,
-    /// How each `const.null` / `const.undef` (by instruction index) is used.
-    pub(crate) null_modes: HashMap<usize, crate::eligible::NullMode>,
     pub(crate) local_kinds: Vec<JitKind>,
     pub(crate) blocks: BTreeMap<usize, Block>,
     pub(crate) func_ids: &'a HashMap<u32, FuncId>,
@@ -712,19 +700,20 @@ impl Translator<'_> {
                     let c = self.builder.ins().iconst(types::I32, 0);
                     stack.push((c, JitKind::Bool));
                 }
-                // `null` is the zero handle of a nullable class reference. It is an
-                // `Object`-kind value; every consumer below refuses it where the
-                // target is not an `Object` slot, so it cannot reach an `any` or
-                // array slot, where zero is not null.
-                Opcode::ConstNull => match self.null_modes.get(&i) {
-                    Some(crate::eligible::NullMode::Any) => {
-                        self.push_any_const(&mut stack, AnyConst::Null)
+                // Which `null` this is comes from the instruction's own kind
+                // operand, written by the front end: the zero handle of a
+                // nullable class reference, or the `null` of an `any`.
+                Opcode::ConstNull => {
+                    match zun_il::NullKind::from_imm(imm32(&instr.operand))
+                        .ok_or("bad const.null kind")?
+                    {
+                        zun_il::NullKind::Any => self.push_any_const(&mut stack, AnyConst::Null),
+                        zun_il::NullKind::Reference => {
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            stack.push((zero, JitKind::Object));
+                        }
                     }
-                    _ => {
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        stack.push((zero, JitKind::Object));
-                    }
-                },
+                }
                 // `undefined` is only ever an `any` (the `Void` tag).
                 Opcode::ConstUndef => self.push_any_const(&mut stack, AnyConst::Undef),
                 Opcode::ConstStr => self.op_const_str(instr, &mut stack)?,

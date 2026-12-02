@@ -174,7 +174,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     ) {
         self.expr(callee);
         self.emit(Instruction::simple(Opcode::Dup));
-        self.emit(Instruction::simple(Opcode::ConstNull));
+        self.emit_null_for(callee.ty);
         self.emit(Instruction::simple(Opcode::CmpEq));
         let use_null = self.emit_branch(Opcode::BranchTrue);
         self.emit(Instruction::simple(Opcode::Dup));

@@ -15,7 +15,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     pub(super) fn lower_optional_dynamic_get(&mut self, object: &hir::Expr, name: &str) {
         self.expr(object);
         self.emit(Instruction::simple(Opcode::Dup));
-        self.emit(Instruction::simple(Opcode::ConstNull));
+        self.emit_null_for(object.ty);
         self.emit(Instruction::simple(Opcode::CmpEq));
         let use_null = self.emit_branch(Opcode::BranchTrue);
         self.emit(Instruction::simple(Opcode::Dup));
@@ -39,7 +39,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     pub(super) fn lower_optional_dynamic_get_value(&mut self, object: &hir::Expr, key: &hir::Expr) {
         self.expr(object);
         self.emit(Instruction::simple(Opcode::Dup));
-        self.emit(Instruction::simple(Opcode::ConstNull));
+        self.emit_null_for(object.ty);
         self.emit(Instruction::simple(Opcode::CmpEq));
         let use_null = self.emit_branch(Opcode::BranchTrue);
         self.emit(Instruction::simple(Opcode::Dup));
@@ -60,7 +60,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     pub(super) fn lower_optional_call_builtin(&mut self, id: &u32, args: &[hir::Expr]) {
         self.expr(&args[0]);
         self.emit(Instruction::simple(Opcode::Dup));
-        self.emit(Instruction::simple(Opcode::ConstNull));
+        self.emit_null_for(args[0].ty);
         self.emit(Instruction::simple(Opcode::CmpEq));
         let use_null = self.emit_branch(Opcode::BranchTrue);
         self.emit(Instruction::simple(Opcode::Dup));

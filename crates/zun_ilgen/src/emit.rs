@@ -73,7 +73,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 if locals.get(slot as usize) == Some(&zun_sema::hir::Ty::Any) {
                     self.emit(Instruction::simple(Opcode::ConstUndef));
                 } else {
-                    self.emit(Instruction::simple(Opcode::ConstNull));
+                    self.emit_const_null(NullKind::Any);
                 }
                 self.emit(Instruction::simple(Opcode::CmpEq));
                 let skip = self.emit_branch(Opcode::BranchFalse);
@@ -92,7 +92,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             if locals.get(slot as usize) == Some(&zun_sema::hir::Ty::Any) {
                 self.emit(Instruction::simple(Opcode::ConstUndef));
             } else {
-                self.emit(Instruction::simple(Opcode::ConstNull));
+                self.emit_const_null(NullKind::Any);
             }
             self.emit(Instruction::simple(Opcode::CmpEq));
             let skip = self.emit_branch(Opcode::BranchFalse);
@@ -334,5 +334,33 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         // byte + 4 operand bytes past the current position.
         let disp = target as i64 - (self.code.len() + 5) as i64;
         self.emit(Instruction::new(opcode, Operand::Branch(disp as i32)));
+    }
+}
+
+impl<'a, 'b> FnLowerer<'a, 'b> {
+    /// Emit `const.null` with the kind the IL carries.
+    pub(crate) fn emit_const_null(&mut self, kind: NullKind) {
+        self.emit(Instruction::new(
+            Opcode::ConstNull,
+            Operand::Imm32(kind.to_imm()),
+        ));
+    }
+
+    /// Emit `const.null` for a value of static type `ty`.
+    ///
+    /// Only a class instance has a nullable reference representation; every
+    /// other type (`any` first of all) holds the tagged `null` of an `any`.
+    /// This is the single place that decision is made during lowering, so it
+    /// cannot disagree with itself across emission sites.
+    pub(crate) fn emit_null_for(&mut self, ty: Ty) {
+        self.emit_const_null(null_kind_of(ty));
+    }
+}
+
+/// The `const.null` kind a value of static type `ty` needs.
+pub(crate) fn null_kind_of(ty: Ty) -> NullKind {
+    match ty {
+        Ty::Instance(_) => NullKind::Reference,
+        _ => NullKind::Any,
     }
 }

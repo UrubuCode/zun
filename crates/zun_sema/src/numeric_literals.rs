@@ -21,7 +21,29 @@ fn int_range(k: IntKind) -> (f64, f64) {
     }
 }
 
+/// Whether a `null` literal meeting `expected` is the zero handle of a class
+/// reference rather than the `null` value of an `any`.
+///
+/// Only a class instance has a nullable reference representation; `any` keeps
+/// the tagged `null`, and every other type (`string`, `number`, an array, …)
+/// has no null of its own, so such a `null` stays the dynamic one and the
+/// assignment is a dynamic store.
+pub(super) fn null_is_reference(expected: Ty) -> bool {
+    matches!(expected, Ty::Instance(_))
+}
+
 pub(super) fn coerce_numeric_literal(expr: &mut hir::Expr, expected: Ty) {
+    // A `null` literal takes its representation from the slot it flows into.
+    // Sema is the only place that knows this, so it records it in the literal's
+    // type; `zun_ilgen` turns it into the `const.null` kind operand and neither
+    // tier has to re-derive it.
+    if matches!(expr.kind, hir::ExprKind::Null)
+        && expr.ty == Ty::Any
+        && null_is_reference(expected)
+    {
+        expr.ty = expected;
+        return;
+    }
     // Untyped (JS) values flowing into a declared `string`/`boolean` slot are
     // unboxed implicitly, as TypeScript treats `any` as assignable to anything.
     if expr.ty == Ty::Any && matches!(expected, Ty::String | Ty::Boolean) {
@@ -127,6 +149,17 @@ pub(super) fn coerce_numeric_literal(expr: &mut hir::Expr, expected: Ty) {
 }
 
 pub(super) fn unify_numeric_literal(a: &mut hir::Expr, b: &mut hir::Expr) {
+    // `p == null` where `p` is a class reference compares two references; the
+    // literal takes the reference representation so the IL says so.
+    let is_null = |e: &hir::Expr| matches!(e.kind, hir::ExprKind::Null) && e.ty == Ty::Any;
+    if is_null(b) && null_is_reference(a.ty) {
+        b.ty = a.ty;
+        return;
+    }
+    if is_null(a) && null_is_reference(b.ty) {
+        a.ty = b.ty;
+        return;
+    }
     if (a.ty.is_int() || a.ty.is_float()) && is_number_literal(b) {
         coerce_numeric_literal(b, a.ty);
     } else if (b.ty.is_int() || b.ty.is_float()) && is_number_literal(a) {

@@ -16,7 +16,7 @@
 //!   (displacements are relative to the end of the branch instruction).
 
 use zun_common::Span;
-use zun_il::{decode_all, encode, Instruction, NumKind, Opcode, Operand};
+use zun_il::{decode_all, encode, Instruction, NullKind, NumKind, Opcode, Operand};
 use zun_metadata::{
     BlobIndex, FieldDef, MemberRef, MethodDef, ModuleRef, TableKind, Token, TypeDef,
 };

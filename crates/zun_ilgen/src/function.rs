@@ -50,7 +50,7 @@ pub(super) fn lower_function<'a>(
             Ty::Any => gen.emit(Instruction::simple(Opcode::ConstUndef)),
             Ty::F64 | Ty::Int(_) => gen.emit_numeric_const(0.0, f.return_ty),
             Ty::Boolean => gen.emit(Instruction::simple(Opcode::ConstFalse)),
-            _ => gen.emit(Instruction::simple(Opcode::ConstNull)),
+            ty => gen.emit_null_for(ty),
         }
     }
     if f.return_ty == Ty::Void || !matches!(f.body.last(), Some(Stmt::Return(_))) {
@@ -104,7 +104,7 @@ pub(super) fn lower_closure_function<'a>(
             Ty::Any => gen.emit(Instruction::simple(Opcode::ConstUndef)),
             Ty::F64 | Ty::Int(_) => gen.emit_numeric_const(0.0, f.return_ty),
             Ty::Boolean => gen.emit(Instruction::simple(Opcode::ConstFalse)),
-            _ => gen.emit(Instruction::simple(Opcode::ConstNull)),
+            ty => gen.emit_null_for(ty),
         }
     }
     if f.return_ty == Ty::Void || !matches!(f.body.last(), Some(Stmt::Return(_))) {

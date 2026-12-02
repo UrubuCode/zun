@@ -2392,9 +2392,27 @@ New facts, each measured rather than reasoned:
   `[Object]` stack signature carrying an `Any`. The `lddyn` / `stdyn` path above has
   the same limitation and the region rule was *not* extended to those opcodes.
 - Not lowered, so the method stays on Tier 0: `lddyn.value` / `stdyn.value`, a receiver
-  that is not an `any` or a class reference, a stored value that is not an `any`
-  (`o.p = null` stores a raw `const.null`), and every consumer without a lowering
-  (`addAny` is the common one: `acc = acc + o.s` on an `any` accumulator).
+  that is not an `any` or a class reference, a stored value that is not an `any`, and
+  every consumer without a lowering (`addAny` is the common one: `acc = acc + o.s` on
+  an `any` accumulator). `o.p = null` is no longer in that list: `const.null` carries a
+  `NullKind` operand, so a dynamic store of `null` is recognised as storing an `any`.
+
+## FIXED: `const.null`'s representation is in the IL, not re-derived by the backend
+
+`const.null` and `const.undef` carried no operand, and `eligible.rs` re-derived
+what each `null` stood for with `const_null_modes`: a ~130-line forward abstract
+walk from every constant, tracking stack copies across `dup` and unconditional
+branches, which declined the whole method on any instruction it did not model or
+after 256 steps. It was the single most common rejection reason in the
+eligibility census.
+
+`const.null` now takes an `Imm32` `NullKind` operand (`0` = the zero handle of a
+nullable class reference, `1` = the `null` of an `any`), written by `zun_ilgen`
+from the static type sema assigned, and the walk is deleted. `const.undef` stays
+a separate opcode with no operand, because `undefined` is a distinct JS value and
+is only ever an `any`. This bumped `FORMAT_MAJOR` to 2: `const.null` is five
+bytes where it used to be one, so a major-1 `.zm` is rejected rather than
+mis-decoded.
 
 ## OPEN: an OSR region's virtual-callee gate is name-based, so a common method name forfeits the loop
 

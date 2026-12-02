@@ -2139,7 +2139,11 @@ impl Interp<'_> {
                     ArmFlow::Next => {}
                     ArmFlow::Continue => continue,
                 },
-                // Remaining opcodes are not produced by the front-end yet.
+                // Tier 0 has one representation of `null`, so the instruction's
+                // `NullKind` operand says nothing new here: it exists for the
+                // typed JIT, which must choose between a zero class handle and
+                // an `any` with the `Null` tag. `undefined` is `const.undef`
+                // above and stays a distinct value (`Value::Void`).
                 Opcode::ConstNull => {
                     stack.push(Value::Null);
                 }

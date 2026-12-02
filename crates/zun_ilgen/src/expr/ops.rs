@@ -47,7 +47,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         if *op == BinaryOp::Nullish {
             self.expr(lhs);
             self.emit(Instruction::simple(Opcode::Dup));
-            self.emit(Instruction::simple(Opcode::ConstNull));
+            self.emit_null_for(lhs.ty);
             self.emit(Instruction::simple(Opcode::CmpEq));
             let use_rhs = self.emit_branch(Opcode::BranchTrue);
             self.emit(Instruction::simple(Opcode::Dup));

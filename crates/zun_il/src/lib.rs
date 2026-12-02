@@ -15,9 +15,11 @@
 
 pub mod disasm;
 pub mod instr;
+pub mod nullish;
 pub mod num;
 pub mod opcode;
 
+pub use nullish::NullKind;
 pub use num::{JitKind, NumKind};
 
 pub use disasm::disassemble;

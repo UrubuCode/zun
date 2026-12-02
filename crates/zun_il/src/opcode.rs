@@ -136,8 +136,12 @@ define_opcodes! {
     ConstI64 = 0x11, Imm64, "const.i64", StackEffect::Fixed { pops: 0, pushes: 1 };
     /// Push a 64-bit float constant.
     ConstF64 = 0x12, Float64, "const.f64", StackEffect::Fixed { pops: 0, pushes: 1 };
-    /// Push the null reference.
-    ConstNull = 0x13, None, "const.null", StackEffect::Fixed { pops: 0, pushes: 1 };
+    /// Push `null`. The `Imm32` operand is a [`NullKind`](crate::NullKind): `0`
+    /// for the zero handle of a nullable class reference, `1` for the `null`
+    /// value of an `any`. The front end knows which one it means, so the IL
+    /// carries it rather than letting a tier guess from the surrounding code.
+    /// Tier 0 pushes `Value::Null` either way; Tier 1 picks the representation.
+    ConstNull = 0x13, Imm32, "const.null", StackEffect::Fixed { pops: 0, pushes: 1 };
     /// Push boolean true (as i32 1).
     ConstTrue = 0x14, None, "const.true", StackEffect::Fixed { pops: 0, pushes: 1 };
     /// Push boolean false (as i32 0).

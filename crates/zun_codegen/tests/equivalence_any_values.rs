@@ -19,10 +19,15 @@ fn assert_equivalent_compiling(src: &str, names: &[&str]) {
     let module = compile(src);
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit compiles");
+    // This harness installs no interp bridge, so eligibility is the
+    // no-bridge configuration; report its reason when a method is refused.
+    let rejections = zun_codegen::method_rejections(&module, true, false);
     for name in names.iter().chain(&["main"]) {
+        let rid = method_rid(&module, name);
         assert!(
-            jit.is_compiled(method_rid(&module, name)),
-            "{name} must be eligible:\n{src}"
+            jit.is_compiled(rid),
+            "{name} must be eligible ({:?}):\n{src}",
+            rejections.get(&rid)
         );
         assert!(
             jit.is_defined(method_rid(&module, name)) || *name == "main",
@@ -470,4 +475,76 @@ fn unboxing_a_number_matches_the_interpreter_for_every_numeric_tag() {
             "unbox of {label}: jit {jit} vs interpreter {interp}"
         );
     }
+}
+
+// --- the `const.null` kind operand ---------------------------------------
+//
+// `null` has two machine representations and the IL names which one each
+// constant is. These programs put both in the same method so a kind that was
+// read wrongly, or conflated with `undefined`, changes the answer.
+
+/// An allocating loop that seeds, stores and re-tests a reference `null`, with
+/// an `any` `null` beside it in the same method. The `bench/gcchurn.ts` walk
+/// itself is not here: it reads `p.v` through an `any`, which needs the interp
+/// bridge this harness does not install (and `!=` / `total + p.v` lower to the
+/// `looseEquals` and `addAny` builtins, which have no Tier 1 form at all).
+#[test]
+fn a_null_seeded_list_is_built_in_a_loop() {
+    assert_equivalent_compiling(
+        "class Cell { v: number = 0; next: Cell | null = null; }\n\
+         function churn(n: number): number { let count: number = 0; \
+             let head: Cell | null = null; \
+             let seen: any = null; \
+             for (let i: number = 0; i < n; i = i + 1) { \
+                 const cell = new Cell(); cell.v = i; cell.next = head; head = cell; } \
+             let p: Cell | null = head; \
+             while (p !== null) { count = count + 1.0; p = p.next; } \
+             if (seen === null) { count = count + 0.5; } \
+             if (seen === undefined) { count = count + 0.25; } \
+             return count; }\n\
+         function main(): number { return churn(64.0) * 1000.0 + churn(0.0); }",
+        &["churn"],
+    );
+}
+
+/// `null` and `undefined` in an `any` are different values: each strict
+/// comparison must pick out exactly one of them, in both tiers.
+#[test]
+fn null_and_undefined_in_an_any_are_not_the_same_value() {
+    assert_equivalent_compiling(
+        "function code(x: any): number { let n: number = 0; \
+             if (x === null) { n = n + 1.0; } \
+             if (x === undefined) { n = n + 10.0; } \
+             if (x !== null) { n = n + 100.0; } \
+             if (x !== undefined) { n = n + 1000.0; } \
+             return n; }\n\
+         function main(): number { let a: any = null; let b: any = undefined; let c: any = 0.0; \
+             return code(a) * 1000000.0 + code(b) * 1000.0 + code(c); }",
+        &["code"],
+    );
+}
+
+/// A reference `null` and an `any` `null` in one method: the zero handle goes
+/// into a class-typed field and is compared there, while the `any` form goes
+/// into an `any` local and is compared against both `null` and `undefined`.
+#[test]
+fn both_null_kinds_in_one_method() {
+    assert_equivalent_compiling(
+        "class Link { v: number = 0; next: Link | null = null; }\n\
+         function probe(): number { let n: number = 0; \
+             const a = new Link(); a.v = 3.0; \
+             if (a.next === null) { n = n + 1.0; } \
+             a.next = a; \
+             if (a.next !== null) { n = n + 10.0; } \
+             a.next = null; \
+             if (a.next === null) { n = n + 100.0; } \
+             let tag: any = null; \
+             if (tag === null) { n = n + 1000.0; } \
+             if (tag === undefined) { n = n + 10000.0; } \
+             tag = a.v; \
+             if (tag === null) { n = n + 100000.0; } \
+             return n + a.v; }\n\
+         function main(): number { return probe(); }",
+        &["probe"],
+    );
 }

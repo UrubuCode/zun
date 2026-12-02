@@ -206,6 +206,11 @@ fn check(code: &[u8], returns_value: bool) -> Result<(), VerifyError> {
 /// targets the next instruction, and the token only has to parse, since the
 /// verifier resolves tokens solely for the call family.
 fn operand_for(op: Opcode) -> Operand {
+    // `const.null`'s immediate is a `NullKind`, not a `NumKind`: the verifier
+    // rejects any other value, so the generic `Imm32` below would not be valid.
+    if op == Opcode::ConstNull {
+        return Operand::Imm32(zun_il::NullKind::Any.to_imm());
+    }
     match op.operand() {
         OperandKind::None => Operand::None,
         OperandKind::Imm32 => Operand::Imm32(NumKind::I32.to_imm()),

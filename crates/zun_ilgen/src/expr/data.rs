@@ -81,9 +81,14 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         // return keeps the instance; anything else replaces it (JS `[[Construct]]`).
         self.emit(Instruction::new(Opcode::StoreLocal, Operand::Local(slot)));
         let mut keep = Vec::new();
-        for nullish in [Opcode::ConstUndef, Opcode::ConstNull] {
+        // The constructor's declared return is dynamic, so both nullish
+        // markers are the `any` forms.
+        for nullish in [None, Some(NullKind::Any)] {
             self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
-            self.emit(Instruction::simple(nullish));
+            match nullish {
+                None => self.emit(Instruction::simple(Opcode::ConstUndef)),
+                Some(kind) => self.emit_const_null(kind),
+            }
             self.emit(Instruction::simple(Opcode::CmpEq));
             keep.push(self.emit_branch(Opcode::BranchTrue));
         }

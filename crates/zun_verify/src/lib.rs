@@ -76,6 +76,9 @@ pub enum ErrorKind {
     InvalidHandlerRegion,
     /// A catch token is not an `Error` type or one of its derived types.
     InvalidCatchType,
+    /// A `const.null` immediate is not a `NullKind` (`0` = class reference,
+    /// `1` = `any`).
+    InvalidNullKind(i32),
 }
 
 /// Verify a framed method body, including its exception regions.
@@ -313,6 +316,22 @@ fn verify_stack(
                 return Err(VerifyError {
                     offset: instr.offset,
                     kind: ErrorKind::LocalOutOfRange(slot),
+                });
+            }
+        }
+
+        // Validate the `const.null` kind immediate.
+        if instr.opcode == Opcode::ConstNull {
+            let Operand::Imm32(imm) = instr.operand else {
+                return Err(VerifyError {
+                    offset: instr.offset,
+                    kind: ErrorKind::BadEncoding,
+                });
+            };
+            if zun_il::NullKind::from_imm(imm).is_none() {
+                return Err(VerifyError {
+                    offset: instr.offset,
+                    kind: ErrorKind::InvalidNullKind(imm),
                 });
             }
         }
