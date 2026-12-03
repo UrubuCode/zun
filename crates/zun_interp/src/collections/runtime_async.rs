@@ -25,17 +25,13 @@ impl<'a> Interp<'a> {
                 }
                 return;
             }
-            // `state` is consumed only by the intentionally-unreachable match
-            // below; silence the dead-code unused_variables warning.
-            #[allow(unused_variables)]
-            if let Some(state) = zun_gc::with_current_heap(|heap| heap.promise_state(obj)) {
+            if zun_gc::with_current_heap(|heap| heap.promise_state(obj)).is_some() {
                 // ECMAScript NewPromiseResolveThenableJob: adopting a native
                 // Promise costs a job (which attaches the pass-through reaction)
                 // plus the reaction tick.
                 let dummy = zun_gc::with_current_heap_mut(|heap| heap.alloc_promise());
                 // Keep-alive: `promise_resolve` and `attach_reaction` allocate while the target,
-                // the thenable and the dummy promise are still read. Distinct names: the
-                // unreachable match below still reads the plain `target` and `obj`.
+                // the thenable and the dummy promise are still read.
                 zun_gc::root!(target_root = target);
                 zun_gc::root!(thenable = obj);
                 zun_gc::root!(dummy = dummy);
@@ -50,41 +46,6 @@ impl<'a> Interp<'a> {
                         then: Value::Void,
                     },
                 );
-                return;
-                #[allow(unreachable_code)]
-                match state {
-                    zun_core::ManagedPromiseState::Resolved => {
-                        let inner = zun_gc::with_current_heap(|heap| heap.promise_result(obj))
-                            .unwrap_or_else(zun_core::Any::null);
-                        self.settle_promise_resolve(target, inner);
-                    }
-                    zun_core::ManagedPromiseState::Rejected => {
-                        let error = zun_gc::with_current_heap(|heap| heap.promise_error(obj))
-                            .unwrap_or_else(|| "Promise rejected".into());
-                        let reason = zun_gc::with_current_heap(|heap| heap.promise_reason(obj));
-                        self.notice_promise(obj);
-                        match reason {
-                            Some(reason) => {
-                                self.settle_promise_reject_value(target, reason, error);
-                            }
-                            None => {
-                                self.settle_promise_reject(target, error);
-                            }
-                        }
-                    }
-                    // Adopt a pending Promise: a pass-through reaction copies its
-                    // settlement to `target` when it settles.
-                    zun_core::ManagedPromiseState::Pending => {
-                        self.attach_reaction(
-                            obj,
-                            target,
-                            ReactionKind::Then {
-                                on_fulfilled: None,
-                                on_rejected: None,
-                            },
-                        );
-                    }
-                }
                 return;
             }
             // Generic thenable: an object with a callable `then` is adopted by
