@@ -297,6 +297,60 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         self.emit_conv_kind(if unsigned { NumKind::U32 } else { NumKind::I32 });
     }
 
+    /// Emit the ToInt32 (ToUint32 when `unsigned`) of the HIR operand `e`,
+    /// leaving an `i32` (`u32`) on the stack. The one place the bitwise arms
+    /// and unary `~` decide how to coerce, so they cannot drift apart.
+    ///
+    /// The floating-point `fmod` of [`Self::emit_to_int32`] exists only for an
+    /// `f64` operand, so it is skipped where the operand is provably integral:
+    ///
+    /// - an integer-typed operand: ToInt32 of an integer is a wrapping narrowing,
+    ///   which is exactly what `conv` to `i32`/`u32` does in both tiers;
+    /// - a `Convert` to `f64` of an integer of at most 32 bits (what the
+    ///   loop-counter promotion wraps every read in): that conversion is exact, so
+    ///   the f64 round trip is the identity and the integer is narrowed directly.
+    ///   A 64-bit source is *not* peeled: past 2^53 the f64 rounds, so
+    ///   `ToInt32(f64(v))` differs from the wrap of `v`;
+    /// - a finite number literal, folded to its ToInt32 value at compile time.
+    ///
+    /// Everything else (`f64`, `any`, ...) takes the unchanged `emit_to_int32`.
+    pub(super) fn emit_to_int32_for(&mut self, e: &hir::Expr, unsigned: bool) {
+        let target = if unsigned { NumKind::U32 } else { NumKind::I32 };
+        if let Ty::Int(_) = e.ty {
+            self.expr(e);
+            self.emit_narrow_int_to(e.ty, target);
+            return;
+        }
+        match &e.kind {
+            hir::ExprKind::Convert { value }
+                if e.ty == Ty::F64 && matches!(value.ty, Ty::Int(k) if k.bits <= 32) =>
+            {
+                self.expr(value);
+                self.emit_narrow_int_to(value.ty, target);
+            }
+            hir::ExprKind::Number(n) if e.ty == Ty::F64 && n.is_finite() => {
+                // ToInt32: truncate, reduce modulo 2^32 (exact in f64), wrap.
+                let wrapped = (n.trunc() % 4294967296.0) as i64 as i32;
+                self.emit(Instruction::new(Opcode::ConstI32, Operand::Imm32(wrapped)));
+                if unsigned {
+                    self.emit_conv_kind(NumKind::U32);
+                }
+            }
+            _ => {
+                self.expr(e);
+                self.emit_to_int32(unsigned);
+            }
+        }
+    }
+
+    /// Narrow the integer of type `from` on top of the stack to `target`,
+    /// emitting nothing when it already has exactly that kind.
+    fn emit_narrow_int_to(&mut self, from: Ty, target: NumKind) {
+        if numkind_of(from) != Some(target) {
+            self.emit_conv_kind(target);
+        }
+    }
+
     /// Emit a `conv` to `ty` (used by the `as` operator).
     pub(super) fn emit_conv_to(&mut self, ty: Ty) {
         if let Some(kind) = numkind_of(ty) {

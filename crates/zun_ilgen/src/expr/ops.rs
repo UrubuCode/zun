@@ -97,10 +97,8 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             )
         {
             let is_ushr = *op == BinaryOp::UShr;
-            self.expr(lhs);
-            self.emit_to_int32(is_ushr);
-            self.expr(rhs);
-            self.emit_to_int32(false);
+            self.emit_to_int32_for(lhs, is_ushr);
+            self.emit_to_int32_for(rhs, false);
             let opcode = match op {
                 BinaryOp::BitAnd => Opcode::AndI32,
                 BinaryOp::BitOr => Opcode::OrI32,
@@ -196,8 +194,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             }
             UnaryOp::BitNot => {
                 // `~` on a JS `number`: ToInt32, complement, widen back.
-                self.expr(operand);
-                self.emit_to_int32(false);
+                self.emit_to_int32_for(operand, false);
                 self.emit(Instruction::simple(Opcode::NotI32));
                 self.emit_conv_kind(NumKind::F64);
             }
