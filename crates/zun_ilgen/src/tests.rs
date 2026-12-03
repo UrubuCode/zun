@@ -249,35 +249,36 @@ fn promoted_loop_counter_lowers_to_integer_il() {
     );
     let body = read_body(&module.code, module.tables.method_defs[0].body_offset).unwrap();
     let text = disassemble(body.code).unwrap();
-    // The counter (local 1) is an i64: integer const, integer compare, integer
-    // step, and a single `conv` where the body reads it as a `number`.
+    // The counter (local 1) is an i32 (the narrowest width the range proof
+    // allows): integer const, compare and step, and a single `conv` where the
+    // body reads it as a `number`.
     let want = [
         "0000: const.f64 0",
         "0009: stloc 0",
-        "000C: const.i64 0",
-        "0015: stloc 1",
-        "0018: ldloc 1",
-        "001B: const.i64 10",
-        "0024: cmp.lt",
-        "0025: br.false +40",
-        "002A: ldloc 0",
-        "002D: ldloc 1",
-        "0030: conv 9",
-        "0035: add.f64",
-        "0036: dup",
-        "0037: stloc 0",
-        "003A: pop",
-        "003B: ldloc 1",
-        "003E: const.i64 1",
-        "0047: add.i32",
-        "0048: dup",
-        "0049: stloc 1",
-        "004C: pop",
-        "004D: br -58",
-        "0052: ldloc 0",
-        "0055: call.builtin 0",
-        "005A: pop",
-        "005B: ret",
+        "000C: const.i32 0",
+        "0011: stloc 1",
+        "0014: ldloc 1",
+        "0017: const.i32 10",
+        "001C: cmp.lt",
+        "001D: br.false +36",
+        "0022: ldloc 0",
+        "0025: ldloc 1",
+        "0028: conv 9",
+        "002D: add.f64",
+        "002E: dup",
+        "002F: stloc 0",
+        "0032: pop",
+        "0033: ldloc 1",
+        "0036: const.i32 1",
+        "003B: add.i32",
+        "003C: dup",
+        "003D: stloc 1",
+        "0040: pop",
+        "0041: br -50",
+        "0046: ldloc 0",
+        "0049: call.builtin 0",
+        "004E: pop",
+        "004F: ret",
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), want);
 }

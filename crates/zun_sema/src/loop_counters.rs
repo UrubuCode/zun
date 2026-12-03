@@ -261,12 +261,13 @@ fn integral_bound(e: &Expr, cx: &Cx) -> Option<(Expr, u64)> {
         {
             LENGTH_LIMIT
         }
-        // An integer local of at most 32 bits.
-        (ExprKind::Local(_), Ty::Int(k)) if k.bits <= 32 => 1u64 << 32,
-        // A counter promoted by an enclosing loop.
-        (ExprKind::Local(slot), Ty::Int(IntKind { bits: 64, signed: true })) => {
+        // A counter an enclosing loop already promoted, at whatever width it
+        // chose: its own proven bound is tighter than the generic one below.
+        (ExprKind::Local(slot), Ty::Int(_)) if cx.promoted.contains_key(slot) => {
             *cx.promoted.get(slot)?
         }
+        // An integer local of at most 32 bits.
+        (ExprKind::Local(_), Ty::Int(k)) if k.bits <= 32 => 1u64 << 32,
         _ => return None,
     };
     // A bound that is itself a local must not be written by the loop it bounds.
@@ -284,7 +285,6 @@ fn integral_bound(e: &Expr, cx: &Cx) -> Option<(Expr, u64)> {
 }
 
 fn try_promote(stmt: &mut Stmt, cx: &mut Cx) -> Result<(), PromotionBail> {
-    let i64_ty = Ty::Int(IntKind::I64);
     let Stmt::For {
         init,
         cond,
@@ -354,6 +354,16 @@ fn try_promote(stmt: &mut Stmt, cx: &mut Cx) -> Result<(), PromotionBail> {
     if counter_max > EXACT_LIMIT {
         return Err(PromotionBail::RangeNotProven);
     }
+    // Narrowest width the proof allows. Width itself costs nothing on x86-64
+    // (measured: an i64 counter 126 ms against an i32 counter 127 ms), but a
+    // 32-bit counter lets `zun_ilgen` peel the `Convert` back to f64 when the
+    // counter feeds a bitwise operator, because that conversion is exact for at
+    // most 32 bits while a 64-bit one rounds past 2^53.
+    let int_ty = Ty::Int(if counter_max < (1u64 << 31) {
+        IntKind::I32
+    } else {
+        IntKind::I64
+    });
     // 4/5/6. Usage: only the init, the update, and reads.
     let mut local = Tally::default();
     tally_stmt(stmt, &mut local);
@@ -381,52 +391,55 @@ fn try_promote(stmt: &mut Stmt, cx: &mut Cx) -> Result<(), PromotionBail> {
     let Some(Stmt::Let { init: init_expr, .. }) = init.as_deref_mut() else {
         unreachable!();
     };
-    init_expr.ty = i64_ty;
+    init_expr.ty = int_ty;
     let ExprKind::Binary { lhs, rhs, .. } = &mut cond.kind else {
         unreachable!();
     };
-    lhs.ty = i64_ty;
+    lhs.ty = int_ty;
     let (new_bound, _) = integral_bound(rhs, cx).expect("proven above");
     **rhs = new_bound;
+    // `integral_bound` builds the bound at 64 bits; narrow it with the counter.
+    // Exact: the counter's proven magnitude bounds the bound's own.
+    rhs.ty = int_ty;
     let update_expr = update.as_mut().expect("proven above");
-    update_expr.ty = i64_ty;
+    update_expr.ty = int_ty;
     let ExprKind::Assign { value, .. } = &mut update_expr.kind else {
         unreachable!();
     };
-    value.ty = i64_ty;
+    value.ty = int_ty;
     let ExprKind::Binary { lhs, rhs, .. } = &mut value.kind else {
         unreachable!();
     };
-    lhs.ty = i64_ty;
-    rhs.ty = i64_ty;
+    lhs.ty = int_ty;
+    rhs.ty = int_ty;
     cond.ty = Ty::Boolean;
-    wrap_reads(body, slot);
-    cx.locals[slot as usize] = i64_ty;
+    wrap_reads(body, slot, int_ty);
+    cx.locals[slot as usize] = int_ty;
     cx.promoted.insert(slot, counter_max);
     Ok(())
 }
 
 /// Wrap every read of `slot` below `stmts` in a `Convert` back to `f64`.
-fn wrap_reads(stmts: &mut [Stmt], slot: LocalSlot) {
+fn wrap_reads(stmts: &mut [Stmt], slot: LocalSlot, int_ty: Ty) {
     for s in stmts {
         let mut exprs = Vec::new();
         let mut children = Vec::new();
         parts(s, &mut exprs, &mut children);
         for e in exprs {
-            wrap_expr(e, slot);
+            wrap_expr(e, slot, int_ty);
         }
         for c in children {
-            wrap_reads(std::slice::from_mut(c), slot);
+            wrap_reads(std::slice::from_mut(c), slot, int_ty);
         }
     }
 }
 
-fn wrap_expr(expr: &mut Expr, slot: LocalSlot) {
+fn wrap_expr(expr: &mut Expr, slot: LocalSlot, int_ty: Ty) {
     if matches!(expr.kind, ExprKind::Local(s) if s == slot) {
         let span = expr.span;
         let read = Expr {
             kind: ExprKind::Local(slot),
-            ty: Ty::Int(IntKind::I64),
+            ty: int_ty,
             span,
         };
         *expr = Expr {
@@ -439,7 +452,7 @@ fn wrap_expr(expr: &mut Expr, slot: LocalSlot) {
         return;
     }
     for child in expr_children(expr) {
-        wrap_expr(child, slot);
+        wrap_expr(child, slot, int_ty);
     }
 }
 

@@ -1,5 +1,6 @@
 //! Integral loop-counter promotion (`zun_sema::loop_counters`): a `number`
-//! counter that provably only holds exact integers counts in an `i64` slot;
+//! counter that provably only holds exact integers counts in an integer slot --
+//! the narrowest width its range proof allows;
 //! everything that cannot be proven keeps f64 semantics.
 
 use zun_interp::CaptureOutput;
@@ -57,12 +58,13 @@ fn counter_types(src: &str) -> Vec<Ty> {
 }
 
 const I64: Ty = Ty::Int(hir::IntKind::I64);
+const I32: Ty = Ty::Int(hir::IntKind::I32);
 
 #[test]
 fn literal_bound_loop_is_promoted_and_runs() {
     let src = "function f(): number { let n = 0; for (let i: number = 0; i < 10; i = i + 1) { n = n + i; } return n; }\n\
                function main() { print(f()); }";
-    assert_eq!(counter_types(src), [I64]);
+    assert_eq!(counter_types(src), [I32]);
     assert_eq!(run(src), ["45"]);
 }
 
@@ -82,7 +84,7 @@ fn array_length_bound_and_nested_loops_are_promoted() {
 fn countdown_loop_is_promoted() {
     let src = "function f(): number { let n = 0; for (let i: number = 10; i >= 0; i = i - 2) { n = n + i; } return n; }\n\
                function main() { print(f()); }";
-    assert_eq!(counter_types(src), [I64]);
+    assert_eq!(counter_types(src), [I32]);
     assert_eq!(run(src), ["30"]);
 }
 
@@ -144,4 +146,19 @@ fn promoted_and_unpromoted_loops_agree_on_a_non_trivial_accumulator() {
         expected = expected + i * 0.5 + i / 3.0 - (i % 7.0);
     }
     assert_eq!(lines[0], format!("{expected}"));
+}
+
+/// The width is the narrowest the proof allows, and the boundary is exact: a
+/// counter that can reach 2^31 must stay 64-bit, because an `i32` step would
+/// wrap there. Types only -- these loops are not run.
+#[test]
+fn the_width_boundary_is_two_to_the_thirty_first() {
+    let under = "function f(): number { let n = 0;\n\
+                 for (let i: number = 0; i < 2147483646; i = i + 1) { n = n + 1; } return n; }\n\
+                 function main() { print(f()); }";
+    assert_eq!(counter_types(under), [I32]);
+    let over = "function f(): number { let n = 0;\n\
+                for (let i: number = 0; i < 2147483647; i = i + 1) { n = n + 1; } return n; }\n\
+                function main() { print(f()); }";
+    assert_eq!(counter_types(over), [I64]);
 }
