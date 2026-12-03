@@ -46,11 +46,13 @@ pub mod body;
 mod catch;
 mod link;
 mod serial;
+mod stack_effect;
 
 pub use body::{
     read_body, write_body, write_body_with_handlers, ExceptionHandler, HandlerKind, MethodBody,
 };
 pub use catch::type_is_caught;
+pub use stack_effect::resolve_call_effect;
 pub use link::{LinkError, LinkedMethods};
 
 use zun_metadata::{BlobHeap, StringHeap, Tables, Token};

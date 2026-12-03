@@ -1368,29 +1368,19 @@ fn producer_of(
         if matches!(instr.operand, Operand::Branch(_)) || instr.opcode == Opcode::Dup {
             return None;
         }
-        let (pops, pushes) = match (instr.opcode, instr.operand) {
-            (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => {
-                let method = module
-                    .tables
-                    .method_defs
-                    .get((token.rid() as usize).wrapping_sub(1))?;
-                let callee = read_body(&module.code, method.body_offset).ok()?;
-                (callee.param_count as usize, usize::from(callee.returns_value))
-            }
-            (Opcode::StoreField, _) => (2, 0),
-            (Opcode::StoreStatic, _) => (1, 0),
-            (Opcode::NewObj, Operand::Token(token)) => {
-                let ty = module
-                    .tables
-                    .type_defs
-                    .get((token.rid() as usize).wrapping_sub(1))?;
-                ((ty.field_end - ty.field_start) as usize, 1)
-            }
-            (op, _) => match op.stack_effect() {
-                zun_il::StackEffect::Fixed { pops, pushes } => (pops as usize, pushes as usize),
-                _ => return None,
-            },
+        // The master table states the fixed effects; the operand-dependent ones
+        // (calls, `newobj`, builtins) are resolved by the resolver the verifier uses.
+        let (pops, pushes) = match instr.opcode.stack_effect() {
+            zun_il::StackEffect::Fixed { pops, pushes } => (pops, pushes),
+            zun_il::StackEffect::Call => zun_module::resolve_call_effect(
+                module,
+                instr.opcode,
+                &instr.operand,
+                zun_natives::param_count,
+            )?,
+            _ => return None,
         };
+        let (pops, pushes) = (pops as usize, pushes as usize);
         if depth < pushes {
             return Some(k);
         }
