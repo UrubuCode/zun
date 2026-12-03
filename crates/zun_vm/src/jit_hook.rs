@@ -36,16 +36,6 @@ pub struct OsrRequest {
     pub target_pc: usize,
 }
 
-/// Tier 0 state captured at a hot loop boundary for a future OSR transfer.
-#[derive(Debug, Clone)]
-pub struct OsrSnapshot {
-    pub method_rid: u32,
-    pub target_pc: usize,
-    pub pc: usize,
-    pub stack: Vec<Value>,
-    pub locals: Vec<Value>,
-}
-
 /// Bridges the interpreter to a lazily-compiled [`Jit`].
 pub struct JitHook<'a> {
     jit: RefCell<Jit>,
@@ -53,7 +43,6 @@ pub struct JitHook<'a> {
     counts: RefCell<FastMap<u32, u32>>,
     loop_counts: RefCell<FastMap<(u32, usize), u64>>,
     osr_requests: RefCell<Vec<OsrRequest>>,
-    osr_snapshots: RefCell<Vec<OsrSnapshot>>,
     /// Hotness counters for live loop OSR, separate from `loop_counts`.
     osr_counts: RefCell<FastMap<(u32, usize), u64>>,
     /// Per-loop OSR state: a ready entry or a cached "no OSR here" verdict.
@@ -115,7 +104,6 @@ impl<'a> JitHook<'a> {
             counts: RefCell::new(FastMap::default()),
             loop_counts: RefCell::new(FastMap::default()),
             osr_requests: RefCell::new(Vec::new()),
-            osr_snapshots: RefCell::new(Vec::new()),
             osr_counts: RefCell::new(FastMap::default()),
             osr_loops: RefCell::new(FastMap::default()),
             osr_transfers: std::cell::Cell::new(0),
@@ -175,119 +163,6 @@ impl<'a> JitHook<'a> {
     /// The active frame continues in Tier 0 until frame transfer is available.
     pub fn take_osr_requests(&self) -> Vec<OsrRequest> {
         self.osr_requests.borrow_mut().drain(..).collect()
-    }
-
-    /// Drain the latest captured Tier 0 state for hot loop boundaries.
-    pub fn take_osr_snapshots(&self) -> Vec<OsrSnapshot> {
-        self.osr_snapshots.borrow_mut().drain(..).collect()
-    }
-
-    /// Drain only snapshots that satisfy the OSR frame-map contract. Invalid
-    /// snapshots are discarded rather than handed to a future frame-transfer
-    /// bridge, so a partial compiler can never jump from an ambiguous state.
-    pub fn take_valid_osr_snapshots(&self) -> Vec<OsrSnapshot> {
-        let snapshots: Vec<_> = self.osr_snapshots.borrow_mut().drain(..).collect();
-        snapshots
-            .into_iter()
-            .filter(|snapshot| self.is_valid_osr_snapshot(snapshot))
-            .collect()
-    }
-
-    /// Rewrite managed references retained by pending OSR snapshots after a
-    /// compacting collection. The coordinator must call this while execution
-    /// is stopped and before consuming a snapshot for frame replacement.
-    pub fn rewrite_osr_snapshot_roots(&self, relocation: &zun_gc::RelocationMap) -> usize {
-        let mut rewritten = 0;
-        let mut snapshots = self.osr_snapshots.borrow_mut();
-        for snapshot in snapshots.iter_mut() {
-            for value in snapshot.stack.iter_mut().chain(snapshot.locals.iter_mut()) {
-                match value {
-                    Value::Object(object) => {
-                        let relocated = relocation.relocate(*object);
-                        if relocated.addr() != object.addr() {
-                            *object = relocated;
-                            rewritten += 1;
-                        }
-                    }
-                    Value::Function(handle) => {
-                        if let Some(environment) = handle.environment() {
-                            let relocated = relocation.relocate_address(environment);
-                            if relocated != environment {
-                                *handle = handle.relocate_environment(Some(relocated));
-                                rewritten += 1;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        rewritten
-    }
-
-    /// Check that a captured snapshot can be mapped back to the method's IL
-    /// body before an OSR backend attempts frame replacement.
-    pub fn is_valid_osr_snapshot(&self, snapshot: &OsrSnapshot) -> bool {
-        // The .NET OSR contract transfers at an IL stack-empty backedge. A
-        // non-empty evaluation stack has no stable mapping into the compiled
-        // entry state, so it must remain on Tier 0 until a later boundary.
-        if snapshot.method_rid == 0
-            || snapshot.target_pc > snapshot.pc
-            || !snapshot.stack.is_empty()
-        {
-            return false;
-        }
-        let Some(method) = self
-            .module
-            .tables
-            .method_defs
-            .get(snapshot.method_rid as usize - 1)
-        else {
-            return false;
-        };
-        let Ok(body) = zun_module::read_body(&self.module.code, method.body_offset) else {
-            return false;
-        };
-        // Handler entry/exit state is owned by the EH dispatcher, not by the
-        // ordinary OSR frame map. The .NET tiering contract therefore keeps
-        // patchpoints out of protected and handler intervals.
-        if body.handlers.iter().any(|handler| {
-            let in_try =
-                |pc: usize| (handler.try_start as usize..handler.try_end as usize).contains(&pc);
-            let in_handler = |pc: usize| {
-                (handler.handler_start as usize..handler.handler_end as usize).contains(&pc)
-            };
-            in_try(snapshot.target_pc)
-                || in_try(snapshot.pc)
-                || in_handler(snapshot.target_pc)
-                || in_handler(snapshot.pc)
-        }) {
-            return false;
-        }
-        if snapshot.locals.len() != body.local_count as usize {
-            return false;
-        }
-        let Ok(instrs) = zun_il::decode_all(body.code) else {
-            return false;
-        };
-        let mut offset = 0usize;
-        let mut boundaries = std::collections::HashSet::new();
-        let mut backedge_targets = std::collections::HashSet::new();
-        for instr in instrs {
-            boundaries.insert(offset);
-            let end = offset + instr.encoded_len();
-            if let zun_il::Operand::Branch(displacement) = instr.operand {
-                let target = end as i64 + i64::from(displacement);
-                if target >= 0 && (target as usize) < offset {
-                    backedge_targets.insert(target as usize);
-                }
-            }
-            offset = end;
-        }
-        boundaries.insert(offset);
-        boundaries.contains(&snapshot.target_pc)
-            && boundaries.contains(&snapshot.pc)
-            && backedge_targets.contains(&snapshot.target_pc)
     }
 
     /// Whether the IL byte range `[start, end)` of `method_rid` allocates
@@ -513,10 +388,6 @@ fn method_contains_backedge(module: &Module, method_rid: u32) -> bool {
 }
 
 impl CallHook for JitHook<'_> {
-    fn rewrite_managed_roots(&self, relocation: &zun_gc::RelocationMap) {
-        self.rewrite_osr_snapshot_roots(relocation);
-    }
-
     fn take_pending_fault(&self) -> Option<zun_interp::RunError> {
         crate::jit_bridge::take_pending_fault()
     }
@@ -526,40 +397,6 @@ impl CallHook for JitHook<'_> {
         // propagated out, and the interpreter now resumes throwing it.
         crate::jit_bridge::take_pending_exception()
             .map(|handle| Value::Object(unsafe { zun_gc::Obj::from_addr(handle as *mut u64) }))
-    }
-
-    fn append_string_roots(&self, out: &mut Vec<u32>) {
-        // A snapshot is a copy of interpreter values, which can carry a handle.
-        // `try_borrow`: a sweep taken while a snapshot is being pushed cannot
-        // vouch for it, and the push itself interns nothing.
-        if let Ok(snapshots) = self.osr_snapshots.try_borrow() {
-            for snapshot in snapshots.iter() {
-                for value in snapshot.stack.iter().chain(snapshot.locals.iter()) {
-                    if let Value::Any(any) = value {
-                        if let Some(handle) = any.as_string() {
-                            out.push(handle);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn append_roots(&self, roots: &mut Vec<zun_gc::Obj>) {
-        let snapshots = self.osr_snapshots.borrow();
-        for snapshot in snapshots.iter() {
-            for value in snapshot.stack.iter().chain(snapshot.locals.iter()) {
-                match value {
-                    Value::Object(object) => roots.push(*object),
-                    Value::Function(handle) => {
-                        if let Some(address) = handle.environment() {
-                            roots.push(unsafe { zun_gc::Obj::from_addr(address as *mut u64) });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
 
     fn try_call(&self, method_rid: u32, args: &[Value]) -> Option<Value> {
@@ -774,33 +611,6 @@ impl CallHook for JitHook<'_> {
             }
         }
     }
-
-    fn on_backedge_state(
-        &self,
-        method_rid: u32,
-        target_pc: usize,
-        pc: usize,
-        stack: &[Value],
-        locals: &[Value],
-    ) {
-        self.on_backedge(method_rid, target_pc);
-        if self.jit.borrow().is_defined(method_rid)
-            && self.is_loop_hot(method_rid, target_pc)
-            && self.is_osr_patchpoint_allowed(method_rid, target_pc)
-        {
-            let mut snapshots = self.osr_snapshots.borrow_mut();
-            snapshots.retain(|snapshot| {
-                snapshot.method_rid != method_rid || snapshot.target_pc != target_pc
-            });
-            snapshots.push(OsrSnapshot {
-                method_rid,
-                target_pc,
-                pc,
-                stack: stack.to_vec(),
-                locals: locals.to_vec(),
-            });
-        }
-    }
 }
 
 /// Marshal a `Value` into a packed `u64` for parameter kind `k`.
@@ -940,37 +750,5 @@ pub(crate) fn unpack_value(bits: u64, ret: Option<JitKind>, heap: &zun_gc::Heap)
             Value::Function(zun_core::FunctionHandle::new(bits as u32, None))
         }
         Some(JitKind::Other) => Value::Void,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compacting_rewrites_osr_object_and_closure_roots() {
-        let module = zun_compiler::compile("function main(): int { return 1; }").unwrap();
-        let module = crate::load(&module.write()).unwrap();
-        let jit = Jit::new(&module).unwrap();
-        let hook = JitHook::with_threshold(jit, &module, 1);
-        let object = unsafe { zun_gc::Obj::from_addr(0x1000usize as *mut u64) };
-        let closure = zun_core::FunctionHandle::new(1, Some(0x1000));
-        hook.osr_snapshots.borrow_mut().push(OsrSnapshot {
-            method_rid: 1,
-            target_pc: 0,
-            pc: 0,
-            stack: vec![Value::Object(object)],
-            locals: vec![Value::Function(closure)],
-        });
-
-        let mut relocation = zun_gc::RelocationMap::new();
-        relocation.insert_addresses(0x1000, 0x2000);
-        assert_eq!(hook.rewrite_osr_snapshot_roots(&relocation), 2);
-        let snapshots = hook.take_osr_snapshots();
-        assert_eq!(snapshots[0].stack[0].as_object().addr() as usize, 0x2000);
-        let Value::Function(handle) = snapshots[0].locals[0] else {
-            panic!("expected closure handle");
-        };
-        assert_eq!(handle.environment(), Some(0x2000));
     }
 }

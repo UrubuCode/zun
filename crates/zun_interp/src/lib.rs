@@ -1126,7 +1126,7 @@ impl Interp<'_> {
                 Opcode::Branch => {
                     let target = branch_target(next, &instr.operand);
                     if target < *pc {
-                        match self.loop_backedge(method_rid, target, *pc, stack, locals, parent) {
+                        match self.loop_backedge(method_rid, target, stack, locals, parent) {
                             Ok(Some(resume)) => {
                                 *pc = resume;
                                 continue;
@@ -1150,7 +1150,7 @@ impl Interp<'_> {
                     }) {
                         let target = branch_target(next, &instr.operand);
                         if target < *pc {
-                            match self.loop_backedge(method_rid, target, *pc, stack, locals, parent) {
+                            match self.loop_backedge(method_rid, target, stack, locals, parent) {
                             Ok(Some(resume)) => {
                                 *pc = resume;
                                 continue;
@@ -1175,7 +1175,7 @@ impl Interp<'_> {
                     }) {
                         let target = branch_target(next, &instr.operand);
                         if target < *pc {
-                            match self.loop_backedge(method_rid, target, *pc, stack, locals, parent) {
+                            match self.loop_backedge(method_rid, target, stack, locals, parent) {
                             Ok(Some(resume)) => {
                                 *pc = resume;
                                 continue;
@@ -2263,7 +2263,6 @@ impl Interp<'_> {
         &mut self,
         method_rid: u32,
         target: usize,
-        pc: usize,
         stack: &mut [Value],
         locals: &mut [Value],
         parent: Option<&RootLink>,
@@ -2334,7 +2333,7 @@ impl Interp<'_> {
                     return Ok(Some(resume));
                 }
             }
-            hook.on_backedge_state(method_rid, target, pc, stack, locals);
+            hook.on_backedge(method_rid, target);
         }
         self.poll_gc(stack, locals, parent);
         Ok(None)

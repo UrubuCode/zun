@@ -130,7 +130,7 @@ pub use ffi::{
     library_name_variants, FfiError, FfiScalar, FfiSignature, FfiStringArgument, FfiStringLength,
     FfiStringReturn, NativeLibrary, NativeLibraryResolver,
 };
-pub use jit_hook::{JitHook, OsrRequest, OsrSnapshot};
+pub use jit_hook::{JitHook, OsrRequest};
 pub use native_hook::NativeCallHook;
 pub use promise::{
     AsyncStateMachine, GeneratorIteratorResult, GeneratorStateMachine, GeneratorStep,
@@ -369,12 +369,18 @@ impl<E: CallHook + ?Sized> CallHook for CombinedCallHook<'_, E> {
             .try_call_external_typed(module, name, signature, args)
     }
 
+    /// Forward a tiering backend's managed roots to the interpreter's precise
+    /// root set. `JitHook` retains none today, so this reaches the trait's
+    /// no-op default; the delegation is kept so that a backend which starts
+    /// retaining references reaches the collector by construction instead of
+    /// by someone remembering to add this back.
     fn append_roots(&self, roots: &mut Vec<zun_gc::Obj>) {
         if let Some(jit) = &self.jit {
             jit.append_roots(roots);
         }
     }
 
+    /// Same contract as [`append_roots`], after a compacting collection.
     fn rewrite_managed_roots(&self, relocation: &zun_gc::RelocationMap) {
         if let Some(jit) = &self.jit {
             jit.rewrite_managed_roots(relocation);
@@ -402,19 +408,6 @@ impl<E: CallHook + ?Sized> CallHook for CombinedCallHook<'_, E> {
         self.jit
             .as_ref()
             .is_some_and(|jit| jit.osr_loop_declined(method_rid, header_pc))
-    }
-
-    fn on_backedge_state(
-        &self,
-        method_rid: u32,
-        target_pc: usize,
-        pc: usize,
-        stack: &[Value],
-        locals: &[Value],
-    ) {
-        if let Some(jit) = &self.jit {
-            jit.on_backedge_state(method_rid, target_pc, pc, stack, locals);
-        }
     }
 }
 

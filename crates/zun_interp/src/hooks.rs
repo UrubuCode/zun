@@ -43,18 +43,17 @@ pub trait CallHook {
         self.try_call_external(module, name, args)
     }
 
-    /// Append managed references retained by a tiering backend, such as OSR
-    /// frame snapshots, to the interpreter's precise root set.
+    /// Append managed references retained by a tiering backend to the
+    /// interpreter's precise root set.
     fn append_roots(&self, _roots: &mut Vec<zun_gc::Obj>) {}
 
-    /// Append the string-table handles retained by a tiering backend (OSR frame
-    /// snapshots hold interpreter values, which can carry a handle) to the
+    /// Append the string-table handles retained by a tiering backend to the
     /// string sweep's roots.
     fn append_string_roots(&self, _out: &mut Vec<u32>) {}
 
     /// Rewrite managed references retained by deferred tiering state after a
-    /// compacting collection. Implementations that retain no snapshots can
-    /// keep the default no-op.
+    /// compacting collection. Implementations that retain no managed
+    /// references can keep the default no-op.
     fn rewrite_managed_roots(&self, _relocation: &zun_gc::RelocationMap) {}
 
     fn on_backedge(&self, _method_rid: u32, _target_pc: usize) {}
@@ -83,19 +82,5 @@ pub trait CallHook {
     /// attempt on every back-edge of such a loop. The default knows nothing.
     fn osr_loop_declined(&self, _method_rid: u32, _header_pc: usize) -> bool {
         false
-    }
-
-    /// Observe a hot loop together with the live Tier 0 evaluation state.
-    /// Implementations may retain the snapshot for a later OSR transfer;
-    /// execution remains in the interpreter until that transfer is explicit.
-    fn on_backedge_state(
-        &self,
-        method_rid: u32,
-        target_pc: usize,
-        _pc: usize,
-        _stack: &[Value],
-        _locals: &[Value],
-    ) {
-        self.on_backedge(method_rid, target_pc);
     }
 }

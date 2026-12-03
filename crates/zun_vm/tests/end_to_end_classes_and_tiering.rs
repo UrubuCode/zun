@@ -478,8 +478,6 @@ fn hot_interpreted_backedge_compiles_eligible_method() {
     assert_eq!(hook.total_loop_backedges(spin_rid), 0);
     assert!(hook.jit_is_defined(spin_rid));
     assert!(hook.take_osr_requests().is_empty());
-    assert!(hook.take_valid_osr_snapshots().is_empty());
-    assert!(hook.take_osr_snapshots().is_empty());
 }
 
 #[test]
@@ -504,64 +502,4 @@ fn loop_with_exception_region_keeps_tier0_fallback() {
 
     assert!(matches!(result, zun_interp::value::Value::Int(5, _)));
     assert!(!hook.jit_is_defined(guarded_rid));
-}
-
-#[test]
-fn osr_rejects_snapshots_with_a_live_evaluation_stack() {
-    use zun_interp::value::Value;
-
-    let src = "function main(): int { return 1; }";
-    let mut diags = Vec::new();
-    let ast = zun_syntax::oxc::parse_subset(src, true)
-        .unwrap_or_else(|errors| panic!("parse errors: {errors:?}"));
-    let hir = zun_sema::check(src, &ast, &mut diags);
-    let module = zun_ilgen::lower(&hir);
-    let loaded = zun_vm::load(&module.write()).unwrap();
-    let jit = zun_codegen::Jit::new(&loaded).unwrap();
-    let hook = zun_vm::JitHook::with_threshold(jit, &loaded, 1);
-    let snapshot = zun_vm::OsrSnapshot {
-        method_rid: 1,
-        target_pc: 0,
-        pc: 0,
-        stack: vec![Value::Int(1, zun_il::NumKind::I32)],
-        locals: Vec::new(),
-    };
-    assert!(!hook.is_valid_osr_snapshot(&snapshot));
-
-    let snapshot_without_backedge = zun_vm::OsrSnapshot {
-        method_rid: 1,
-        target_pc: 0,
-        pc: 0,
-        stack: Vec::new(),
-        locals: Vec::new(),
-    };
-    assert!(!hook.is_valid_osr_snapshot(&snapshot_without_backedge));
-}
-
-#[test]
-fn osr_rejects_snapshots_inside_exception_regions() {
-    use zun_interp::value::Value;
-
-    let src = "class Error {} function main(): int { try { throw new Error(); } catch (error: Error) { return 42; } }";
-    let mut diags = Vec::new();
-    let ast = zun_syntax::oxc::parse_subset(src, true)
-        .unwrap_or_else(|errors| panic!("parse errors: {errors:?}"));
-    assert!(diags.is_empty());
-    let hir = zun_sema::check(src, &ast, &mut diags);
-    assert!(diags.is_empty());
-    let module = zun_ilgen::lower(&hir);
-    let loaded = zun_vm::load(&module.write()).unwrap();
-    let jit = zun_codegen::Jit::new(&loaded).unwrap();
-    let hook = zun_vm::JitHook::with_threshold(jit, &loaded, 1);
-    let method = loaded.tables.method_defs.first().unwrap();
-    let body = zun_module::read_body(&loaded.code, method.body_offset).unwrap();
-    let region = body.handlers.first().expect("catch region");
-    let snapshot = zun_vm::OsrSnapshot {
-        method_rid: 1,
-        target_pc: region.handler_start as usize,
-        pc: region.handler_start as usize,
-        stack: Vec::new(),
-        locals: vec![Value::Void; body.local_count as usize],
-    };
-    assert!(!hook.is_valid_osr_snapshot(&snapshot));
 }
