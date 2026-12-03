@@ -36,7 +36,10 @@ pub use collection_iterators::{MapIterator, SetIterator};
 pub use date_value::DateValue;
 pub use dynamic_object::{DynamicObject, PropertyDescriptor};
 pub use error_value::ErrorValue;
-pub use function_handle::FunctionHandle;
+pub use function_handle::{
+    FunctionHandle, FUNCTION_HANDLE_ALIGN, FUNCTION_HANDLE_ENVIRONMENT_OFFSET,
+    FUNCTION_HANDLE_IDENTITY_OFFSET, FUNCTION_HANDLE_SIZE,
+};
 pub use ids::{CoreTypeId, IntrinsicId};
 pub use module_bound_class::ModuleBoundClass;
 pub use module_bound_function::ModuleBoundFunction;

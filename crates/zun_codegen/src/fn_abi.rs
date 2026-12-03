@@ -11,11 +11,26 @@
 
 use zun_core::FunctionHandle;
 
-/// Native layout of the two-word managed function carrier.
-pub const IDENTITY_OFFSET: i32 = 0;
-pub const ENVIRONMENT_OFFSET: i32 = 8;
-pub const CARRIER_SIZE: u32 = IDENTITY_OFFSET as u32 + 16;
-pub const CARRIER_ALIGN_SHIFT: u8 = 3;
+/// Native layout of the two-word managed function carrier. Derived from
+/// [`zun_core::FunctionHandle`] (the runtime type this carrier mirrors), not
+/// restated: the fields are private to `zun_core`, which exports the offsets.
+/// The `const` block below cross-checks them against [`JitFunctionAbi`], so a
+/// layout drift on either side fails to compile.
+pub const IDENTITY_OFFSET: i32 = zun_core::FUNCTION_HANDLE_IDENTITY_OFFSET as i32;
+pub const ENVIRONMENT_OFFSET: i32 = zun_core::FUNCTION_HANDLE_ENVIRONMENT_OFFSET as i32;
+pub const CARRIER_SIZE: u32 = zun_core::FUNCTION_HANDLE_SIZE as u32;
+pub const CARRIER_ALIGN_SHIFT: u8 = zun_core::FUNCTION_HANDLE_ALIGN.trailing_zeros() as u8;
+
+const _: () = {
+    assert!(zun_core::FUNCTION_HANDLE_ALIGN.is_power_of_two());
+    assert!(IDENTITY_OFFSET as usize == core::mem::offset_of!(JitFunctionAbi, identity));
+    assert!(ENVIRONMENT_OFFSET as usize == core::mem::offset_of!(JitFunctionAbi, environment));
+    assert!(CARRIER_SIZE as usize == core::mem::size_of::<JitFunctionAbi>());
+    assert!((1usize << CARRIER_ALIGN_SHIFT) == core::mem::align_of::<JitFunctionAbi>());
+    // The carrier is exactly two machine words: identity, then environment.
+    assert!(ENVIRONMENT_OFFSET - IDENTITY_OFFSET == 8);
+    assert!(CARRIER_SIZE == 16);
+};
 
 /// C-ABI representation of a [`zun_core::FunctionHandle`] at the JIT boundary.
 ///

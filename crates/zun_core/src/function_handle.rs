@@ -7,6 +7,17 @@ pub struct FunctionHandle {
     environment: usize,
 }
 
+/// Native layout of [`FunctionHandle`], exported so the JIT function carrier is
+/// derived from the real type instead of restating it. The fields are private,
+/// so only this crate can take their offsets; `zun_codegen::fn_abi` consumes
+/// these and cross-checks them against its carrier. The identity word starts at
+/// `method_rid` (with `reserved` packed into its high half).
+pub const FUNCTION_HANDLE_IDENTITY_OFFSET: usize = std::mem::offset_of!(FunctionHandle, method_rid);
+pub const FUNCTION_HANDLE_ENVIRONMENT_OFFSET: usize =
+    std::mem::offset_of!(FunctionHandle, environment);
+pub const FUNCTION_HANDLE_SIZE: usize = std::mem::size_of::<FunctionHandle>();
+pub const FUNCTION_HANDLE_ALIGN: usize = std::mem::align_of::<FunctionHandle>();
+
 /// `reserved` discriminant marking a `bind`-produced bound function. Its
 /// `environment` points to the GC-managed bound record (target + prepended
 /// arguments) rather than a closure environment, and `method_rid` is unused.
