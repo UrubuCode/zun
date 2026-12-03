@@ -2459,3 +2459,53 @@ unreachable, and a test that cannot fail is worse than this note.
 
 **If multi-module loading or `Jit` replacement is ever added, this must be
 changed first.**
+
+## NOT DRIFT (recorded so audits stop reporting it): `zun_loader`'s registry, signing and fetch code is built ahead of its CLI surface
+
+An audit on 2026-12-02 reported `crates/zun_loader`'s `fetch.rs`, `index.rs`,
+`trust.rs`, `content.rs`, `zmlib.rs`, the `ModuleLock`/`SignedModuleLock` types
+in `manifest.rs` and roughly 25 `loader.rs` methods (`load_fetched*`,
+`load_lock*`, `load_signed_*`, `load_index*`, `load_zmlib*`) as deletable: about
+1,500 production lines with no production callers. The absence of callers is
+real. **The conclusion was wrong, and this must not be deleted.**
+
+It is a specified phase with a security gate, not abandoned scaffolding:
+
+- `GOAL.md:125-127` -- "**Phase 7 — distribution** (PLAN §4): the module
+  registry/fetcher (index, lockfile, content-addressed cache, signatures,
+  capabilities) + `.zmlib` with type declarations and debug info. **Hard gate —
+  trust anchor:** `SignedModuleLock`...". Also listed at `GOAL.md:50` and `:145`.
+- `PLAN.md:349` -- "**Trust anchor (closed gate, Phase 7).** `SignedModuleLock`
+  and signed registry indexes...", elaborated through `:367-382` in
+  already-hardened terms: the fetch path "now requires" the provisioned key set,
+  `SignedModuleLock::verify` "now requires that external set", `load_zmlib`
+  "rejects loaders without a provisioned key set", and signed indexes "now carry
+  an authenticated version-2 rotation payload" whose canonical signing bytes are
+  public "so registry publishers cannot" forge rotations.
+
+That is a deliberately written trust boundary with a threat model (key rotation,
+malicious publisher). Deleting it would remove a signature verifier -- lowering
+the project's security, not simplifying it.
+
+**What is actually missing is the front door.** `zun` has no registry
+subcommand: the CLI is `upgrade`, `install`, `run`, `run --ext`, `build` (with
+`--prelude-cache`/`--trim`/`--aot`/`--preserve-roots`), `disasm` and `prove`
+(`zun_cli/src/main.rs:55-186`). `install` provisions the runtime itself, not a
+package. The only dependency a manifest records today is the internal prelude:
+`vec!["zun:std"]` at `main.rs:450-454`. So the machinery is parked awaiting its
+surface.
+
+**The dependency-weight argument for deleting it is also false**, which is worth
+stating because it looked compelling: `ureq` is needed anyway by
+`zun_natives/src/net/mod.rs` (the runtime's networking) and `sha2` by
+`zun_cli/src/lib.rs`. Only `ed25519-dalek` is exclusive to `zun_loader` -- and
+that is the signature primitive itself.
+
+**Contrast, for calibration:** the scalar-FFI path (`zun_vm/src/native_hook.rs`,
+`NativeCallHook`, and the `FfiSignature`/`call_i32_*`/`call_utf8_*` surface in
+`zun_vm/src/ffi.rs`) appears nowhere in `GOAL.md`, `PLAN.md` or `docs/`, while
+`zun_abi` is documented as the extension ABI in five places
+(`GOAL.md:111`, `PLAN.md:323/328/402/489/495`) and is what `run --ext` uses.
+That one looks genuinely superseded. **The test to apply before deleting any
+caller-less subsystem is whether the plan names it, not whether grep finds
+callers.**
