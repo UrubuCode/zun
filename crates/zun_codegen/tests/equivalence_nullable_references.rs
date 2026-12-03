@@ -84,17 +84,43 @@ fn a_subclass_is_stored_in_a_nullable_field() {
     );
 }
 
-/// `null` is the zero handle only for a class reference: an `any` or a defaulted
-/// numeric parameter treats it differently, so such a method must not be compiled.
+/// A shape the backend cannot lower must end up interpreted, with the right
+/// answer. Eligibility alone does not establish that: it is an
+/// over-approximation, and the refusal lives one layer down, in translation.
+/// `ensure_compiled` is therefore the question to ask — it attempts the body,
+/// caches the failure and leaves the method undefined, which is what makes the
+/// VM keep running it in Tier 0 (every `ensure_compiled` call site there
+/// discards the error and gates dispatch on `is_defined`).
+fn assert_falls_back_to_the_interpreter(src: &str, expected: f64) {
+    let module = compile(src);
+    let entry = module.entry_point.expect("entry point").rid();
+    let mut jit = zun_codegen::Jit::new(&module).expect("jit builds");
+    let _ = jit.ensure_compiled(&module, entry);
+    assert!(
+        jit.is_failed(entry),
+        "translation should have refused the body, detail: {:?}",
+        jit.failure_detail(entry)
+    );
+    assert!(
+        !jit.is_defined(entry) && !jit.is_compiled(entry),
+        "a refused body must not be dispatchable"
+    );
+    match interp_entry(&module) {
+        Value::Float(got, _) => assert_eq!(got, expected, "interpreted answer"),
+        other => panic!("expected a float, got {other:?}"),
+    }
+}
+
+/// `null` is the zero handle only for a class reference: a defaulted numeric
+/// parameter uses a null sentinel in a slot the JIT types as `f64`, so the
+/// omitted-argument compare cannot be lowered and the method stays in Tier 0.
 #[test]
 fn a_null_that_is_not_a_class_reference_stays_interpreted() {
-    let module = compile(
+    assert_falls_back_to_the_interpreter(
         "function add(value: number = 2.0): number { return value; }\n\
          function main(): number { return add(); }",
+        2.0,
     );
-    let entry = module.entry_point.expect("entry point").rid();
-    let jit = zun_codegen::Jit::new(&module).expect("jit builds");
-    assert!(!jit.is_compiled(entry));
 }
 
 /// Method rid by name (rids are 1-based method-table positions).
@@ -259,15 +285,14 @@ fn direct_call_nulls_around_number_arguments_compile() {
     );
 }
 
-/// A null that lands in a number parameter must not be compiled as a zero handle.
+/// A null that lands in a number parameter must not be compiled as a zero
+/// handle: the caller is refused at translation and the answer is still 2.0.
 #[test]
 fn a_null_in_a_number_parameter_position_stays_interpreted() {
-    let module = compile(
+    assert_falls_back_to_the_interpreter(
         "class Cell { v: number = 0; }\n\
          function pick(l: Cell | null, d: number = 2.0): number { if (l === null) { return d; } return 0.0; }\n\
          function main(): number { return pick(null); }",
+        2.0,
     );
-    let entry = module.entry_point.expect("entry point").rid();
-    let jit = zun_codegen::Jit::new(&module).expect("jit builds");
-    assert!(!jit.is_compiled(entry), "main passes an omitted number argument");
 }
