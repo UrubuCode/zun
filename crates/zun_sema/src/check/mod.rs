@@ -552,6 +552,8 @@ fn check_impl(
         let report = crate::prove::prove_program_with(&hir_program, top_level_count, partial);
         checker.emit_specializations(program, &mut hir_program, &report, top_level_count);
     }
+    // Integral loop counters count in an i64 slot; see `loop_counters`.
+    crate::loop_counters::promote_loop_counters(&mut hir_program);
     hir_program
 }
 

@@ -241,3 +241,43 @@ fn try_catch_finally_lowers_handler_regions() {
     assert!(body.handlers.iter().any(|h| h.kind == HandlerKind::Catch));
     assert!(body.handlers.iter().any(|h| h.kind == HandlerKind::Finally));
 }
+
+#[test]
+fn promoted_loop_counter_lowers_to_integer_il() {
+    let module = lower_src(
+        "function main() { let sum = 0; for (let i: number = 0; i < 10; i = i + 1) { sum = sum + i; } print(sum); }",
+    );
+    let body = read_body(&module.code, module.tables.method_defs[0].body_offset).unwrap();
+    let text = disassemble(body.code).unwrap();
+    // The counter (local 1) is an i64: integer const, integer compare, integer
+    // step, and a single `conv` where the body reads it as a `number`.
+    let want = [
+        "0000: const.f64 0",
+        "0009: stloc 0",
+        "000C: const.i64 0",
+        "0015: stloc 1",
+        "0018: ldloc 1",
+        "001B: const.i64 10",
+        "0024: cmp.lt",
+        "0025: br.false +40",
+        "002A: ldloc 0",
+        "002D: ldloc 1",
+        "0030: conv 9",
+        "0035: add.f64",
+        "0036: dup",
+        "0037: stloc 0",
+        "003A: pop",
+        "003B: ldloc 1",
+        "003E: const.i64 1",
+        "0047: add.i32",
+        "0048: dup",
+        "0049: stloc 1",
+        "004C: pop",
+        "004D: br -58",
+        "0052: ldloc 0",
+        "0055: call.builtin 0",
+        "005A: pop",
+        "005B: ret",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), want);
+}
