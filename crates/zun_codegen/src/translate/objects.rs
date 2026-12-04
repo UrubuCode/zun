@@ -320,7 +320,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_rt_alloc", Linkage::Import, &sig)
             .expect("declare zun_rt_alloc");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     /// Resolve a field token to its `(kind, slot)` using module metadata.
@@ -369,7 +369,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_static_get", Linkage::Import, &sig)
             .expect("declare zun_jit_static_get");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn static_set_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -382,7 +382,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_static_set", Linkage::Import, &sig)
             .expect("declare zun_jit_static_set");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 }
 
@@ -508,7 +508,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_null_deref", Linkage::Import, &sig)
             .expect("declare zun_jit_null_deref");
-        let fref = self.module.declare_func_in_func(id, self.builder.func);
+        let fref = self.func_ref(id);
         self.null_deref_ref = Some(fref);
         fref
     }

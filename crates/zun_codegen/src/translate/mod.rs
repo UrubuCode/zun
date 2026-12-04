@@ -292,6 +292,7 @@ pub fn translate_body(
         vars,
         any_vars,
         imports: HashMap::new(),
+        func_refs: HashMap::new(),
         any_parts: HashMap::new(),
         any_consts: HashMap::new(),
         any_boxed: HashMap::new(),
@@ -486,6 +487,8 @@ pub(crate) struct Translator<'a> {
     pub(crate) any_vars: Vec<Option<(Variable, Variable)>>,
     /// Host helpers imported into the function being built, once each.
     pub(crate) imports: HashMap<&'static str, cranelift_codegen::ir::FuncRef>,
+    /// One `FuncRef` per `FuncId` in the function being built; see `func_ref`.
+    pub(crate) func_refs: HashMap<FuncId, cranelift_codegen::ir::FuncRef>,
     /// `bits` and `obj` of every `any` stack entry, keyed by its (fresh) tag value.
     pub(crate) any_parts: HashMap<Value, (Value, Value)>,
     /// Stack entries known to be a literal `null` / `undefined`.

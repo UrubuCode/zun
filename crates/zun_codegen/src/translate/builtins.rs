@@ -43,7 +43,7 @@ impl Translator<'_> {
                 builtin_ids.insert(helper_name, fid);
                 fid
             };
-            let fref = self.module.declare_func_in_func(fid, self.builder.func);
+            let fref = self.func_ref(fid);
             self.builder.ins().call(fref, &[receiver]);
             // The interpreter pushes `undefined` for a `clear()` call.
             self.push_any_const(stack, AnyConst::Undef);
@@ -170,7 +170,7 @@ impl Translator<'_> {
             builtin_ids.insert(name, fid);
             fid
         };
-        let fref = self.module.declare_func_in_func(fid, self.builder.func);
+        let fref = self.func_ref(fid);
         let values: Vec<Value> = args.iter().map(|(value, _)| *value).collect();
         let inst = self.builder.ins().call(fref, &values);
         let result = self.builder.inst_results(inst)[0];

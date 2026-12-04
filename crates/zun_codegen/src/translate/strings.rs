@@ -346,7 +346,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_length", Linkage::Import, &sig)
             .expect("declare zun_jit_string_length");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_literal_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -358,7 +358,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_literal", Linkage::Import, &sig)
             .expect("declare zun_jit_string_literal");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_contains_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -370,7 +370,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_contains", Linkage::Import, &sig)
             .expect("declare zun_jit_string_contains");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_char_code_at_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -382,7 +382,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_char_code_at", Linkage::Import, &sig)
             .expect("declare zun_jit_string_char_code_at");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_starts_with_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -402,7 +402,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_index_of", Linkage::Import, &sig)
             .expect("declare zun_jit_string_index_of");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_last_index_of_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -414,7 +414,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_last_index_of", Linkage::Import, &sig)
             .expect("declare zun_jit_string_last_index_of");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_count_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -426,7 +426,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_count", Linkage::Import, &sig)
             .expect("declare zun_jit_string_count");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_compare_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -438,7 +438,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_compare", Linkage::Import, &sig)
             .expect("declare zun_jit_string_compare");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_concat_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -450,7 +450,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_concat", Linkage::Import, &sig)
             .expect("declare zun_jit_string_concat");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_substring_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -463,7 +463,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_substring", Linkage::Import, &sig)
             .expect("declare zun_jit_string_substring");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_trim_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
@@ -482,7 +482,7 @@ impl Translator<'_> {
                 &sig,
             )
             .expect("declare string trim helper");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_transform_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
@@ -497,7 +497,7 @@ impl Translator<'_> {
             .module
             .declare_function(symbol, Linkage::Import, &sig)
             .expect("declare string case helper");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_reverse_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -508,7 +508,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_reverse", Linkage::Import, &sig)
             .expect("declare zun_jit_string_reverse");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_pad_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
@@ -526,7 +526,7 @@ impl Translator<'_> {
             .module
             .declare_function(symbol, Linkage::Import, &sig)
             .expect("declare string pad helper");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_replace_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -539,7 +539,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_string_replace", Linkage::Import, &sig)
             .expect("declare zun_jit_string_replace");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn string_predicate_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
@@ -551,6 +551,6 @@ impl Translator<'_> {
             .module
             .declare_function(name, Linkage::Import, &sig)
             .expect("declare string predicate");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 }

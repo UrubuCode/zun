@@ -148,7 +148,7 @@ impl Translator<'_> {
                 .func_ids
                 .get(&rid)
                 .ok_or("call to non-compiled method")?;
-            let fref = self.module.declare_func_in_func(fid, self.builder.func);
+            let fref = self.func_ref(fid);
             let mut call_args = Vec::new();
             for (slot, &param_kind_byte) in arg_values
                 .iter()
@@ -267,7 +267,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_call_interp", Linkage::Import, &sig)
             .expect("declare zun_jit_call_interp");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn call_indirect_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -283,7 +283,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_call_indirect", Linkage::Import, &sig)
             .expect("declare zun_jit_call_indirect");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     /// Lower a direct call to an ineligible, non-throwing callee as a bridged

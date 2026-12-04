@@ -199,7 +199,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_route_pending", Linkage::Import, &sig)
             .expect("declare zun_jit_route_pending");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     /// The method's single exceptional-exit block (created lazily). Its body is

@@ -66,8 +66,23 @@ impl Translator<'_> {
             .module
             .declare_function(name, Linkage::Import, &sig)
             .unwrap_or_else(|e| panic!("declare {name}: {e}"));
-        let fref = self.module.declare_func_in_func(id, self.builder.func);
+        let fref = self.func_ref(id);
         self.imports.insert(name, fref);
+        fref
+    }
+
+    /// The `FuncRef` for `id` in the function being built, declared once.
+    ///
+    /// Every use of a callee goes through here. Declaring the same `FuncId`
+    /// again would hand back a second `FuncRef` and a duplicate entry in the
+    /// function's external-name table, which is the project rule this enforces:
+    /// one `FuncRef` per `FuncId` per function.
+    pub(crate) fn func_ref(&mut self, id: cranelift_module::FuncId) -> cranelift_codegen::ir::FuncRef {
+        if let Some(&fref) = self.func_refs.get(&id) {
+            return fref;
+        }
+        let fref = self.module.declare_func_in_func(id, self.builder.func);
+        self.func_refs.insert(id, fref);
         fref
     }
 

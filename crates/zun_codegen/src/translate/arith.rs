@@ -432,6 +432,6 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_math_fmod", Linkage::Import, &sig)
             .expect("declare zun_jit_math_fmod");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 }

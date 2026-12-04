@@ -186,7 +186,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_length", Linkage::Import, &sig)
             .expect("declare zun_jit_array_length");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_new_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -197,7 +197,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_new", Linkage::Import, &sig)
             .expect("declare zun_jit_array_new");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_load_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -209,7 +209,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_load_f64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_load_f64");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_load_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -221,7 +221,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_load_u64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_load_u64");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_load_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -233,7 +233,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_load_i32", Linkage::Import, &sig)
             .expect("declare zun_jit_array_load_i32");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_load_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -245,7 +245,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_load_bool", Linkage::Import, &sig)
             .expect("declare zun_jit_array_load_bool");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_load_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -257,7 +257,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_load_object", Linkage::Import, &sig)
             .expect("declare zun_jit_array_load_object");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
 
@@ -271,7 +271,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_store_f64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_store_f64");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_store_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -284,7 +284,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_store_u64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_store_u64");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_store_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -297,7 +297,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_store_i32", Linkage::Import, &sig)
             .expect("declare zun_jit_array_store_i32");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_store_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -310,7 +310,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_store_bool", Linkage::Import, &sig)
             .expect("declare zun_jit_array_store_bool");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_store_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -323,7 +323,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_store_object", Linkage::Import, &sig)
             .expect("declare zun_jit_array_store_object");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn store_ref_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -336,7 +336,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_store_ref", Linkage::Import, &sig)
             .expect("declare zun_jit_store_ref");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_pop_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -347,7 +347,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_pop_f64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_pop_f64");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_pop_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -358,7 +358,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_pop_u64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_pop_u64");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_pop_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -369,7 +369,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_pop_i32", Linkage::Import, &sig)
             .expect("declare zun_jit_array_pop_i32");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_pop_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -380,7 +380,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_pop_bool", Linkage::Import, &sig)
             .expect("declare zun_jit_array_pop_bool");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_pop_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -391,7 +391,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_pop_object", Linkage::Import, &sig)
             .expect("declare zun_jit_array_pop_object");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_push_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -403,7 +403,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_push_f64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_push_f64");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 
     pub(crate) fn array_push_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -415,7 +415,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_push_u64", Linkage::Import, &sig)
             .expect("declare zun_jit_array_push_u64");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_push_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -427,7 +427,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_push_i32", Linkage::Import, &sig)
             .expect("declare zun_jit_array_push_i32");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_push_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -439,7 +439,7 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_push_bool", Linkage::Import, &sig)
             .expect("declare zun_jit_array_push_bool");
-        self.module.declare_func_in_func(func, self.builder.func)
+        self.func_ref(func)
     }
 
     pub(crate) fn array_push_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -451,6 +451,6 @@ impl Translator<'_> {
             .module
             .declare_function("zun_jit_array_push_object", Linkage::Import, &sig)
             .expect("declare zun_jit_array_push_object");
-        self.module.declare_func_in_func(id, self.builder.func)
+        self.func_ref(id)
     }
 }
