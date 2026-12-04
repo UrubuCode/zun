@@ -19,6 +19,8 @@ mod jit_bridge;
 mod jit_hook;
 #[cfg(test)]
 mod jit_exception_tests;
+#[cfg(test)]
+mod jit_virtual_tests;
 mod native_hook;
 mod promise;
 mod verify_module;

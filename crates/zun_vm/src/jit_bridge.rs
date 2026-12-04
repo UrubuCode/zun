@@ -283,6 +283,7 @@ pub(crate) fn bridge_config() -> zun_codegen::BridgeConfig {
     zun_codegen::BridgeConfig {
         call_interp: zun_jit_call_interp as *const u8,
         call_indirect: zun_jit_call_indirect as *const u8,
+        call_virtual: zun_jit_call_virtual as *const u8,
         route_pending: zun_jit_route_pending as *const u8,
         null_deref: zun_jit_null_deref as *const u8,
         unbox_fault: zun_jit_unbox_fault as *const u8,
@@ -550,6 +551,75 @@ pub(crate) extern "C" fn zun_jit_call_interp(
         Err(_) => 0,
     }
 }
+
+/// Whether the method a virtual slot resolved to can be called with the arguments
+/// packed for the static callee: the same parameter kinds and the same return shape,
+/// which is what a well-typed virtual call guarantees and what the packed words are
+/// laid out for. `Err` carries the reason.
+fn virtual_target_matches_static(
+    module: &Module,
+    static_rid: u32,
+    target_rid: u32,
+) -> Result<(), String> {
+    let body_of = |rid: u32| {
+        let method = module
+            .tables
+            .method_defs
+            .get((rid as usize).wrapping_sub(1))
+            .ok_or_else(|| format!("method {rid} does not exist"))?;
+        read_body(&module.code, method.body_offset).map_err(|e| e.to_string())
+    };
+    let (static_body, target_body) = (body_of(static_rid)?, body_of(target_rid)?);
+    let params = |body: &zun_module::MethodBody<'_>| {
+        body.local_kinds[..body.param_count as usize].to_vec()
+    };
+    if static_body.param_count != target_body.param_count {
+        return Err(format!(
+            "virtual call expects {} arguments, the receiver's method takes {}",
+            static_body.param_count, target_body.param_count
+        ));
+    }
+    if params(&static_body) != params(&target_body)
+        || static_body.returns_value != target_body.returns_value
+        || (static_body.returns_value && static_body.return_kind != target_body.return_kind)
+    {
+        return Err("virtual call and the receiver's method differ in signature".into());
+    }
+    Ok(())
+}
+
+/// The `extern "C"` entry for the cold path of a compiled `callvirt`: the vtable slot
+/// the receiver's type holds has no compiled code, so the receiver's own
+/// implementation (`target_rid`, read at run time from the table beside the code
+/// pointer) runs on the interpreter, exactly as the interpreter's `CallVirt` would
+/// dispatch it. The arguments are packed for the *static* callee, so a target whose
+/// signature differs is not called: the failure the interpreter raises for an
+/// unresolvable or mismatched target is parked as a fault and every compiled frame
+/// unwinds to the host.
+pub(crate) extern "C" fn zun_jit_call_virtual(
+    static_rid: i64,
+    target_rid: i64,
+    args_ptr: *const u64,
+    argc: i64,
+    caller_sp: usize,
+    caller_fp: usize,
+) -> u64 {
+    let context = BRIDGE_CONTEXT
+        .with(|cell| *cell.borrow())
+        .expect("bridge context must be installed before bridged code runs");
+    let module = unsafe { &*context.module };
+    if target_rid == 0 {
+        // `resolve_virtual` finds no implementation: the interpreter's `BadToken`.
+        park_fault(RunError::BadToken);
+        return 0;
+    }
+    if let Err(why) = virtual_target_matches_static(module, static_rid as u32, target_rid as u32) {
+        park_fault(RunError::Malformed(why));
+        return 0;
+    }
+    zun_jit_call_interp(target_rid, args_ptr, argc, caller_sp, caller_fp)
+}
+
 
 /// The `extern "C"` entry JIT code calls for a `CallIndirect` on a concrete
 /// function value. `identity`/`environment` are the two carrier words of a
@@ -1519,8 +1589,9 @@ let t = 0;
         assert_eq!(plain, jitted);
     }
 
-    /// A virtual call whose callee is not compiled would dispatch through a null vtable
-    /// entry, so such a loop must stay interpreted (and answer as Tier 0 does).
+    /// A virtual call whose static callee is not compiled would dispatch through a null vtable
+    /// entry for its own receivers, so such a loop must stay interpreted (and answer as Tier 0
+    /// does).
     #[test]
     fn a_loop_calling_an_uncompiled_virtual_method_stays_interpreted() {
         let src = "class D { v: number = 1; s: string = ''; step(i: number): number { this.s = 'k' + i; return this.v; } }\n\

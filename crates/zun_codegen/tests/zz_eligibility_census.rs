@@ -84,6 +84,7 @@ fn eligibility_census() {
             let config = zun_codegen::BridgeConfig {
                 call_interp: dummy_host as *const u8,
                 call_indirect: dummy_host as *const u8,
+                call_virtual: dummy_host as *const u8,
                 route_pending: dummy_host as *const u8,
                 null_deref: dummy_host as *const u8,
                 unbox_fault: dummy_host as *const u8,

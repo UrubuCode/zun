@@ -1765,6 +1765,21 @@ fn first_unsupported(instrs: &[zun_il::Instruction]) -> Option<String> {
     })
 }
 
+/// How a method's call reaches a callee, for the call-graph fixpoint.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CalleeKind {
+    /// A direct `Call`: an ineligible callee is bridged to the interpreter.
+    Direct,
+    /// The static callee of a `CallVirt`. It must be eligible: the slots of the types that
+    /// resolve to it are filled with its code, and the call site's cold path is only for
+    /// the receivers that resolve elsewhere.
+    VirtualStatic,
+    /// Another method of the same name, which the `CallVirt` may dispatch to. It may stay
+    /// uncompiled: its slot is null and the call site dispatches a null slot through the
+    /// interpreter.
+    VirtualOther,
+}
+
 fn analyze(
     module: &Module,
     allow_const_str: bool,
@@ -1789,10 +1804,8 @@ fn analyze(
         .filter(|ty| module.strings.get(ty.name) == "String")
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
-    // Callees per candidate, tagged `is_virtual`: a `CallVirt` callee must be
-    // eligible (the translator lowers it through the vtable, not the bridge),
-    // while a direct `Call` callee may be bridged when ineligible.
-    let mut candidate: HashMap<u32, Vec<(u32, bool)>> = HashMap::new();
+    // Callees per candidate, tagged with how the call reaches them (`CalleeKind`).
+    let mut candidate: HashMap<u32, Vec<(u32, CalleeKind)>> = HashMap::new();
     let mut rejected: HashMap<u32, String> = HashMap::new();
     for (i, method) in module.tables.method_defs.iter().enumerate() {
         let rid = i as u32 + 1;
@@ -1843,16 +1856,27 @@ fn analyze(
         // A callee must be eligible, OR (with a bridge) ineligible but provably
         // non-throwing — then the call is routed to the interpreter.
         eligible.retain(|rid| {
-            candidate[rid].iter().all(|&(c, is_virtual)| {
+            candidate[rid].iter().all(|&(c, kind)| {
                 if prev.contains(&c) {
                     return true;
                 }
-                // Only a direct `Call` to an ineligible method is bridged (the
-                // translator does not bridge `CallVirt`). With the exceptional-
-                // return channel, such a callee may be bridged whether or not it
-                // can throw — a throw propagates out via the pending slot — as
-                // long as its signature is marshalable by the packed-value ABI.
-                !is_virtual && bridge_available && bridge_marshalable(module, c)
+                // A direct `Call` to an ineligible method is bridged. With the
+                // exceptional-return channel, such a callee may be bridged whether
+                // or not it can throw — a throw propagates out via the pending
+                // slot — as long as its signature is marshalable by the
+                // packed-value ABI.
+                //
+                // A `CallVirt` needs its static callee compiled, but not every other
+                // method of the same name (virtual slots are assigned by name across the
+                // whole module, so an unrelated class's uncompilable `step` would
+                // otherwise keep every `step` caller on Tier 0). With a bridge, such a
+                // method's vtable slot stays null and the call site dispatches a null
+                // slot through the interpreter, with the static callee's signature.
+                match kind {
+                    CalleeKind::Direct => bridge_available && bridge_marshalable(module, c),
+                    CalleeKind::VirtualStatic => false,
+                    CalleeKind::VirtualOther => bridge_available,
+                }
             })
         });
         let clean = object_only_throwers(&eligible, &candidate);
@@ -1878,9 +1902,13 @@ fn analyze(
         if eligible.contains(rid) {
             continue;
         }
-        let blocker = callees.iter().find(|&&(c, is_virtual)| {
+        let blocker = callees.iter().find(|&&(c, kind)| {
             !eligible.contains(&c)
-                && (is_virtual || !bridge_available || !bridge_marshalable(module, c))
+                && match kind {
+                    CalleeKind::Direct => !(bridge_available && bridge_marshalable(module, c)),
+                    CalleeKind::VirtualStatic => true,
+                    CalleeKind::VirtualOther => !bridge_available,
+                }
         });
         let why = match blocker {
             Some(&(c, _)) => {
@@ -1964,7 +1992,7 @@ fn method_candidate(
     aot_literals: bool,
     methods_by_name: &HashMap<zun_metadata::StringIndex, Vec<u32>>,
     string_method_rids: &HashSet<u32>,
-) -> Result<Vec<(u32, bool)>, String> {
+) -> Result<Vec<(u32, CalleeKind)>, String> {
     let Ok(body) = read_body(&module.code, body_offset) else {
         return Err("unreadable body".into());
     };
@@ -2178,10 +2206,16 @@ fn method_candidate(
                     .filter(|rid| {
                         module.tables.method_defs[*rid as usize - 1].body_offset != u32::MAX
                     })
-                    .map(|rid| (rid, true)),
+                    .map(|rid| (rid, CalleeKind::VirtualOther)),
             );
+            // The static callee is the one whose signature the cold path marshals, and
+            // the one the vtables of the receivers it is meant for hold: it is required
+            // (listed again, as such, next to the same-named methods it shares a slot with).
+            if method.body_offset != u32::MAX {
+                callees.push((token.rid(), CalleeKind::VirtualStatic));
+            }
         } else {
-            callees.push((token.rid(), false));
+            callees.push((token.rid(), CalleeKind::Direct));
         }
     }
     Ok(callees)
@@ -2248,7 +2282,7 @@ fn region_exposure(
 /// below them. The greatest fixpoint, so a recursive cycle of such methods stays in.
 fn object_only_throwers(
     eligible: &HashSet<u32>,
-    candidate: &HashMap<u32, Vec<(u32, bool)>>,
+    candidate: &HashMap<u32, Vec<(u32, CalleeKind)>>,
 ) -> HashSet<u32> {
     let mut clean = eligible.clone();
     loop {

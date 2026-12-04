@@ -71,7 +71,7 @@ impl Translator<'_> {
             && arg_values
                 .first()
                 .is_some_and(|(_, kind)| *kind == JitKind::String);
-        let inst = if instr.opcode == Opcode::CallVirt && !direct_string_call {
+        let results: Vec<Value> = if instr.opcode == Opcode::CallVirt && !direct_string_call {
             let receiver = arg_values
                 .first()
                 .map(|(value, _)| *value)
@@ -140,9 +140,63 @@ impl Translator<'_> {
                 }
             }
             let sig_ref = self.builder.import_signature(sig);
-            self.builder
-                .ins()
-                .call_indirect(sig_ref, target, &call_args)
+            if !self.bridge_enabled {
+                let inst = self
+                    .builder
+                    .ins()
+                    .call_indirect(sig_ref, target, &call_args);
+                self.builder.inst_results(inst).to_vec()
+            } else {
+                // The slot holds no code when the receiver's implementation was not
+                // compiled. Test it: a compiled target is called as before (one
+                // compare and a not-taken branch); a null slot takes a cold block that
+                // has the interpreter run the receiver's own implementation, and the
+                // two paths meet with the same result shape.
+                let return_kind = callee
+                    .returns_value
+                    .then(|| JitKind::from_byte(callee.return_kind));
+                let hot = self.builder.create_block();
+                let cold = self.builder.create_block();
+                let join = self.builder.create_block();
+                self.builder.set_cold_block(cold);
+                match return_kind {
+                    None => {}
+                    Some(JitKind::Other) => {
+                        self.builder.append_block_param(join, types::I64);
+                        self.builder.append_block_param(join, types::I64);
+                    }
+                    Some(kind) => {
+                        self.builder.append_block_param(join, clif_ty(kind));
+                    }
+                }
+                self.builder.ins().brif(target, hot, &[], cold, &[]);
+
+                self.builder.switch_to_block(hot);
+                self.builder.seal_block(hot);
+                let inst = self
+                    .builder
+                    .ins()
+                    .call_indirect(sig_ref, target, &call_args);
+                let hot_results: Vec<_> = self
+                    .builder
+                    .inst_results(inst)
+                    .iter()
+                    .map(|&value| BlockArg::from(value))
+                    .collect();
+                self.builder.ins().jump(join, &hot_results);
+
+                self.builder.switch_to_block(cold);
+                self.builder.seal_block(cold);
+                let cold_results =
+                    self.emit_bridged_virtual_dispatch(rid, table, slot, &arg_values, return_kind)?;
+                let cold_results: Vec<_> =
+                    cold_results.into_iter().map(BlockArg::from).collect();
+                self.builder.ins().jump(join, &cold_results);
+
+                self.builder.switch_to_block(join);
+                self.builder.seal_block(join);
+                self.builder.block_params(join).to_vec()
+            }
         } else {
             let fid = *self
                 .func_ids
@@ -163,9 +217,9 @@ impl Translator<'_> {
                     call_args.push(slot.0);
                 }
             }
-            self.builder.ins().call(fref, &call_args)
+            let inst = self.builder.ins().call(fref, &call_args);
+            self.builder.inst_results(inst).to_vec()
         };
-        let results = self.builder.inst_results(inst).to_vec();
         if callee.returns_value {
             let kind = JitKind::from_byte(callee.return_kind);
             if kind == JitKind::Other {
@@ -193,7 +247,66 @@ impl Translator<'_> {
         Ok(())
     }
 
+    /// The cold path of a `callvirt` (the vtable slot loaded no code pointer): read
+    /// the receiver's implementation of the slot from the rid table beside the code
+    /// pointers and have `zun_jit_call_virtual` run it on the interpreter, with the
+    /// arguments packed for the static callee `static_rid`. Returns the raw result
+    /// words the hot path's `call_indirect` would return (none for a void callee, an
+    /// (tag, payload) pair for an `any`, else one value). Reference arguments are in
+    /// the call's stack map, as for a direct bridged call.
+    fn emit_bridged_virtual_dispatch(
+        &mut self,
+        static_rid: u32,
+        table: Value,
+        slot: usize,
+        arg_values: &[Slot],
+        return_kind: Option<JitKind>,
+    ) -> Result<Vec<Value>, String> {
+        let slots = self.types.virtual_slot_count();
+        let target_rid = self.builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            table,
+            ((slots + slot) * 8) as i32,
+        );
+        let (buf, arg_words) = self.pack_bridge_args(arg_values, return_kind)?;
+        let fref = self.import(
+            "zun_jit_call_virtual",
+            &[types::I64; 6],
+            &[types::I64],
+        );
+        let static_c = self.builder.ins().iconst(types::I64, i64::from(static_rid));
+        let argc_c = self.builder.ins().iconst(types::I64, arg_words as i64);
+        let caller_sp = self.builder.ins().get_stack_pointer(types::I64);
+        let caller_fp = self.builder.ins().get_frame_pointer(types::I64);
+        let call = self.builder.ins().call(
+            fref,
+            &[static_c, target_rid, buf, argc_c, caller_sp, caller_fp],
+        );
+        let result = self.builder.inst_results(call)[0];
+        Ok(match return_kind {
+            None => Vec::new(),
+            Some(JitKind::Other) => {
+                let tag = self.builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    buf,
+                    (arg_words * 8) as i32,
+                );
+                let payload = self.builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    buf,
+                    (arg_words * 8 + 8) as i32,
+                );
+                vec![tag, payload]
+            }
+            Some(kind) => vec![crate::shim::unpack_arg(&mut self.builder, result, kind)],
+        })
+    }
+
     pub(crate) fn op_call_indirect(
+
         &mut self,
         instr: &zun_il::Instruction,
         i: usize,

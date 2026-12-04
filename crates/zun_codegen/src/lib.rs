@@ -139,6 +139,13 @@ pub struct BridgeConfig {
     /// `FunctionHandle` from the two carrier words so a captured closure
     /// environment reaches the callee.
     pub call_indirect: *const u8,
+    /// `extern "C" zun_jit_call_virtual(static_rid, target_rid, args_ptr, argc, caller_sp,
+    /// caller_fp) -> u64`: the cold path of a `callvirt` whose vtable slot holds no compiled
+    /// code. `target_rid` is the receiver's own implementation of the slot (read from the
+    /// table beside the code pointer); the host runs it on the interpreter, or raises the
+    /// interpreter's error through the pending channel when its signature is not the static
+    /// callee's.
+    pub call_virtual: *const u8,
     /// `extern "C" zun_jit_route_pending(catch_type_rid) -> u64` (0 = no/unmatched
     /// pending; else the caught object handle, slot cleared).
     pub route_pending: *const u8,
@@ -756,6 +763,7 @@ impl Jit {
         if let Some(ref bridge) = bridge {
             builder.symbol("zun_jit_call_interp", bridge.call_interp);
             builder.symbol("zun_jit_call_indirect", bridge.call_indirect);
+            builder.symbol("zun_jit_call_virtual", bridge.call_virtual);
             builder.symbol("zun_jit_route_pending", bridge.route_pending);
             builder.symbol("zun_jit_null_deref", bridge.null_deref);
             builder.symbol("zun_jit_unbox_fault", bridge.unbox_fault);
@@ -791,12 +799,22 @@ impl Jit {
         };
         let types =
             zun_types::TypeSystem::from_module(zm).map_err(|e| JitError::Module(e.to_string()))?;
+        // Every type's table has the same shape: `slots` code pointers (0 until the
+        // method is defined), then `slots` method rids (the implementation each slot
+        // resolves to, 0 for none). A call site that loads a null code pointer reads
+        // the rid next to it and has the interpreter run that method. The tables are
+        // padded to the module-wide slot count so a receiver whose own vtable is
+        // shorter still reads a null entry instead of the next table's memory.
+        let slots = types.virtual_slot_count();
         let virtual_tables: Vec<Box<[u64]>> = (1..=types.len() as u32)
             .map(|type_rid| {
-                types
-                    .get(type_rid)
-                    .map(|ty| vec![0; ty.vtable.len()].into_boxed_slice())
-                    .unwrap_or_default()
+                let mut table = vec![0u64; slots * 2];
+                if let Some(ty) = types.get(type_rid) {
+                    for (slot, &rid) in ty.vtable.iter().enumerate().take(slots) {
+                        table[slots + slot] = u64::from(rid);
+                    }
+                }
+                table.into_boxed_slice()
             })
             .collect();
         let mut virtual_table_ptrs = vec![0u64; types.len() + 1];
@@ -1180,12 +1198,32 @@ impl Jit {
                 .map(|(index, _)| index as u32 + 1)
                 .collect();
             for target in targets {
-                if !self.eligible.contains(&target) || !self.ensure_compiled(zm, target)? {
+                if self.eligible.contains(&target) {
+                    if !self.ensure_compiled(zm, target)? {
+                        return Err(refuse(
+                            "a virtual callee of the loop has an implementation that did not compile"
+                                .into(),
+                        ));
+                    }
+                } else if !self.bridge_enabled {
+                    // Without a bridge an undefined slot would be null and called.
                     return Err(refuse(
                         "a virtual callee of the loop has an implementation that is not compiled"
                             .into(),
                     ));
                 }
+                // With a bridge an ineligible implementation keeps a null slot, and the
+                // call site dispatches it through the interpreter (as eligibility assumes).
+            }
+            // The static callee is the one the slots of its own receivers hold, so it must be
+            // compiled (as the whole-method rule requires); only its same-named siblings may
+            // keep a null slot.
+            if self.bridge_enabled
+                && (!self.eligible.contains(&rid) || !self.ensure_compiled(zm, rid)?)
+            {
+                return Err(refuse(
+                    "the static callee of a virtual call in the loop is not compiled".into(),
+                ));
             }
         }
         Ok(())
