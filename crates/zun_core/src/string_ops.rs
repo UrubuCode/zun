@@ -24,18 +24,28 @@ pub fn integer_or_infinity(number: f64) -> f64 {
     }
 }
 
+/// ToIntegerOrInfinity applied to a JS `number` index, as a usable position:
+/// `None` when the index is negative or non-finite (`NaN` folds to `0`).
+fn position_from_number(index: f64) -> Option<usize> {
+    let i = integer_or_infinity(index);
+    (i.is_finite() && i >= 0.0).then_some(i as usize)
+}
+
 /// The UTF-16 code unit of `value` at a JS `number` index under `charCodeAt` /
 /// `charAt` semantics: ToIntegerOrInfinity is applied (`NaN` folds to `0`,
-/// `±Infinity` stays out of range) and the unit is read lazily with `nth`.
-/// `None` when the index is negative, non-finite, or past the end. Shared by the
-/// `charCodeAtNum` / `charAtNum` natives and the JIT thunk.
-pub fn unit_at_number(value: &str, index: f64) -> Option<u16> {
-    let i = integer_or_infinity(index);
-    if i.is_finite() && i >= 0.0 {
-        wtf16::encode(value).nth(i as usize)
-    } else {
-        None
-    }
+/// `±Infinity` stays out of range) and the unit is read through
+/// [`crate::ZStr::unit_at`], the single owner of that read. `None` when the
+/// index is negative, non-finite, or past the end. Shared by the interpreter
+/// natives and the JIT thunk.
+pub fn unit_at_number(value: &crate::ZStr, index: f64) -> Option<u16> {
+    value.unit_at(position_from_number(index)?)
+}
+
+/// [`unit_at_number`] for a caller that only holds a `&str` and so has no cached
+/// metadata (the `zun_natives` dispatch table, which marshals strings as
+/// `&str`): the slow path, an O(index) walk of the code units.
+pub fn unit_at_number_str(value: &str, index: f64) -> Option<u16> {
+    wtf16::encode(value).nth(position_from_number(index)?)
 }
 
 /// Clamp an integer-or-infinity into `[0, len]`.

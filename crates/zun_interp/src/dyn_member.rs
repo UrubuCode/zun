@@ -1245,8 +1245,8 @@ impl Interp<'_> {
                             other => other.as_number(),
                         };
                         if at >= 0.0 && at.fract() == 0.0 {
-                            zun_core::wtf16::encode(text)
-                                .nth(at as usize)
+                            text
+                                .unit_at(at as usize)
                                 .map(|u| Value::Str(zun_core::wtf16::from_units(&[u]).into()))
                         } else {
                             None
@@ -1259,7 +1259,7 @@ impl Interp<'_> {
                     Value::Str(name) => name
                         .parse::<usize>()
                         .ok()
-                        .and_then(|at| zun_core::wtf16::encode(text).nth(at))
+                        .and_then(|at| text.unit_at(at))
                         .map(|u| Value::Str(zun_core::wtf16::from_units(&[u]).into())),
                     _ => None,
                 };

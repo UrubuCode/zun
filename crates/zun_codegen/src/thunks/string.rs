@@ -46,7 +46,7 @@ pub extern "C" fn zun_jit_string_contains(value: i64, needle: i64) -> i32 {
 pub extern "C" fn zun_jit_string_char_code_at(handle: i64, index: i64) -> i32 {
     zun_gc::with_current_heap(|heap| {
         heap.try_string(handle as u32)
-            .and_then(|value| zun_core::wtf16::encode(value).nth(index as usize))
+            .and_then(|value| usize::try_from(index).ok().and_then(|index| value.unit_at(index)))
             .map(|code| code as i32)
             .unwrap_or(-1)
     })

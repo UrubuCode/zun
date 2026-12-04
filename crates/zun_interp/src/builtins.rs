@@ -150,7 +150,38 @@ pub(super) fn call_builtin(
             zun_natives::resolve("string", "concat").map(|(id, _)| id),
         )
     });
+    // `charCodeAtNum` / `charAtNum` read one code unit; on the `ZStr` that is
+    // O(1) for an ASCII string (see `ZStr::unit_at`).
+    static CHAR_ACCESS_IDS: std::sync::OnceLock<(Option<u32>, Option<u32>)> =
+        std::sync::OnceLock::new();
+    let char_access_ids = *CHAR_ACCESS_IDS.get_or_init(|| {
+        (
+            zun_natives::resolve("string", "charCodeAtNum").map(|(id, _)| id),
+            zun_natives::resolve("string", "charAtNum").map(|(id, _)| id),
+        )
+    });
     match args.as_slice() {
+        [Value::Str(text), index @ (Value::Float(..) | Value::Int(..))]
+            if char_access_ids.0 == Some(id) || char_access_ids.1 == Some(id) =>
+        {
+            // Read the unit on the `ZStr` itself: a flat ASCII string answers
+            // in O(1), where the `&str` native would walk from the start.
+            let at = match index {
+                Value::Int(n, _) => *n as f64,
+                other => other.as_number(),
+            };
+            let unit = zun_core::string_ops::unit_at_number(text, at);
+            let native = if char_access_ids.0 == Some(id) {
+                zun_natives::NativeValue::Float(unit.map_or(f64::NAN, f64::from))
+            } else {
+                zun_natives::NativeValue::Str(
+                    unit.map(|unit| zun_core::wtf16::from_units(&[unit]))
+                        .unwrap_or_default(),
+                )
+            };
+            stack.push(from_native_value(native, id));
+            return Ok(());
+        }
         [Value::Str(text)] if string_length_id == Some(id) => {
             stack.push(from_native_value(
                 zun_natives::NativeValue::Int(text.len16() as i64),

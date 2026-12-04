@@ -236,8 +236,9 @@ fn surrogate_merge_through_nested_nodes() {
     assert_eq!(joined.len16(), units.len());
     assert_eq!(joined.as_str(), reference(&units));
     assert!(joined.as_str().contains('\u{1F600}'));
-    // The merged result is flat and its own edges are the outer ones.
-    assert!(matches!(joined.repr, Repr::Flat(_)));
+    // The merged result is flat (text ready, no operands) and its own edges are
+    // the outer ones; non-ASCII flat text is a node born flattened.
+    assert!(joined.ready_text().is_some() && joined.footprint() >= joined.len());
 }
 
 #[test]
@@ -351,4 +352,116 @@ fn a_chain_with_a_surviving_shared_tail_drops_without_freeing_it() {
         drop(chain);
         assert_eq!(mid.as_str().len(), ROPE_MIN_BYTES + 200_000);
     });
+}
+
+/// The old definitions, kept as the oracle: `len16` was `wtf16::len16` (or the
+/// byte length for ASCII) and a unit read was `encode(..).nth(..)`.
+fn assert_unit_reads_agree(value: &ZStr) {
+    let text = value.as_str().to_string();
+    assert_eq!(value.len16(), wtf16::len16(&text), "len16 vs the old definition");
+    assert_eq!(value.is_ascii_text(), text.is_ascii());
+    let total = wtf16::len16(&text);
+    for index in 0..=total + 2 {
+        assert_eq!(value.unit_at(index), wtf16::encode(&text).nth(index), "index {index}");
+    }
+    assert_eq!(value.unit_at(usize::MAX), None);
+}
+
+#[test]
+fn unit_at_agrees_with_the_walk_on_every_shape() {
+    for text in ["", "a", "hello", "h\u{e9}llo", "\u{20ac}x", "a\u{1F600}b", "\u{1F600}"] {
+        assert_unit_reads_agree(&ZStr::from(text));
+    }
+    // Both halves of an astral character are separate code units.
+    let astral = ZStr::from("a\u{1F600}b");
+    assert_eq!(astral.len16(), 4);
+    assert_eq!(astral.unit_at(1), Some(0xD83D));
+    assert_eq!(astral.unit_at(2), Some(0xDE00));
+    assert_eq!(astral.unit_at(3), Some(u16::from(b'b')));
+    // Lone surrogates of both kinds are legal and read as one unit each.
+    for units in [&[0xD83Du16][..], &[0xDE00], &[0x61, 0xD83D, 0x62], &[0xDE00, 0xD83D]] {
+        let lone = flat_of(units);
+        assert_eq!(lone.len16(), units.len());
+        for (index, unit) in units.iter().enumerate() {
+            assert_eq!(lone.unit_at(index), Some(*unit));
+        }
+        assert_unit_reads_agree(&lone);
+    }
+    // Empty string, index == length, index > length.
+    let empty = ZStr::from("");
+    assert_eq!((empty.len16(), empty.unit_at(0)), (0, None));
+    let five = ZStr::from("hello");
+    assert_eq!((five.unit_at(4), five.unit_at(5), five.unit_at(6)), (Some(111), None, None));
+}
+
+#[test]
+fn unit_at_and_len16_agree_on_ropes() {
+    // ASCII rope, a wide rope, and a rope with a merging surrogate seam.
+    let ascii = ZStr::from("a".repeat(ROPE_MIN_BYTES)).concat(&ZStr::from("tail"));
+    assert!(matches!(ascii.repr, Repr::Node(_)));
+    assert_eq!(ascii.len16(), ROPE_MIN_BYTES + 4);
+    assert_unit_reads_agree(&ascii);
+    let wide = ZStr::from("\u{e9}".repeat(ROPE_MIN_BYTES)).concat(&ZStr::from("\u{1F600}x"));
+    assert!(matches!(wide.repr, Repr::Node(_)));
+    assert_eq!(wide.len16(), ROPE_MIN_BYTES + 3);
+    assert_unit_reads_agree(&wide);
+    let high = ZStr::from(format!("{}{}", "b".repeat(ROPE_MIN_BYTES), wtf16::from_units(&[0xD83D])));
+    let low = ZStr::from(wtf16::from_units(&[0xDE00, 0x63]));
+    let merged = high.concat(&low);
+    assert_eq!(merged.len16(), ROPE_MIN_BYTES + 3);
+    assert_eq!(merged.unit_at(ROPE_MIN_BYTES), Some(0xD83D));
+    assert_eq!(merged.unit_at(ROPE_MIN_BYTES + 1), Some(0xDE00));
+    assert_unit_reads_agree(&merged);
+}
+
+#[test]
+fn random_strings_agree_on_len16_and_unit_at() {
+    let mut rng = Rng(0xDEAD_BEEF_1234_5678);
+    for _ in 0..300 {
+        let units = random_units(&mut rng, 40);
+        let value = flat_of(&units);
+        assert_eq!(value.len16(), units.len());
+        for (index, unit) in units.iter().enumerate() {
+            assert_eq!(value.unit_at(index), Some(*unit));
+        }
+        assert_eq!(value.unit_at(units.len()), None);
+    }
+}
+
+/// STRUCTURAL scaling guard (no clock): the quadratic came from every read
+/// walking the code units from the start. Reading every unit of a long ASCII
+/// string must never go through the `encode` walk, which is observable as the
+/// ASCII fast path being selected for flat text and for a flattened rope.
+#[test]
+fn reading_every_unit_of_an_ascii_string_takes_the_direct_path() {
+    let long = ZStr::from("x".repeat(64_000));
+    assert!(matches!(long.repr, Repr::Flat(_)), "ASCII text is a bare flat string");
+    assert!(long.is_ascii_text());
+    let rope = ZStr::from("y".repeat(40_000)).concat(&ZStr::from("z".repeat(24_000)));
+    assert!(matches!(rope.repr, Repr::Node(_)) && rope.is_ascii_text());
+    for value in [&long, &rope] {
+        let mut sum = 0u64;
+        for index in 0..value.len16() {
+            sum += u64::from(value.unit_at(index).unwrap());
+        }
+        assert!(sum > 0);
+    }
+}
+
+/// TIMING guard, generous on purpose: 64,000 units were ~3 s per scan when the
+/// read was O(index) (about 60 s for 20 scans); linear it is well under a
+/// millisecond. The 2 s bound is ~1000x above the linear cost, so it cannot
+/// flake, yet a quadratic regression still trips it.
+#[test]
+fn timing_reading_64k_ascii_units_is_not_quadratic() {
+    let value = ZStr::from("a".repeat(64_000));
+    let start = std::time::Instant::now();
+    let mut sum = 0u64;
+    for _ in 0..20 {
+        for index in 0..value.len16() {
+            sum += u64::from(value.unit_at(index).unwrap());
+        }
+    }
+    assert_eq!(sum, 20 * 64_000 * 97);
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
 }

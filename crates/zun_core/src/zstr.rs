@@ -76,7 +76,12 @@ pub struct ZStr {
 
 #[derive(Clone)]
 enum Repr {
+    /// An ASCII-only flat string: `len16 == byte length`, so its length and any
+    /// unit index are O(1) with no cached metadata at all.
     Flat(Rc<str>),
+    /// A rope node, or a non-ASCII flat string: a node that was born flattened
+    /// (`flat` set, no operands) so it carries its cached `len16`. Keeping the
+    /// metadata in the node keeps `ZStr` two words.
     Node(Rc<Node>),
 }
 
@@ -242,25 +247,71 @@ impl ZStr {
         self.len() == 0
     }
 
-    /// Length in UTF-16 code units (`String.prototype.length`), without
-    /// flattening a rope node.
+    /// Length in UTF-16 code units (`String.prototype.length`), O(1): an ASCII flat
+    /// string has the byte length, every node (rope or born-flat non-ASCII text)
+    /// caches it, so nothing is flattened or rescanned.
+    #[inline]
     pub fn len16(&self) -> usize {
         match &self.repr {
-            Repr::Flat(text) => {
-                if text.is_ascii() {
-                    text.len()
-                } else {
-                    wtf16::len16(text)
-                }
-            }
+            Repr::Flat(text) => text.len(),
             Repr::Node(node) => node.len16,
         }
+    }
+
+    /// The one flat-string constructor. ASCII text stays a bare `Rc<str>`;
+    /// anything else becomes a node born flattened, so its UTF-16 length is
+    /// computed once, here, instead of on every `len16` call.
+    fn from_rc(text: Rc<str>) -> ZStr {
+        if text.is_ascii() {
+            return ZStr {
+                repr: Repr::Flat(text),
+            };
+        }
+        let byte_len = text.len();
+        let first_low = text.chars().next().is_some_and(is_lone_low);
+        let last_high = text.chars().next_back().is_some_and(is_lone_high);
+        ZStr {
+            repr: Repr::Node(Rc::new(Node {
+                len16: wtf16::len16(&text),
+                flat: OnceCell::from(text),
+                children: Cell::new(None),
+                byte_len,
+                first_low,
+                last_high,
+            })),
+        }
+    }
+
+    /// Whether every code point is ASCII. O(1): a string is ASCII exactly when
+    /// its UTF-16 length equals its UTF-8 byte length.
+    #[inline]
+    pub fn is_ascii_text(&self) -> bool {
+        self.len16() == self.len()
+    }
+
+    /// The UTF-16 code unit at `index` (`charCodeAt` without the number
+    /// coercion), or `None` when `index >= len16()`. The single owner of
+    /// "code unit at an index".
+    ///
+    /// O(1) for an ASCII string (flat, or a rope node once flattened -- the
+    /// first read of a node flattens it, as every other byte read does). A
+    /// non-ASCII string still walks its code units from the start, so it is
+    /// O(index); an index past the end is rejected in O(1) either way.
+    pub fn unit_at(&self, index: usize) -> Option<u16> {
+        if index >= self.len16() {
+            return None;
+        }
+        let text = self.as_str();
+        if self.is_ascii_text() {
+            return text.as_bytes().get(index).map(|&byte| u16::from(byte));
+        }
+        wtf16::encode(text).nth(index)
     }
 
     /// Whether the last scalar stands for a lone high surrogate.
     fn ends_with_lone_high(&self) -> bool {
         match &self.repr {
-            Repr::Flat(text) => text.chars().next_back().is_some_and(is_lone_high),
+            Repr::Flat(_) => false,
             Repr::Node(node) => node.last_high,
         }
     }
@@ -268,7 +319,7 @@ impl ZStr {
     /// Whether the first scalar stands for a lone low surrogate.
     fn starts_with_lone_low(&self) -> bool {
         match &self.repr {
-            Repr::Flat(text) => text.chars().next().is_some_and(is_lone_low),
+            Repr::Flat(_) => false,
             Repr::Node(node) => node.first_low,
         }
     }
@@ -290,9 +341,11 @@ impl ZStr {
         }
         let byte_len = self.len() + other.len();
         if byte_len < ROPE_MIN_BYTES {
-            return ZStr {
-                repr: Repr::Flat(wtf16::concat_rc(self.as_str(), other.as_str())),
-            };
+            let joined = wtf16::concat_rc(self.as_str(), other.as_str());
+            if self.is_ascii_text() && other.is_ascii_text() {
+                return ZStr { repr: Repr::Flat(joined) };
+            }
+            return ZStr::from_rc(joined);
         }
         let first_low = self.starts_with_lone_low();
         let last_high = other.ends_with_lone_high();
@@ -348,36 +401,28 @@ impl Borrow<str> for ZStr {
 impl From<&str> for ZStr {
     #[inline]
     fn from(text: &str) -> Self {
-        ZStr {
-            repr: Repr::Flat(Rc::from(text)),
-        }
+        ZStr::from_rc(Rc::from(text))
     }
 }
 
 impl From<String> for ZStr {
     #[inline]
     fn from(text: String) -> Self {
-        ZStr {
-            repr: Repr::Flat(Rc::from(text)),
-        }
+        ZStr::from_rc(Rc::from(text))
     }
 }
 
 impl From<Rc<str>> for ZStr {
     #[inline]
     fn from(data: Rc<str>) -> Self {
-        ZStr {
-            repr: Repr::Flat(data),
-        }
+        ZStr::from_rc(data)
     }
 }
 
 impl From<&String> for ZStr {
     #[inline]
     fn from(text: &String) -> Self {
-        ZStr {
-            repr: Repr::Flat(Rc::from(text.as_str())),
-        }
+        ZStr::from_rc(Rc::from(text.as_str()))
     }
 }
 
