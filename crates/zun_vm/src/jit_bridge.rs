@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use zun_codegen::JitKind;
 use zun_interp::value::Value;
 use zun_interp::{
-    run_function_on_current_heap_bare, run_method_on_current_heap_bare, Output, RunError,
+    run_function_on_current_heap_bare, run_method_on_running_interp, Output, RunError,
 };
 use zun_loader::ModuleLoader;
 use zun_module::{read_body, Module};
@@ -88,7 +88,7 @@ pub(crate) fn bridge_call(
     let heap = zun_gc::current_heap_ptr().ok_or(RunError::BadToken)?;
     let args: Vec<Value> = unpack_words(packed_args, &param_kinds, unsafe { &*heap });
 
-    match run_method_on_current_heap_bare(module, loader, rid, args, output) {
+    match run_method_on_running_interp(module, loader, rid, args, output) {
         Ok(result) => {
             let heap = zun_gc::current_heap_ptr().ok_or(RunError::BadToken)?;
             let (packed, carrier) = match return_kind {
@@ -722,7 +722,7 @@ pub(crate) extern "C" fn zun_jit_dyn_access(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zun_interp::CaptureOutput;
+    use zun_interp::{run_method_on_current_heap_bare, CaptureOutput};
 
     /// A bridged scalar call returns the same value the interpreter would.
     #[test]

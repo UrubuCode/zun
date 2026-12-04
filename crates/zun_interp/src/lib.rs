@@ -274,7 +274,7 @@ pub fn run_function_on_current_heap_bare(
         call_args.push(Value::Object(environment));
     }
     call_args.extend(user_args);
-    run_method_on_current_heap_bare(module, loader, handle.method_rid(), call_args, output)
+    run_method_on_running_interp(module, loader, handle.method_rid(), call_args, output)
 }
 
 /// Execute a method from a loaded module set, allowing top-level MemberRef calls.
@@ -321,6 +321,21 @@ pub fn run_method_on_current_heap_bare(
     output: &mut dyn Output,
 ) -> Result<Value, RunError> {
     runner::run_method_loaded_on_current_heap_bare(module, loader, method_rid, args, output)
+}
+
+/// As [`run_method_on_current_heap_bare`], for a call made by compiled code under a
+/// running interpreter (the JIT bridge): the callee runs on that interpreter, so
+/// what it schedules joins the program's own event loop instead of draining at
+/// the end of the call. With no interpreter published for `module`, it is exactly
+/// [`run_method_on_current_heap_bare`].
+pub fn run_method_on_running_interp(
+    module: &Module,
+    loader: Option<&zun_loader::ModuleLoader>,
+    method_rid: u32,
+    args: Vec<Value>,
+    output: &mut dyn Output,
+) -> Result<Value, RunError> {
+    runner::run_method_on_running_interp(module, loader, method_rid, args, output)
 }
 
 /// Build the `TypeError` for a null dereference raised by JIT-compiled code and

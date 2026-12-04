@@ -90,6 +90,24 @@ pub(crate) fn is_collecting(owner: *const ()) -> bool {
     COLLECTING.with(Cell::get) == owner as usize
 }
 
+/// The interpreter compiled code is running under, when one is published and it
+/// runs `module`; `None` for a host that entered compiled code directly (or for
+/// another module's interpreter, whose tables are not this module's).
+///
+/// # Safety
+/// The pointer is only non-null while the interpreter that published it is parked
+/// in a hook call (see [`RunningInterpScope::enter`]); the caller is that hook
+/// call's callee, so it is the only code touching the interpreter, and it must
+/// not keep the reference past the call.
+pub(crate) unsafe fn running_interp_for<'a>(module: &Module) -> Option<&'a mut Interp<'static>> {
+    let running = RUNNING.with(Cell::get);
+    if running.is_null() {
+        return None;
+    }
+    let interp = unsafe { &mut *running };
+    std::ptr::eq(interp.module, module).then_some(interp)
+}
+
 /// Run one named dynamic access on the interpreter compiled code runs under (a
 /// bare one over `module` when none is published). `name` is the module
 /// string-heap index of the property name, as the instruction operand carries it.

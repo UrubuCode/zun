@@ -784,6 +784,59 @@ pub(crate) fn run_method_loaded_on_current_heap_bare(
     Ok(result)
 }
 
+/// Run `method_rid` for a call made from compiled code (the JIT bridge) on the
+/// current heap, on the interpreter that handed control to that code when one is
+/// published for `module`, and on a bare one otherwise.
+///
+/// The real interpreter owns the scheduler, the promise table and the timer
+/// source, so a microtask or timer the callee queues goes where the rest of the
+/// program's do and runs when the outer run drains: this path never pumps the
+/// event loop, and leaves finalization callbacks queued on the heap for the outer
+/// run too. A fresh interpreter has its own empty scheduler, which is why the
+/// bare path (a host that enters compiled code directly) must drain at the end
+/// of the call instead.
+pub(crate) fn run_method_on_running_interp(
+    module: &Module,
+    loader: Option<&zun_loader::ModuleLoader>,
+    method_rid: u32,
+    args: Vec<Value>,
+    output: &mut dyn Output,
+) -> Result<Value, RunError> {
+    // SAFETY: see `running_interp_for`; this call is the hook call's callee.
+    let running = unsafe { super::dyn_entry::running_interp_for(module) };
+    // A frame queued for resumption belongs to the dispatch the interpreter is
+    // parked in, and `call` would take it for this callee: answer on a bare
+    // interpreter instead.
+    let Some(interp) = running.filter(|interp| interp.resume_frame.is_none()) else {
+        return run_method_loaded_on_current_heap_bare(module, loader, method_rid, args, output);
+    };
+    // The callee runs on the interpreter alone, as it does on a bare one: the hook
+    // is mid-call (it holds its compiler state across the native frame that bridged
+    // here) and is not re-entrant, so a loop or call inside the callee must not
+    // reach it. It is put back before returning.
+    let hook = interp.hook.take();
+    let first = interp.call(method_rid, args, None);
+    let outcome = match first {
+        Err(RunError::Suspended) => interp
+            .suspended
+            .take()
+            .map(ExecutionOutcome::Suspended)
+            .unwrap_or_else(|| {
+                ExecutionOutcome::Fault(RunError::Malformed(
+                    "suspended execution did not provide a frame".into(),
+                ))
+            }),
+        other => ExecutionOutcome::from_result(other),
+    };
+    // A suspension (an `await` that no coroutine wraps) is parked on the shared
+    // scheduler and pumped until it resumes, as the bare path does on its own.
+    let result = interp
+        .drive_outcome(outcome, false)
+        .map_err(|error| interp.annotate_error(error));
+    interp.hook = hook;
+    result
+}
+
 impl Interp<'_> {
     /// Deliver callbacks queued by completed GC cycles on this interpreter's
     /// heap. Callback invocation reuses the same interpreter and heap, so
@@ -823,12 +876,25 @@ impl Interp<'_> {
     /// reactions (the turn-drain) before returning.
     pub(super) fn drive_to_completion(
         &mut self,
+        outcome: ExecutionOutcome,
+    ) -> Result<Value, RunError> {
+        self.drive_outcome(outcome, true)
+    }
+
+    /// [`Self::drive_to_completion`], with the final turn-drain optional. A call
+    /// nested inside a running interpreter (a bridged call) passes `false`: the
+    /// outer run owns the event loop and drains it when it gets control back.
+    pub(super) fn drive_outcome(
+        &mut self,
         mut outcome: ExecutionOutcome,
+        drain: bool,
     ) -> Result<Value, RunError> {
         loop {
             match outcome {
                 ExecutionOutcome::Complete(value) => {
-                    self.run_event_loop()?;
+                    if drain {
+                        self.run_event_loop()?;
+                    }
                     return Ok(value);
                 }
                 ExecutionOutcome::Thrown(value) => return Err(RunError::Thrown(value)),

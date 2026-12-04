@@ -242,3 +242,63 @@ fn an_osr_loop_with_a_virtual_call_beside_an_uncompilable_sibling_runs_natively(
     assert!(!hook.jit_is_defined(method_rid(&loaded, "", "run")), "run is only OSR-compiled");
     assert!(hook.osr_transfers() > 0, "the loop must have run natively");
 }
+
+/// A microtask queued by a callee the compiled caller reaches through the bridge
+/// joins the program's own queue: it runs after the script, in order, exactly as on
+/// Tier 0 - not at the end of the bridged call, as a nested interpreter with a
+/// scheduler of its own drained it.
+#[test]
+fn a_microtask_queued_by_a_bridged_direct_callee_runs_after_the_script() {
+    let src = "function sched(tag: number): number { queueMicrotask(() => { console.log('micro ' + tag); }); return 1; }\n\
+        function hot(tag: number): number { let s = 0; for (let i = 0; i < 20; i++) { s = s + 1; } return s + sched(tag); }\n\
+        for (let k = 0; k < 4; k++) { console.log('after ' + hot(k)); }\n\
+        console.log('end');";
+    let (plain, jitted, defined) = run_tiers(src, &[("", "hot"), ("", "sched")]);
+    assert_eq!(plain.1, None, "{plain:?}");
+    assert_eq!(
+        plain.0,
+        ["after 21", "after 21", "after 21", "after 21", "end", "micro 0", "micro 1", "micro 2", "micro 3"]
+    );
+    assert_eq!(plain, jitted);
+    assert_eq!(defined, [true, false], "hot compiles, sched is the bridged callee");
+}
+
+/// The same through the virtual cold path: the receiver's own override is not
+/// compiled and queues a microtask.
+#[test]
+fn a_microtask_queued_by_a_bridged_virtual_callee_runs_after_the_script() {
+    let src = format!(
+        "{HIERARCHY}\
+        class Queuer extends Animal {{ step(i: number): number {{ queueMicrotask(() => {{ console.log('micro ' + i); }}); return i; }} }}\n\
+        function run(a: Animal, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + a.step(k); }} return t; }}\n\
+        for (let r = 0; r < 3; r++) {{ console.log('run', run(new Queuer(), 3), run(new Quick(), 3)); }}\n\
+        console.log('end');"
+    );
+    let (plain, jitted, defined) = run_tiers(&src, &[("", "run"), ("Queuer", "step"), ("Quick", "step")]);
+    assert_eq!(plain.1, None, "{plain:?}");
+    let mut expected = vec!["run 3 36"; 3].into_iter().map(String::from).collect::<Vec<_>>();
+    expected.push("end".into());
+    expected.extend(["micro 0", "micro 1", "micro 2"].repeat(3).into_iter().map(String::from));
+    assert_eq!(plain.0, expected);
+    assert_eq!(plain, jitted);
+    assert_eq!(defined, [true, false, true], "Queuer.step is the uncompiled implementation");
+}
+
+/// A bridged callee that queues a microtask and then throws: the throw still leaves
+/// as a value and the microtask runs later, as on Tier 0.
+#[test]
+fn a_bridged_callee_that_queues_then_throws_still_leaves_its_microtask() {
+    let src = "class Boom { code: number = 7; }\n\
+        function boom(tag: number): number { queueMicrotask(() => { console.log('micro ' + tag); }); throw new Boom(); }\n\
+        function hot(tag: number): number { let s = 0; for (let i = 0; i < 20; i++) { s = s + 1; } return s + boom(tag); }\n\
+        for (let k = 0; k < 3; k++) { try { hot(k); } catch (e) { console.log('caught ' + (e as Boom).code); } }\n\
+        console.log('end');";
+    let (plain, jitted, defined) = run_tiers(src, &[("", "hot"), ("", "boom")]);
+    assert_eq!(plain.1, None, "{plain:?}");
+    assert_eq!(
+        plain.0,
+        ["caught 7", "caught 7", "caught 7", "end", "micro 0", "micro 1", "micro 2"]
+    );
+    assert_eq!(plain, jitted);
+    assert_eq!(defined, [true, false]);
+}
