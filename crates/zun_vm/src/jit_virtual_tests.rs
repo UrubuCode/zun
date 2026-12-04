@@ -302,3 +302,20 @@ fn a_bridged_callee_that_queues_then_throws_still_leaves_its_microtask() {
     assert_eq!(plain, jitted);
     assert_eq!(defined, [true, false]);
 }
+
+/// The static callee itself is the uncompiled implementation: the caller still
+/// compiles and every call goes through the null-slot cold path to the interpreter,
+/// with the throw and the microtask semantics of the other bridged calls.
+#[test]
+fn a_caller_compiles_when_the_static_callee_of_its_virtual_call_is_not() {
+    let src = format!(
+        "{COLLISION}\
+        function run(b: Bad, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + b.step(k); }} return t; }}\n\
+        for (let r = 0; r < 3; r++) {{ console.log(run(new Bad(), 10)); }}"
+    );
+    let (plain, jitted, defined) = run_tiers(&src, &[("", "run"), ("Bad", "step")]);
+    assert_eq!(plain.1, None, "{plain:?}");
+    assert_eq!(plain.0, vec!["1045"; 3]);
+    assert_eq!(plain, jitted);
+    assert_eq!(defined, [true, false], "run compiles, Bad.step is bridged");
+}

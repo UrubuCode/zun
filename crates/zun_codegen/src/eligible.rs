@@ -1770,9 +1770,10 @@ fn first_unsupported(instrs: &[zun_il::Instruction]) -> Option<String> {
 enum CalleeKind {
     /// A direct `Call`: an ineligible callee is bridged to the interpreter.
     Direct,
-    /// The static callee of a `CallVirt`. It must be eligible: the slots of the types that
-    /// resolve to it are filled with its code, and the call site's cold path is only for
-    /// the receivers that resolve elsewhere.
+    /// The static callee of a `CallVirt`. Like the other implementations it may stay
+    /// uncompiled: the slots of the types that resolve to it are then null, and the call
+    /// site's cold path runs it on the interpreter (which shares the program's scheduler,
+    /// so what it queues joins the program's own event loop).
     VirtualStatic,
     /// Another method of the same name, which the `CallVirt` may dispatch to. It may stay
     /// uncompiled: its slot is null and the call site dispatches a null slot through the
@@ -1866,15 +1867,15 @@ fn analyze(
                 // slot — as long as its signature is marshalable by the
                 // packed-value ABI.
                 //
-                // A `CallVirt` needs its static callee compiled, but not every other
-                // method of the same name (virtual slots are assigned by name across the
-                // whole module, so an unrelated class's uncompilable `step` would
-                // otherwise keep every `step` caller on Tier 0). With a bridge, such a
-                // method's vtable slot stays null and the call site dispatches a null
-                // slot through the interpreter, with the static callee's signature.
+                // A `CallVirt` does not need any implementation compiled, its static
+                // callee included (virtual slots are assigned by name across the whole
+                // module, so an unrelated class's uncompilable `step` would otherwise keep
+                // every `step` caller on Tier 0). With a bridge, such a method's vtable
+                // slot stays null and the call site dispatches a null slot through the
+                // interpreter, with the static callee's signature.
                 match kind {
                     CalleeKind::Direct => bridge_available && bridge_marshalable(module, c),
-                    CalleeKind::VirtualStatic => false,
+                    CalleeKind::VirtualStatic => bridge_available && bridge_marshalable(module, c),
                     CalleeKind::VirtualOther => bridge_available,
                 }
             })
@@ -1906,7 +1907,7 @@ fn analyze(
             !eligible.contains(&c)
                 && match kind {
                     CalleeKind::Direct => !(bridge_available && bridge_marshalable(module, c)),
-                    CalleeKind::VirtualStatic => true,
+                    CalleeKind::VirtualStatic => !(bridge_available && bridge_marshalable(module, c)),
                     CalleeKind::VirtualOther => !bridge_available,
                 }
         });
