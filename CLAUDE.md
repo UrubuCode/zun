@@ -84,6 +84,7 @@ plus these project rules distilled from its pitfalls section:
 - Tests accompany each crate (`cargo test` at workspace level must stay green).
 - Round-trip tests for the format (emit → read → disassemble) are mandatory for any
   metadata/IL change.
-- Standard library lives in `std/` as typed TypeScript compiled by the project's own
-  compiler; Rust-side intrinsics live in `zun_core` with the frozen layouts
+- Standard library lives in `crates/zun_prelude/` (`src/prelude.zun` plus
+  `builtin/*.zun`) as typed TypeScript compiled by the project's own compiler;
+  Rust-side intrinsics live in `zun_core` with the frozen layouts
   (Object/String/Array/Function).
