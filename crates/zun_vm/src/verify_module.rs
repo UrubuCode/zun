@@ -8,7 +8,7 @@
 use zun_il::{Opcode, Operand};
 use zun_loader::{ModuleLoader, ModuleScope};
 use zun_module::{read_body, Module};
-use zun_verify::{verify, MethodInfo};
+use zun_verify::{verify_body, MethodInfo};
 
 /// A verification failure tied to the method it occurred in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +88,15 @@ fn verify_module_with(
             returns_value: body.returns_value,
         };
 
-        verify(body.code, info, &resolve).map_err(|error| ModuleVerifyError {
+        // `verify_body`, not bare `verify`: it also checks the exception table --
+        // every region on an instruction boundary and inside the body, no two
+        // regions crossing, and each catch type naming a real `TypeDef`. Without
+        // it a malformed handler table reached both tiers unchecked.
+        let catch_type_exists = |token: zun_metadata::Token| {
+            token.table() == Some(zun_metadata::TableKind::TypeDef)
+                && (1..=module.tables.type_defs.len() as u32).contains(&token.rid())
+        };
+        verify_body(&body, info, &resolve, &catch_type_exists).map_err(|error| ModuleVerifyError {
             method_rid: rid,
             method_name: module.strings.get(method.name).to_string(),
             error,
