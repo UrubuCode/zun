@@ -8,6 +8,7 @@
 
 pub mod check;
 pub mod hir;
+pub mod inline;
 pub mod loop_counters;
 pub mod prove;
 mod realm;

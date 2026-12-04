@@ -457,7 +457,7 @@ fn wrap_expr(expr: &mut Expr, slot: LocalSlot, int_ty: Ty) {
 }
 
 /// The expressions and nested statements directly owned by `stmt`.
-fn parts<'a>(stmt: &'a mut Stmt, exprs: &mut Vec<&'a mut Expr>, stmts: &mut Vec<&'a mut Stmt>) {
+pub(crate) fn parts<'a>(stmt: &'a mut Stmt, exprs: &mut Vec<&'a mut Expr>, stmts: &mut Vec<&'a mut Stmt>) {
     match stmt {
         Stmt::Let { init, .. } | Stmt::BoxedLet { init, .. } => exprs.push(init),
         Stmt::Group(body) => stmts.extend(body.iter_mut()),
@@ -522,7 +522,7 @@ fn parts<'a>(stmt: &'a mut Stmt, exprs: &mut Vec<&'a mut Expr>, stmts: &mut Vec<
 }
 
 /// The sub-expressions directly owned by `expr`.
-fn expr_children(expr: &mut Expr) -> Vec<&mut Expr> {
+pub(crate) fn expr_children(expr: &mut Expr) -> Vec<&mut Expr> {
     use ExprKind::*;
     let mut out: Vec<&mut Expr> = Vec::new();
     match &mut expr.kind {

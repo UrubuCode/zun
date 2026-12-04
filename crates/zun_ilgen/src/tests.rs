@@ -204,8 +204,11 @@ fn if_else_falls_through_correctly() {
 
 #[test]
 fn string_concat_and_user_calls_lower() {
+    // `greet` has a two-statement body on purpose: this test is about lowering a
+    // user call, so the callee must be one that tiny-function inlining declines
+    // (`zun_sema::inline` only takes a single `return <expr>;`).
     let module = lower_src(
-        "function greet(who: string): string { return \"hi \" + who; }\n\
+        "function greet(who: string): string { const s = \"hi \" + who; return s; }\n\
          function main() { print(greet(\"zun\")); }",
     );
     // main is function index 1 -> MethodDef RID 2.
