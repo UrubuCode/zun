@@ -22,7 +22,6 @@ mod jit_exception_tests;
 #[cfg(test)]
 mod jit_virtual_tests;
 mod native_hook;
-mod promise;
 mod verify_module;
 
 /// The machine-level async substrate (promises, continuations, scheduling
@@ -134,10 +133,6 @@ pub use ffi::{
 };
 pub use jit_hook::{JitHook, OsrRequest};
 pub use native_hook::NativeCallHook;
-pub use promise::{
-    AsyncStateMachine, GeneratorIteratorResult, GeneratorStateMachine, GeneratorStep,
-    MicrotaskQueue, Poll, Promise, PromiseAwaiter, PromiseState, Scheduler,
-};
 pub use verify_module::{
     verify_loaded_module, verify_method_range, verify_module, ModuleVerifyError,
 };
