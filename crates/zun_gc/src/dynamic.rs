@@ -811,7 +811,7 @@ impl Heap {
             && !self.proxies.contains_key(&address)
             && !self.bigints.contains_key(&address)
             && !self.typed_views.contains_key(&address)
-            && !self.buffers.contains_key(&address)
+            && self.buffer_word(object).is_none()
             && !self.data_views.contains_key(&address)
             && !self.regexes.contains_key(&address)
     }

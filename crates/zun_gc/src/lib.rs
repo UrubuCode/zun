@@ -317,7 +317,9 @@ pub struct Heap {
     /// by `(owner address, field slot)` — the exact analogue of `arrays` — and
     /// is traced, relocated, swept, and write-barriered like array elements.
     any_fields: HashMap<usize, HashMap<usize, zun_core::Any>>,
-    /// Contiguous byte storage associated with ArrayBuffer objects.
+    /// Byte storage for the ArrayBuffers whose bytes are NOT inline: resizable
+    /// ones (an inline payload cannot grow in place) and fixed ones above
+    /// `ARRAY_BUFFER_INLINE_MAX_BYTES`. A small fixed-length buffer is in no table.
     buffers: HashMap<usize, zun_core::ByteBuffer>,
     /// DataView descriptors associated with managed view objects.
     data_views: HashMap<usize, zun_core::DataView>,
@@ -363,7 +365,10 @@ pub struct Heap {
     proxies: HashMap<usize, proxies::ProxyRecord>,
     /// Record index by object address, for tracing child references.
     by_addr: HashMap<usize, usize>,
-    /// Dead record indices available for reuse, keyed by field count. A
+    /// Dead record indices available for reuse, keyed by the TOTAL body size
+    /// (`field_count + payload_slots`): a block is only reusable at exactly the
+    /// size it was allocated with, and keying by fields alone would hand an
+    /// object with an inline payload an undersized block. A
     /// record reused from here keeps its address, so it may only be reused
     /// while that storage is still exclusively its own.
     free: HashMap<usize, Vec<usize>>,
@@ -650,7 +655,7 @@ impl Heap {
                 reclaimable_slots: 0,
             },
             |mut plan, record| {
-                let slots = zun_core::OBJECT_HEADER_SLOTS + record.field_count;
+                let slots = record.total_slots();
                 if record.alive {
                     plan.live_objects += 1;
                     plan.live_slots += slots;
@@ -780,7 +785,7 @@ impl Heap {
             if record.generation == records::Generation::Young {
                 still_young.push(idx);
             }
-            let slots = zun_core::OBJECT_HEADER_SLOTS + record.field_count;
+            let slots = record.total_slots();
             let old = record.addr;
             let new = allocate(&mut new_chunks, &mut new_cursor, slots);
             live_bytes += slots * std::mem::size_of::<u64>();
@@ -1305,6 +1310,8 @@ impl Heap {
         let map = |address| relocation.relocate_address(address);
         let mut rewritten = 0;
 
+        // Only side-table buffers are walked: an inline buffer's bytes are moved
+        // with its object by the copy of its total slots, and hold no references.
         let buffers = std::mem::take(&mut self.buffers);
         let mut mapped_buffers = HashMap::with_capacity_and_hasher(buffers.len(), Default::default());
         for (address, buffer) in buffers {
@@ -1594,7 +1601,7 @@ impl Heap {
     ) -> Option<f64> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_f64(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -1610,7 +1617,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_f64(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,

@@ -31,7 +31,7 @@ mod zstr;
 pub use any_value::{Any, AnyTag, ANY_ALIGN, ANY_PAYLOAD_OFFSET, ANY_SIZE, ANY_TAG_OFFSET};
 pub use arrays::{ArrayIterator, ArrayStorage};
 pub use bigint::BigInt;
-pub use byte_buffer::ByteBuffer;
+pub use byte_buffer::{ByteBuffer, ByteSlice, ByteSliceMut, Bytes, BytesMut};
 pub use collection_iterators::{MapIterator, SetIterator};
 pub use date_value::DateValue;
 pub use dynamic_object::{DynamicObject, PropertyDescriptor};
@@ -62,6 +62,61 @@ pub const SLOT_SIZE: usize = 8;
 
 /// Number of slots reserved before an object's first field.
 pub const OBJECT_HEADER_SLOTS: usize = 2;
+
+// ---------------------------------------------------------------------------
+// Variable-size objects with an inline payload
+//
+// This is CoreCLR's `ArrayBase` shape (`vm/object.h:435-452`): the component
+// count sits immediately after the header and the elements follow it inline,
+// which is what lets `Object::GetSize` (`vm/object.inl:33-47`) size an object
+// from the object alone.
+//
+// THE RULE (the array stage depends on it): a payload-bearing kind has a
+// FIXED field layout, and the word that says how long the payload is lives at
+// a FIXED slot, so the object's size is derivable from the object itself with
+// no table consulted. `ArrayBuffer` has `field_count == 0`, its length word at
+// slot `OBJECT_HEADER_SLOTS` (2) and its payload bytes from slot 3 on. A kind
+// that wants a field layout *and* a payload puts the length word first among
+// the fields, never after a variable region.
+//
+// The payload is never traced and never rewritten on relocation: it holds
+// bytes, not references. The collector copies it only because it copies the
+// object's total slot count.
+// ---------------------------------------------------------------------------
+
+/// Slot holding an `ArrayBuffer`'s length word.
+pub const ARRAY_BUFFER_LENGTH_SLOT: usize = OBJECT_HEADER_SLOTS;
+
+/// First slot of an inline `ArrayBuffer`'s payload bytes.
+pub const ARRAY_BUFFER_PAYLOAD_SLOT: usize = OBJECT_HEADER_SLOTS + 1;
+
+/// The length word's low 56 bits are the byte length. The top byte carries the
+/// per-buffer flags that a side-table `ByteBuffer` keeps in its own fields, so a
+/// fixed-length buffer needs no table entry at all.
+pub const ARRAY_BUFFER_LENGTH_MASK: u64 = (1 << 56) - 1;
+
+/// The buffer's bytes are NOT inline: it is resizable and lives in the heap's
+/// side table (an inline payload cannot grow in place). The word carries no
+/// length in this case.
+pub const ARRAY_BUFFER_SIDE_TABLE: u64 = 1 << 63;
+
+/// An inline buffer whose bytes were moved out by `transfer`. Its length reads
+/// as 0 and every access fails, as ES2024 requires. The payload slots stay
+/// allocated: an object cannot shrink in place.
+pub const ARRAY_BUFFER_DETACHED: u64 = 1 << 62;
+
+/// An inline buffer branded as a `SharedArrayBuffer`.
+pub const ARRAY_BUFFER_SHARED: u64 = 1 << 61;
+
+/// Largest fixed-length buffer stored inline. A larger one takes the side-table
+/// path: an inline payload is copied by every promotion and compaction, and
+/// must fit a heap chunk.
+pub const ARRAY_BUFFER_INLINE_MAX_BYTES: usize = 8 * 1024;
+
+/// Payload slots (length word included) for an inline buffer of `len` bytes.
+pub const fn array_buffer_payload_slots(len: usize) -> usize {
+    1 + len.div_ceil(SLOT_SIZE)
+}
 
 /// Convert an object field slot to its byte offset in the frozen layout.
 pub const fn field_offset(slot: usize) -> usize {

@@ -368,9 +368,8 @@ impl Heap {
             let mut relocation = RelocationMap::with_capacity(survivors.len());
             moved.reserve(survivors.len());
             for idx in survivors {
-                let field_count = self.records[idx].field_count;
                 let old = self.records[idx].addr;
-                let slots = zun_core::OBJECT_HEADER_SLOTS + field_count;
+                let slots = self.records[idx].total_slots();
                 let bytes = slots * std::mem::size_of::<u64>();
                 self.promoted_since_compaction += bytes;
                 survived_bytes += bytes;
@@ -539,7 +538,16 @@ impl Heap {
         r.marked = false;
         let addr = r.addr;
         let address = addr as usize;
-        let field_count = r.field_count;
+        let body = r.field_count + r.payload_slots;
+        if r.payload_slots != 0 && !addr.is_null() {
+            // An inline-payload object is recognised by its header, not by a
+            // side-table entry, so a stale handle to a dead one would otherwise
+            // keep reading its bytes until the block is reused. Dropping the
+            // header makes it answer "not a buffer", as a swept table entry did.
+            // Gated on the payload so a plain dead object's memory stays
+            // untouched by the sweep.
+            unsafe { *addr = 0 };
+        }
         self.by_addr.remove(&address);
         // A plain object is in none of the side tables below, and a table
         // that holds nothing cannot hold this address: the emptiness check is
@@ -556,7 +564,7 @@ impl Heap {
         if evacuate && address_in(nursery_ranges, addr) {
             released_dead.push(idx);
         } else {
-            self.free.entry(field_count).or_default().push(idx);
+            self.free.entry(body).or_default().push(idx);
         }
     }
 

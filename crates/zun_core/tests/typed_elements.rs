@@ -4,7 +4,7 @@
 //! each kind stores the bit pattern JS stores, a view refuses to be read as
 //! another kind, and the window bounds are the view's and not the buffer's.
 
-use zun_core::{ByteBuffer, TypedArrayView, TypedElement};
+use zun_core::{ByteBuffer, Bytes, TypedArrayView, TypedElement};
 
 fn window(element: TypedElement, elements: usize) -> (ByteBuffer, TypedArrayView) {
     let buffer = ByteBuffer::new(64);

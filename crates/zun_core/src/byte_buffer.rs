@@ -116,67 +116,108 @@ impl ByteBuffer {
         true
     }
 
-    pub fn len(&self) -> usize {
-        self.bytes.len()
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
     }
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-    pub fn get(&self, index: usize) -> Option<u8> {
-        self.bytes.get(index).copied()
-    }
+}
 
-    pub fn set(&mut self, index: usize, value: u8) -> bool {
-        let Some(slot) = self.bytes.get_mut(index) else {
+/// Read access to a run of bytes: the one interface the views and `DataView`s
+/// are written against, so the same code serves a buffer whose bytes live in a
+/// side table ([`ByteBuffer`]) and one whose bytes live inline in the heap
+/// object ([`ByteSlice`]). A detached buffer presents an empty slice, so every
+/// access on it fails the bounds check, as ES2024 requires.
+pub trait Bytes {
+    fn as_bytes(&self) -> &[u8];
+
+    fn len(&self) -> usize {
+        self.as_bytes().len()
+    }
+    fn is_empty(&self) -> bool {
+        self.as_bytes().is_empty()
+    }
+    fn get(&self, index: usize) -> Option<u8> {
+        self.as_bytes().get(index).copied()
+    }
+    fn read_u16(&self, offset: usize) -> Option<u16> {
+        let bytes = self.as_bytes().get(offset..offset.checked_add(2)?)?;
+        Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+    fn read_u32(&self, offset: usize) -> Option<u32> {
+        let bytes = self.as_bytes().get(offset..offset.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+    fn read_f64(&self, offset: usize) -> Option<f64> {
+        let bytes = self.as_bytes().get(offset..offset.checked_add(8)?)?;
+        Some(f64::from_le_bytes(bytes.try_into().unwrap()))
+    }
+}
+
+/// Write access on top of [`Bytes`]. Writes never change the length: a
+/// resizable buffer grows through [`ByteBuffer::resize`], not through here.
+pub trait BytesMut: Bytes {
+    fn as_bytes_mut(&mut self) -> &mut [u8];
+
+    fn set(&mut self, index: usize, value: u8) -> bool {
+        let Some(slot) = self.as_bytes_mut().get_mut(index) else {
             return false;
         };
         *slot = value;
         true
     }
-    pub fn as_slice(&self) -> &[u8] {
+    fn write_u16(&mut self, offset: usize, value: u16) -> bool {
+        self.write_le(offset, value.to_le_bytes())
+    }
+    fn write_u32(&mut self, offset: usize, value: u32) -> bool {
+        self.write_le(offset, value.to_le_bytes())
+    }
+    fn write_f64(&mut self, offset: usize, value: f64) -> bool {
+        self.write_le(offset, value.to_le_bytes())
+    }
+    #[doc(hidden)]
+    fn write_le<const N: usize>(&mut self, offset: usize, bytes: [u8; N]) -> bool {
+        let Some(end) = offset.checked_add(N) else {
+            return false;
+        };
+        match self.as_bytes_mut().get_mut(offset..end) {
+            Some(window) => {
+                window.copy_from_slice(&bytes);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Borrowed bytes living inline in a heap object's payload.
+#[derive(Debug, Clone, Copy)]
+pub struct ByteSlice<'a>(pub &'a [u8]);
+
+/// Mutably borrowed bytes living inline in a heap object's payload.
+#[derive(Debug)]
+pub struct ByteSliceMut<'a>(pub &'a mut [u8]);
+
+impl Bytes for ByteSlice<'_> {
+    fn as_bytes(&self) -> &[u8] {
+        self.0
+    }
+}
+impl Bytes for ByteSliceMut<'_> {
+    fn as_bytes(&self) -> &[u8] {
+        self.0
+    }
+}
+impl BytesMut for ByteSliceMut<'_> {
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        self.0
+    }
+}
+impl Bytes for ByteBuffer {
+    fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
-
-    pub fn read_u16(&self, offset: usize) -> Option<u16> {
-        let bytes = self.bytes.get(offset..offset.checked_add(2)?)?;
-        Some(u16::from_le_bytes([bytes[0], bytes[1]]))
-    }
-    pub fn write_u16(&mut self, offset: usize, value: u16) -> bool {
-        let Some(bytes) = self.bytes.get_mut(offset..offset.saturating_add(2)) else {
-            return false;
-        };
-        if bytes.len() != 2 {
-            return false;
-        }
-        bytes.copy_from_slice(&value.to_le_bytes());
-        true
-    }
-    pub fn read_u32(&self, offset: usize) -> Option<u32> {
-        let bytes = self.bytes.get(offset..offset.checked_add(4)?)?;
-        Some(u32::from_le_bytes(bytes.try_into().unwrap()))
-    }
-    pub fn write_u32(&mut self, offset: usize, value: u32) -> bool {
-        let Some(bytes) = self.bytes.get_mut(offset..offset.saturating_add(4)) else {
-            return false;
-        };
-        if bytes.len() != 4 {
-            return false;
-        }
-        bytes.copy_from_slice(&value.to_le_bytes());
-        true
-    }
-    pub fn read_f64(&self, offset: usize) -> Option<f64> {
-        let bytes = self.bytes.get(offset..offset.checked_add(8)?)?;
-        Some(f64::from_le_bytes(bytes.try_into().unwrap()))
-    }
-    pub fn write_f64(&mut self, offset: usize, value: f64) -> bool {
-        let Some(bytes) = self.bytes.get_mut(offset..offset.saturating_add(8)) else {
-            return false;
-        };
-        if bytes.len() != 8 {
-            return false;
-        }
-        bytes.copy_from_slice(&value.to_le_bytes());
-        true
+}
+impl BytesMut for ByteBuffer {
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.bytes
     }
 }

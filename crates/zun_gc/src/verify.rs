@@ -210,6 +210,24 @@ impl Heap {
             }
             let object = Obj(record.addr);
             let addr = record.addr as usize;
+            if object.runtime_kind() == Some(K::ArrayBuffer) {
+                // The length word's side-table flag and the `buffers` table
+                // must agree: a flagged buffer with no entry has lost its
+                // bytes, an entry for an unflagged one is a stale table row.
+                let word = unsafe { *record.addr.add(zun_core::ARRAY_BUFFER_LENGTH_SLOT) };
+                let flagged = word & zun_core::ARRAY_BUFFER_SIDE_TABLE != 0;
+                if flagged != self.buffers.contains_key(&addr) {
+                    violations.push(format!(
+                        "ArrayBuffer {addr:#x} says side-table={flagged} in its length word \
+                         but `buffers` disagrees"
+                    ));
+                }
+                if record.payload_slots == 0 {
+                    violations.push(format!(
+                        "ArrayBuffer {addr:#x} has no length word (payload_slots == 0)"
+                    ));
+                }
+            }
             let what = match object.runtime_kind() {
                 None => "a typed instance",
                 Some(K::PlainObject) => "a PlainObject",

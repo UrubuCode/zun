@@ -61,6 +61,24 @@ impl Heap {
         kind: zun_core::RuntimeKind,
         field_count: usize,
     ) -> Obj {
+        self.alloc_with_payload(type_rid, kind, field_count, 0)
+    }
+
+    /// Allocate an object followed by `payload_slots` slots of inline payload.
+    ///
+    /// The payload is bytes, not references: it is never traced and never
+    /// rewritten, only copied (relocation copies the object's total slot count).
+    /// Where the payload's length is recorded is the kind's business and must be
+    /// a fixed slot (see the rule beside `ARRAY_BUFFER_LENGTH_SLOT`); the heap
+    /// only needs the slot count to size, free and move the block.
+    pub fn alloc_with_payload(
+        &mut self,
+        type_rid: u32,
+        kind: zun_core::RuntimeKind,
+        field_count: usize,
+        payload_slots: usize,
+    ) -> Obj {
+        let body = field_count + payload_slots;
         let header = match kind.builtin_id() {
             Some(id) => {
                 debug_assert_eq!(type_rid, 0, "a built-in {kind:?} has no TypeDef rid");
@@ -73,24 +91,29 @@ impl Heap {
         };
         let identity_hash = self.allocate_identity_hash();
         self.allocations = self.allocations.saturating_add(1);
-        if let Some(idx) = self.free.get_mut(&field_count).and_then(Vec::pop) {
+        if let Some(idx) = self.free.get_mut(&body).and_then(Vec::pop) {
             let addr = self.records[idx].addr;
             unsafe {
-                std::ptr::write_bytes(addr, 0, zun_core::OBJECT_HEADER_SLOTS + field_count);
+                std::ptr::write_bytes(addr, 0, zun_core::OBJECT_HEADER_SLOTS + body);
                 *addr = header;
                 *addr.add(1) = identity_hash;
             }
+            // The bucket key is the TOTAL body size, so the block is exactly big
+            // enough, but its former occupant may have split it between fields
+            // and payload differently.
+            self.records[idx].field_count = field_count;
+            self.records[idx].payload_slots = payload_slots;
             self.records[idx].alive = true;
             self.records[idx].marked = false;
             self.records[idx].generation = Generation::Young;
             self.by_addr.insert(addr as usize, idx);
             self.nursery_records.push(idx);
             self.nursery_bytes = self.nursery_bytes.saturating_add(
-                (zun_core::OBJECT_HEADER_SLOTS + field_count) * std::mem::size_of::<u64>(),
+                (zun_core::OBJECT_HEADER_SLOTS + body) * std::mem::size_of::<u64>(),
             );
             return Obj(addr);
         }
-        let slots = zun_core::OBJECT_HEADER_SLOTS + field_count;
+        let slots = zun_core::OBJECT_HEADER_SLOTS + body;
         assert!(slots <= CHUNK_SLOTS, "object larger than a heap chunk");
         if self.nursery_chunks.is_empty() || self.nursery_cursor + slots > CHUNK_SLOTS {
             if !self.nursery_chunks.is_empty()
@@ -123,6 +146,7 @@ impl Heap {
         let record = Record {
             addr: base,
             field_count,
+            payload_slots,
             alive: true,
             marked: false,
             generation: Generation::Young,
@@ -349,13 +373,6 @@ impl Heap {
             object.addr() as usize,
             zun_core::ArrayStorage::with_length(length),
         );
-        object
-    }
-
-    pub fn alloc_buffer(&mut self, length: usize) -> Obj {
-        let object = self.alloc(0, zun_core::RuntimeKind::ArrayBuffer, 0);
-        self.buffers
-            .insert(object.addr() as usize, zun_core::ByteBuffer::new(length));
         object
     }
 

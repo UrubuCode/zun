@@ -1,3 +1,4 @@
+use zun_core::Bytes as _;
 use super::{Heap, Obj};
 
 impl Heap {
@@ -108,7 +109,7 @@ impl Heap {
     ) -> Option<u32> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_u32(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -124,7 +125,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_u32(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -136,14 +137,14 @@ impl Heap {
     pub fn data_view_get_u8(&self, object: Obj, relative: usize) -> Option<u8> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?
-            .get_u8(self.buffers.get(&(buffer.addr() as usize))?, relative)
+            .get_u8(&self.buffer_bytes(buffer)?, relative)
     }
 
     pub fn data_view_set_u8(&mut self, object: Obj, relative: usize, value: u8) -> Option<bool> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_u8(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
         ))
@@ -152,14 +153,14 @@ impl Heap {
     pub fn data_view_get_i8(&self, object: Obj, relative: usize) -> Option<i8> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?
-            .get_i8(self.buffers.get(&(buffer.addr() as usize))?, relative)
+            .get_i8(&self.buffer_bytes(buffer)?, relative)
     }
 
     pub fn data_view_set_i8(&mut self, object: Obj, relative: usize, value: i8) -> Option<bool> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_i8(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
         ))
@@ -173,7 +174,7 @@ impl Heap {
     ) -> Option<i16> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_i16(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -189,7 +190,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_i16(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -204,7 +205,7 @@ impl Heap {
     ) -> Option<i32> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_i32(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -220,7 +221,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_i32(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -235,7 +236,7 @@ impl Heap {
     ) -> Option<f32> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_f32(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -251,7 +252,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_f32(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -266,7 +267,7 @@ impl Heap {
     ) -> Option<i64> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_i64(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -282,7 +283,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_i64(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -297,7 +298,7 @@ impl Heap {
     ) -> Option<u64> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_u64(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -313,7 +314,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_u64(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -328,7 +329,7 @@ impl Heap {
     ) -> Option<u16> {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         self.resolved_data_view(object)?.get_u16(
-            self.buffers.get(&(buffer.addr() as usize))?,
+            &self.buffer_bytes(buffer)?,
             relative,
             little_endian,
         )
@@ -344,7 +345,7 @@ impl Heap {
         let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
         let view = self.resolved_data_view(object)?;
         Some(view.set_u16(
-            self.buffers.get_mut(&(buffer.addr() as usize))?,
+            &mut self.buffer_bytes_mut(buffer)?,
             relative,
             value,
             little_endian,
@@ -372,7 +373,7 @@ macro_rules! typed_array_heap_access {
                 /// the index is outside it, or it is a view of another kind.
                 pub fn $get(&self, object: Obj, index: usize) -> Option<$repr> {
                     let (buffer, view) = self.typed_views.get(&(object.addr() as usize))?;
-                    let bytes = self.buffers.get(&(buffer.addr() as usize))?;
+                    let bytes = &self.buffer_bytes(*buffer)?;
                     // Re-resolve the window against the buffer's current
                     // length: a resize may have shrunk it out of bounds or
                     // (for a length-tracking view) changed how many elements
@@ -385,7 +386,7 @@ macro_rules! typed_array_heap_access {
                 pub fn $set(&mut self, object: Obj, index: usize, value: $arg) -> Option<bool> {
                     let (buffer, view) =
                         self.typed_views.get(&(object.addr() as usize)).copied()?;
-                    let bytes = self.buffers.get_mut(&(buffer.addr() as usize))?;
+                    let bytes = &mut self.buffer_bytes_mut(buffer)?;
                     let resolved = view.resolve(bytes.len())?;
                     Some(resolved.$write(bytes, index, value))
                 }

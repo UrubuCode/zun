@@ -1330,8 +1330,25 @@ fn young_collection_marks_registered_native_frame_roots() {
 
 #[test]
 fn compaction_rewrites_data_view_buffer_fields_and_indexes() {
+    compaction_rewrites_data_view_buffer_fields_and_indexes_for(false);
+}
+
+#[test]
+fn compaction_rewrites_data_view_resizable_buffer_fields_and_indexes() {
+    compaction_rewrites_data_view_buffer_fields_and_indexes_for(true);
+}
+
+/// A fixed buffer's bytes travel inline with the object; a resizable buffer's
+/// side-table entry has to be re-keyed to the new address. Both must read back
+/// the same bytes after the move.
+fn compaction_rewrites_data_view_buffer_fields_and_indexes_for(resizable: bool) {
     let mut heap = Heap::new();
-    let buffer = heap.alloc_buffer(8);
+    let buffer = if resizable {
+        heap.alloc_resizable_buffer(8, 16).unwrap()
+    } else {
+        heap.alloc_buffer(8)
+    };
+    heap.buffer_write_u32(buffer, 0, 0xCAFE_F00D);
     let view = heap.alloc_data_view(buffer, 0, 8).unwrap();
     let mut roots = vec![view];
 
@@ -1346,7 +1363,10 @@ fn compaction_rewrites_data_view_buffer_fields_and_indexes() {
     }
 
     let moved_buffer = roots[0].field(0) as usize;
-    assert!(heap.buffers.contains_key(&moved_buffer));
+    assert_eq!(heap.buffers.contains_key(&moved_buffer), resizable);
+    let moved_buffer = unsafe { Obj::from_addr(moved_buffer as *mut u64) };
+    assert_eq!(heap.buffer_len(moved_buffer), Some(8));
+    assert_eq!(heap.buffer_read_u32(moved_buffer, 0), Some(0xCAFE_F00D));
     assert!(heap.data_views.contains_key(&(roots[0].addr() as usize)));
 }
 

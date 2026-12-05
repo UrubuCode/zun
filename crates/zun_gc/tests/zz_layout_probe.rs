@@ -295,3 +295,145 @@ fn array_push() {
     }
     report("push", "ns/push", a, b, ARRAYS * PUSHES * ROUNDS);
 }
+
+/// Fixed-length `ArrayBuffer`: bytes inline in the object versus a `ByteBuffer`
+/// in a side table keyed by address.
+///
+/// Bytes are not references, so this is the one case where the inline layout can
+/// be measured without touching the reference graph. Model A is the real `Heap`,
+/// **collecting** when it asks to (the realistic steady state; see
+/// `no_refs` above). Nothing allocated here is held as a root, so collection
+/// stays O(nursery), not O(live set) -- the second documented trap. Model B is
+/// the floor: `[type][hash][byte_len][payload]`, no side table, no tracing.
+///
+/// Access is measured on a fixed working set held without collecting, because
+/// what is being priced there is the lookup (one hashed probe per access before
+/// the change, a header compare and a length-word load after), not allocation.
+///
+/// Recorded results (release, `-j 1`, 4 rounds, order alternated, two runs each;
+/// "before" measured on a pristine copy of HEAD with this same probe):
+///
+///   before: alloc 172.6 / 190.5 ns/buf   read 2.30 / 2.46 ns/byte   write 2.58 / 2.72 ns/byte
+///   after:  alloc  43.7 /  43.5 ns/buf   read 0.75 / 0.76 ns/byte   write 1.13 / 1.15 ns/byte
+///   floor (model B, same runs): alloc 12-19 ns/buf, read 0.5-0.6, write 1.0-1.1
+///
+/// Re-measure rather than trust this once the layout changes again.
+#[test]
+#[ignore = "measurement, not a gate"]
+fn fixed_buffer_allocation_and_byte_access() {
+    const N: usize = 400_000;
+    const BYTES: usize = 64;
+    const WORKING_SET: usize = 2_000;
+    const PASSES: usize = 200;
+    // Model B's payload is counted in slots: `[type][hash][len][8 slots]`.
+    let ty = TypeRecord { base_slots: 3, component_slots: 1 };
+    let (mut a_alloc, mut b_alloc) = (Duration::ZERO, Duration::ZERO);
+    let (mut a_read, mut b_read) = (Duration::ZERO, Duration::ZERO);
+    let (mut a_write, mut b_write) = (Duration::ZERO, Duration::ZERO);
+
+    for round in 0..ROUNDS {
+        let run_a = || {
+            let mut heap = zun_gc::Heap::new();
+            let start = Instant::now();
+            let mut last = None;
+            for _ in 0..N {
+                if heap.nursery_collection_due() {
+                    unsafe { heap.collect_young(&[], &no_refs) };
+                }
+                last = Some(heap.alloc_buffer(BYTES));
+            }
+            let alloc = start.elapsed();
+            assert!(last.is_some());
+
+            let set: Vec<zun_gc::Obj> = (0..WORKING_SET).map(|_| heap.alloc_buffer(BYTES)).collect();
+            let start = Instant::now();
+            for pass in 0..PASSES {
+                for &buffer in &set {
+                    for i in 0..BYTES {
+                        heap.buffer_set(buffer, std::hint::black_box(i), (i + pass) as u8);
+                    }
+                }
+            }
+            let write = start.elapsed();
+            let start = Instant::now();
+            let mut sum = 0u64;
+            for _ in 0..PASSES {
+                for &buffer in &set {
+                    for i in 0..BYTES {
+                        sum += heap.buffer_get(buffer, std::hint::black_box(i)).unwrap_or(0) as u64;
+                    }
+                }
+            }
+            let read = start.elapsed();
+            assert!(sum > 0, "model A read nothing");
+            (alloc, read, write)
+        };
+        let run_b = || {
+            let mut bump = Bump::new(N * 16);
+            let start = Instant::now();
+            let mut last = std::ptr::null_mut();
+            for i in 0..N {
+                last = bump.alloc(&ty, BYTES / 8, i as u64);
+            }
+            let alloc = start.elapsed();
+            assert!(!last.is_null());
+
+            let mut bump = Bump::new(WORKING_SET * 16);
+            let set: Vec<*mut u64> =
+                (0..WORKING_SET).map(|i| bump.alloc(&ty, BYTES / 8, i as u64)).collect();
+            let start = Instant::now();
+            for pass in 0..PASSES {
+                for &buffer in &set {
+                    let len = unsafe { *buffer.add(2) } as usize * 8;
+                    let payload = unsafe { buffer.add(3) } as *mut u8;
+                    for i in 0..BYTES {
+                        let i = std::hint::black_box(i);
+                        if i < len {
+                            unsafe { *payload.add(i) = (i + pass) as u8 };
+                        }
+                    }
+                }
+            }
+            let write = start.elapsed();
+            let start = Instant::now();
+            let mut sum = 0u64;
+            for _ in 0..PASSES {
+                for &buffer in &set {
+                    let len = unsafe { *buffer.add(2) } as usize * 8;
+                    let payload = unsafe { buffer.add(3) } as *const u8;
+                    for i in 0..BYTES {
+                        let i = std::hint::black_box(i);
+                        if i < len {
+                            sum += unsafe { *payload.add(i) } as u64;
+                        }
+                    }
+                }
+            }
+            let read = start.elapsed();
+            assert!(sum > 0, "model B read nothing");
+            (alloc, read, write)
+        };
+        if round % 2 == 0 {
+            let (al, rd, wr) = run_a();
+            a_alloc += al;
+            a_read += rd;
+            a_write += wr;
+            let (al, rd, wr) = run_b();
+            b_alloc += al;
+            b_read += rd;
+            b_write += wr;
+        } else {
+            let (al, rd, wr) = run_b();
+            b_alloc += al;
+            b_read += rd;
+            b_write += wr;
+            let (al, rd, wr) = run_a();
+            a_alloc += al;
+            a_read += rd;
+            a_write += wr;
+        }
+    }
+    report("buffer alloc", "ns/buf", a_alloc, b_alloc, N * ROUNDS);
+    report("byte read", "ns/byte", a_read, b_read, WORKING_SET * BYTES * PASSES * ROUNDS);
+    report("byte write", "ns/byte", a_write, b_write, WORKING_SET * BYTES * PASSES * ROUNDS);
+}

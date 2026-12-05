@@ -1,6 +1,6 @@
 //! Byte, data, and typed-array views over the core byte buffer.
 
-use super::ByteBuffer;
+use super::{Bytes, BytesMut};
 
 /// Bounds-checked view into a shared byte buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,20 +52,20 @@ impl ByteView {
         self.length
     }
 
-    pub fn read_u16(self, buffer: &ByteBuffer, relative: usize) -> Option<u16> {
+    pub fn read_u16(self, buffer: &impl Bytes, relative: usize) -> Option<u16> {
         let end = relative.checked_add(2)?;
         (end <= self.length)
             .then(|| buffer.read_u16(self.offset + relative))
             .flatten()
     }
 
-    pub fn write_u16(self, buffer: &mut ByteBuffer, relative: usize, value: u16) -> bool {
+    pub fn write_u16(self, buffer: &mut impl BytesMut, relative: usize, value: u16) -> bool {
         relative.checked_add(2).is_some_and(|end| {
             end <= self.length && buffer.write_u16(self.offset + relative, value)
         })
     }
 
-    pub fn read_u32(self, buffer: &ByteBuffer, relative: usize) -> Option<u32> {
+    pub fn read_u32(self, buffer: &impl Bytes, relative: usize) -> Option<u32> {
         let end = relative.checked_add(4)?;
         if end > self.length {
             return None;
@@ -73,7 +73,7 @@ impl ByteView {
         buffer.read_u32(self.offset + relative)
     }
 
-    pub fn write_u32(self, buffer: &mut ByteBuffer, relative: usize, value: u32) -> bool {
+    pub fn write_u32(self, buffer: &mut impl BytesMut, relative: usize, value: u32) -> bool {
         let Some(end) = relative.checked_add(4) else {
             return false;
         };
@@ -145,17 +145,17 @@ impl DataView {
             .map(|_| self.offset() + relative)
     }
 
-    pub fn get_u8(self, buffer: &ByteBuffer, relative: usize) -> Option<u8> {
+    pub fn get_u8(self, buffer: &impl Bytes, relative: usize) -> Option<u8> {
         buffer.get(self.bytes(relative, 1)?)
     }
 
-    pub fn set_u8(&self, buffer: &mut ByteBuffer, relative: usize, value: u8) -> bool {
+    pub fn set_u8(&self, buffer: &mut impl BytesMut, relative: usize, value: u8) -> bool {
         (*self)
             .bytes(relative, 1)
             .is_some_and(|offset| buffer.set(offset, value))
     }
 
-    pub fn get_u16(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<u16> {
+    pub fn get_u16(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<u16> {
         let offset = self.bytes(relative, 2)?;
         let bytes = [buffer.get(offset)?, buffer.get(offset + 1)?];
         Some(if little_endian {
@@ -167,7 +167,7 @@ impl DataView {
 
     pub fn set_u16(
         &self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: u16,
         little_endian: bool,
@@ -183,7 +183,7 @@ impl DataView {
         buffer.set(offset, bytes[0]) && buffer.set(offset + 1, bytes[1])
     }
 
-    pub fn get_u32(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<u32> {
+    pub fn get_u32(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<u32> {
         let offset = self.bytes(relative, 4)?;
         let bytes = [
             buffer.get(offset)?,
@@ -200,7 +200,7 @@ impl DataView {
 
     pub fn set_u32(
         &self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: u32,
         little_endian: bool,
@@ -219,7 +219,7 @@ impl DataView {
             .all(|(index, byte)| buffer.set(offset + index, byte))
     }
 
-    pub fn get_f64(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<f64> {
+    pub fn get_f64(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<f64> {
         let offset = self.bytes(relative, 8)?;
         let mut bytes = [0; 8];
         for (index, byte) in bytes.iter_mut().enumerate() {
@@ -234,7 +234,7 @@ impl DataView {
 
     pub fn set_f64(
         &self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: f64,
         little_endian: bool,
@@ -265,7 +265,7 @@ impl DataView {
 
     fn get_bytes<const N: usize>(
         self,
-        buffer: &ByteBuffer,
+        buffer: &impl Bytes,
         relative: usize,
         little_endian: bool,
     ) -> Option<[u8; N]> {
@@ -282,7 +282,7 @@ impl DataView {
 
     fn set_bytes<const N: usize>(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         mut bytes: [u8; N],
         little_endian: bool,
@@ -299,15 +299,15 @@ impl DataView {
             .all(|(index, byte)| buffer.set(offset + index, byte))
     }
 
-    pub fn get_i8(self, buffer: &ByteBuffer, relative: usize) -> Option<i8> {
+    pub fn get_i8(self, buffer: &impl Bytes, relative: usize) -> Option<i8> {
         self.get_u8(buffer, relative).map(|value| value as i8)
     }
 
-    pub fn set_i8(self, buffer: &mut ByteBuffer, relative: usize, value: i8) -> bool {
+    pub fn set_i8(self, buffer: &mut impl BytesMut, relative: usize, value: i8) -> bool {
         self.set_u8(buffer, relative, value as u8)
     }
 
-    pub fn get_i16(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<i16> {
+    pub fn get_i16(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<i16> {
         Some(i16::from_le_bytes(self.get_bytes::<2>(
             buffer,
             relative,
@@ -317,7 +317,7 @@ impl DataView {
 
     pub fn set_i16(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: i16,
         little_endian: bool,
@@ -325,7 +325,7 @@ impl DataView {
         self.set_bytes::<2>(buffer, relative, value.to_le_bytes(), little_endian)
     }
 
-    pub fn get_i32(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<i32> {
+    pub fn get_i32(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<i32> {
         Some(i32::from_le_bytes(self.get_bytes::<4>(
             buffer,
             relative,
@@ -335,7 +335,7 @@ impl DataView {
 
     pub fn set_i32(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: i32,
         little_endian: bool,
@@ -343,7 +343,7 @@ impl DataView {
         self.set_bytes::<4>(buffer, relative, value.to_le_bytes(), little_endian)
     }
 
-    pub fn get_f32(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<f32> {
+    pub fn get_f32(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<f32> {
         Some(f32::from_le_bytes(self.get_bytes::<4>(
             buffer,
             relative,
@@ -353,7 +353,7 @@ impl DataView {
 
     pub fn set_f32(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: f32,
         little_endian: bool,
@@ -361,7 +361,7 @@ impl DataView {
         self.set_bytes::<4>(buffer, relative, value.to_le_bytes(), little_endian)
     }
 
-    pub fn get_i64(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<i64> {
+    pub fn get_i64(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<i64> {
         Some(i64::from_le_bytes(self.get_bytes::<8>(
             buffer,
             relative,
@@ -371,7 +371,7 @@ impl DataView {
 
     pub fn set_i64(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: i64,
         little_endian: bool,
@@ -379,7 +379,7 @@ impl DataView {
         self.set_bytes::<8>(buffer, relative, value.to_le_bytes(), little_endian)
     }
 
-    pub fn get_u64(self, buffer: &ByteBuffer, relative: usize, little_endian: bool) -> Option<u64> {
+    pub fn get_u64(self, buffer: &impl Bytes, relative: usize, little_endian: bool) -> Option<u64> {
         Some(u64::from_le_bytes(self.get_bytes::<8>(
             buffer,
             relative,
@@ -389,7 +389,7 @@ impl DataView {
 
     pub fn set_u64(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         relative: usize,
         value: u64,
         little_endian: bool,
@@ -527,7 +527,7 @@ impl TypedArrayView {
     /// The bytes of one element, bounds-checked against the view rather than
     /// against the whole buffer: a view is a window, and reading past its end
     /// has to fail even when the buffer behind it is longer.
-    fn element_bytes<const N: usize>(self, buffer: &ByteBuffer, index: usize) -> Option<[u8; N]> {
+    fn element_bytes<const N: usize>(self, buffer: &impl Bytes, index: usize) -> Option<[u8; N]> {
         let offset = index.checked_mul(N)?;
         if offset.checked_add(N)? > self.view.len() {
             return None;
@@ -542,7 +542,7 @@ impl TypedArrayView {
 
     fn set_element_bytes<const N: usize>(
         self,
-        buffer: &mut ByteBuffer,
+        buffer: &mut impl BytesMut,
         index: usize,
         bytes: [u8; N],
     ) -> bool {
@@ -625,7 +625,7 @@ macro_rules! define_typed_elements {
             $(
                 /// Reads one element. A view of any other kind reads `None`,
                 /// so a `Float32Array` cannot be read as if it held `i32`s.
-                pub fn $read(self, buffer: &ByteBuffer, index: usize) -> Option<$repr> {
+                pub fn $read(self, buffer: &impl Bytes, index: usize) -> Option<$repr> {
                     if self.element != TypedElement::$variant {
                         return None;
                     }
@@ -636,7 +636,7 @@ macro_rules! define_typed_elements {
 
                 /// Writes one element, converting the accepted value into the
                 /// stored representation. Refuses a view of any other kind.
-                pub fn $write(self, buffer: &mut ByteBuffer, index: usize, value: $arg) -> bool {
+                pub fn $write(self, buffer: &mut impl BytesMut, index: usize, value: $arg) -> bool {
                     self.element == TypedElement::$variant
                         && self.set_element_bytes::<{ $width }>(
                             buffer,
