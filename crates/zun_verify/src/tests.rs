@@ -1133,3 +1133,101 @@ fn fixture_invalid_const_null_kind() {
         ErrorKind::InvalidNullKind(2)
     );
 }
+
+mod signature_gate {
+    use super::*;
+    use zun_il::{JitKind, MethodSig, NumKind};
+    use zun_module::{read_body, write_body};
+
+    fn frame(param_kinds: &[u8], extra_locals: &[u8]) -> Vec<u8> {
+        let mut section = Vec::new();
+        let mut kinds = param_kinds.to_vec();
+        kinds.extend_from_slice(extra_locals);
+        let off = write_body(
+            &mut section,
+            param_kinds.len() as u16,
+            kinds.len() as u16,
+            true,
+            JitKind::Num(NumKind::I32).to_byte(),
+            &kinds,
+            &[0x63],
+        );
+        assert_eq!(off, 0);
+        section
+    }
+
+    fn sig_for(body: &zun_module::MethodBody<'_>) -> MethodSig {
+        MethodSig::from_frame(
+            body.param_count,
+            body.local_kinds,
+            body.returns_value,
+            body.return_kind,
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fixture_valid_signature_agrees() {
+        let section = frame(&[JitKind::Object.to_byte(), JitKind::Bool.to_byte()], &[2]);
+        let body = read_body(&section, 0).unwrap();
+        assert_eq!(verify_signature(&sig_for(&body), &body), Ok(()));
+    }
+
+    #[test]
+    fn fixture_invalid_signature_param_count() {
+        let section = frame(&[JitKind::Object.to_byte()], &[]);
+        let body = read_body(&section, 0).unwrap();
+        let mut sig = sig_for(&body);
+        sig.param_kinds.push(JitKind::Bool);
+        assert_eq!(
+            verify_signature(&sig, &body),
+            Err(ErrorKind::SignatureMismatch(SignatureField::ParamCount {
+                signature: 2,
+                body: 1
+            }))
+        );
+    }
+
+    #[test]
+    fn fixture_invalid_signature_param_kind() {
+        let section = frame(&[JitKind::Object.to_byte()], &[]);
+        let body = read_body(&section, 0).unwrap();
+        let mut sig = sig_for(&body);
+        sig.param_kinds[0] = JitKind::String;
+        assert!(matches!(
+            verify_signature(&sig, &body),
+            Err(ErrorKind::SignatureMismatch(SignatureField::ParamKind { index: 0, .. }))
+        ));
+    }
+
+    #[test]
+    fn fixture_invalid_signature_return() {
+        let section = frame(&[], &[]);
+        let body = read_body(&section, 0).unwrap();
+        let mut sig = sig_for(&body);
+        sig.returns_value = false;
+        assert_eq!(
+            verify_signature(&sig, &body),
+            Err(ErrorKind::SignatureMismatch(SignatureField::ReturnsValue))
+        );
+        let mut sig = sig_for(&body);
+        sig.return_kind = JitKind::Bool;
+        assert!(matches!(
+            verify_signature(&sig, &body),
+            Err(ErrorKind::SignatureMismatch(SignatureField::ReturnKind { .. }))
+        ));
+    }
+
+    #[test]
+    fn fixture_invalid_signature_rest_without_param() {
+        let section = frame(&[], &[]);
+        let body = read_body(&section, 0).unwrap();
+        let mut sig = sig_for(&body);
+        sig.rest_param = true;
+        assert_eq!(
+            verify_signature(&sig, &body),
+            Err(ErrorKind::SignatureMismatch(SignatureField::RestWithoutParam))
+        );
+    }
+}

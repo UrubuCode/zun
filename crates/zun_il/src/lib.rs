@@ -18,9 +18,11 @@ pub mod instr;
 pub mod nullish;
 pub mod num;
 pub mod opcode;
+pub mod signature;
 
 pub use nullish::NullKind;
 pub use num::{JitKind, NumKind};
+pub use signature::{MethodSig, SigError};
 
 pub use disasm::disassemble;
 pub use instr::{

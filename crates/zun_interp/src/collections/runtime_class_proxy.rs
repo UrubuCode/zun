@@ -330,7 +330,7 @@ impl<'a> Interp<'a> {
         let declared =
             (body.param_count as usize).saturating_sub(usize::from(target.environment().is_some()));
         let rest = name.ends_with("@rest>")
-            || (method.signature.0 != 0 && self.module.blobs.get(method.signature) == b"R");
+            || zun_il::MethodSig::is_rest(&self.module.blobs, method.signature);
         if rest {
             // Only a class instance method or an explicit `@this` takes a
             // receiver, and both were answered above. A free function with a

@@ -83,6 +83,23 @@ fn verify_module_with(
             },
         })?;
 
+        // Signature/frame consistency. "Present implies agrees": an empty
+        // signature (`BlobIndex(0)`) is skipped, not rejected, because not every
+        // method-defining path writes one yet; a signature that is present must
+        // match the body frame, since consumers may trust either.
+        let sig_error = |kind| ModuleVerifyError {
+            method_rid: rid,
+            method_name: module.strings.get(method.name).to_string(),
+            error: zun_verify::VerifyError { offset: 0, kind },
+        };
+        match zun_il::MethodSig::read(&module.blobs, method.signature) {
+            Ok(None) => {}
+            Ok(Some(sig)) => {
+                zun_verify::verify_signature(&sig, &body).map_err(sig_error)?;
+            }
+            Err(e) => return Err(sig_error(zun_verify::ErrorKind::MalformedSignature(e))),
+        }
+
         let info = MethodInfo {
             local_count: body.local_count,
             returns_value: body.returns_value,

@@ -1278,8 +1278,7 @@ impl<'a> Interp<'a> {
             // method.
             let rest = method_name.ends_with("@rest>")
                 || (!method_name.starts_with('<')
-                    && method.signature.0 != 0
-                    && self.module.blobs.get(method.signature) == b"R");
+                    && zun_il::MethodSig::is_rest(&self.module.blobs, method.signature));
             if rest {
                 receiver += 1;
             }

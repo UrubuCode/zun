@@ -79,6 +79,85 @@ pub enum ErrorKind {
     /// A `const.null` immediate is not a `NullKind` (`0` = class reference,
     /// `1` = `any`).
     InvalidNullKind(i32),
+    /// The method's signature blob does not decode.
+    MalformedSignature(zun_il::SigError),
+    /// The method's signature blob decodes but contradicts its body frame.
+    SignatureMismatch(SignatureField),
+}
+
+/// The part of a signature that disagrees with the body frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureField {
+    /// Different number of parameters.
+    ParamCount {
+        /// Count the signature declares.
+        signature: usize,
+        /// `param_count` in the body frame.
+        body: usize,
+    },
+    /// Parameter `index` has a different kind byte.
+    ParamKind {
+        /// Zero-based parameter index.
+        index: usize,
+        /// Kind byte the signature declares.
+        signature: u8,
+        /// Kind byte of the body frame's local slot.
+        body: u8,
+    },
+    /// `returns_value` differs.
+    ReturnsValue,
+    /// `return_kind` differs.
+    ReturnKind {
+        /// Kind byte the signature declares.
+        signature: u8,
+        /// `return_kind` in the body frame.
+        body: u8,
+    },
+    /// The signature marks a rest parameter but declares no parameter to be it.
+    RestWithoutParam,
+}
+
+/// Check that a decoded signature agrees with the body frame it describes.
+///
+/// "Present implies agrees": a method with no signature is not checked (the
+/// caller skips it); one that has a signature must match the frame exactly,
+/// because consumers may trust either source.
+pub fn verify_signature(
+    sig: &zun_il::MethodSig,
+    body: &zun_module::MethodBody<'_>,
+) -> Result<(), ErrorKind> {
+    let mismatch = |field| Err(ErrorKind::SignatureMismatch(field));
+    if sig.param_kinds.len() != usize::from(body.param_count) {
+        return mismatch(SignatureField::ParamCount {
+            signature: sig.param_kinds.len(),
+            body: usize::from(body.param_count),
+        });
+    }
+    for (index, kind) in sig.param_kinds.iter().enumerate() {
+        // A frame whose `param_count` exceeds its locals is the body's own
+        // problem; report it here rather than index out of range.
+        let body_kind = body.local_kinds.get(index).copied();
+        if body_kind != Some(kind.to_byte()) {
+            return mismatch(SignatureField::ParamKind {
+                index,
+                signature: kind.to_byte(),
+                body: body_kind.unwrap_or(0),
+            });
+        }
+    }
+    if sig.returns_value != body.returns_value {
+        return mismatch(SignatureField::ReturnsValue);
+    }
+    if sig.return_kind.to_byte() != body.return_kind {
+        return mismatch(SignatureField::ReturnKind {
+            signature: sig.return_kind.to_byte(),
+            body: body.return_kind,
+        });
+    }
+    if sig.rest_param && sig.param_kinds.is_empty() {
+        return mismatch(SignatureField::RestWithoutParam);
+    }
+    Ok(())
 }
 
 /// Verify a framed method body, including its exception regions.

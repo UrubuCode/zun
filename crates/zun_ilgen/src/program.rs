@@ -13,14 +13,9 @@ pub fn lower(program: &hir::Program) -> Module {
     // each body is emitted.
     for f in &program.functions {
         let name = module.strings.intern(&f.name);
-        // Signatures land with the verifier; until then the signature blob
-        // only records that the last parameter is a rest parameter, so a
-        // dynamic (`any`-receiver) call can pack the trailing arguments.
-        let signature = if f.rest_param.is_some() {
-            module.blobs.intern(b"R")
-        } else {
-            BlobIndex(0)
-        };
+        // The real signature (including the rest-parameter flag) is written
+        // with the body below, from the same values given to the body frame.
+        let signature = BlobIndex(0);
         module.tables.add_method_def(MethodDef {
             name,
             signature,
@@ -65,6 +60,14 @@ pub fn lower(program: &hir::Program) -> Module {
                     }),
             );
         let local_kinds: Vec<u8> = f.locals.iter().map(|t| jitkind_byte(*t)).collect();
+        let signature = frame_signature(
+            &mut module,
+            f.param_count,
+            &local_kinds,
+            f.return_ty != Ty::Void,
+            jitkind_byte(f.return_ty),
+            f.rest_param.is_some(),
+        );
         let offset = write_body_with_handlers(
             &mut module.code,
             f.param_count,
@@ -76,6 +79,7 @@ pub fn lower(program: &hir::Program) -> Module {
             &handlers,
         );
         module.tables.method_defs[index].body_offset = offset;
+        module.tables.method_defs[index].signature = signature;
     }
     let closure_base = program.functions.len();
     for (index, closure) in program.closures.iter().enumerate() {
@@ -100,6 +104,16 @@ pub fn lower(program: &hir::Program) -> Module {
                     }),
             );
         let local_kinds: Vec<u8> = closure.locals.iter().map(|t| jitkind_byte(*t)).collect();
+        // A closure never carries the rest flag: its rest-ness is the `@rest>` name
+        // marker (readers must not consult a closure's blob for it).
+        let signature = frame_signature(
+            &mut module,
+            closure.param_count + 1,
+            &local_kinds,
+            closure.return_ty != Ty::Void,
+            jitkind_byte(closure.return_ty),
+            false,
+        );
         let offset = write_body_with_handlers(
             &mut module.code,
             closure.param_count + 1,
@@ -111,6 +125,7 @@ pub fn lower(program: &hir::Program) -> Module {
             &handlers,
         );
         module.tables.method_defs[closure_base + index].body_offset = offset;
+        module.tables.method_defs[closure_base + index].signature = signature;
     }
 
     module.entry_point = program
@@ -216,9 +231,17 @@ fn splice_module(dst: &mut Module, src: &Module) -> u32 {
             body.local_kinds,
             &code,
         );
+        let signature = frame_signature(
+            dst,
+            body.param_count,
+            body.local_kinds,
+            body.returns_value,
+            body.return_kind,
+            false,
+        );
         dst.tables.add_method_def(MethodDef {
             name,
-            signature: BlobIndex(0),
+            signature,
             body_offset: offset,
             is_static: md.is_static,
         });
@@ -292,4 +315,20 @@ fn emit_classes(program: &hir::Program, module: &mut Module) -> Layout {
         type_tokens,
         field_tokens,
     }
+}
+
+/// Intern the signature for a method from the same values its body frame is
+/// written with, so the two cannot drift (the module verifier rejects a
+/// signature that disagrees with its frame).
+fn frame_signature(
+    module: &mut Module,
+    param_count: u16,
+    local_kinds: &[u8],
+    returns_value: bool,
+    return_kind: u8,
+    rest_param: bool,
+) -> BlobIndex {
+    zun_il::MethodSig::from_frame(param_count, local_kinds, returns_value, return_kind, rest_param)
+        .expect("a method frame's parameters are its leading local slots")
+        .encode(&mut module.blobs)
 }

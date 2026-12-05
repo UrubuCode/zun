@@ -123,9 +123,10 @@ pub fn compile_literal(pattern: &str, natives: StringNatives) -> Option<Compiled
         &local_kinds,
         &code,
     );
+    let signature = frame_signature(&mut module, 2, &local_kinds, true, JitKind::Bool.to_byte());
     let rid = module.tables.add_method_def(MethodDef {
         name,
-        signature: zun_metadata::BlobIndex(0),
+        signature,
         body_offset,
         is_static: true,
     });
@@ -805,9 +806,10 @@ pub fn compile_backtracking(
         &local_kinds,
         &code,
     );
+    let signature = frame_signature(&mut module, 3, &local_kinds, true, i64b);
     let _ = module.tables.add_method_def(MethodDef {
         name: match_name,
-        signature: zun_metadata::BlobIndex(0),
+        signature,
         body_offset: match_body,
         is_static: true,
     });
@@ -828,9 +830,10 @@ pub fn compile_backtracking(
     let alloc_name: StringIndex = module.strings.intern("matchAtAlloc");
     let wrapper_kinds = [JitKind::String.to_byte(), u64b];
     let alloc_body = write_body(&mut module.code, 2, 2, true, i64b, &wrapper_kinds, &wrapper);
+    let signature = frame_signature(&mut module, 2, &wrapper_kinds, true, i64b);
     let _ = module.tables.add_method_def(MethodDef {
         name: alloc_name,
-        signature: zun_metadata::BlobIndex(0),
+        signature,
         body_offset: alloc_body,
         is_static: true,
     });
@@ -1151,9 +1154,10 @@ pub fn compile_is_match(
         &local_kinds,
         &code,
     );
+    let signature = frame_signature(&mut module, 1, &local_kinds, true, JitKind::Bool.to_byte());
     let is_match_method = module.tables.add_method_def(MethodDef {
         name,
-        signature: zun_metadata::BlobIndex(0),
+        signature,
         body_offset: body,
         is_static: true,
     });
@@ -1180,4 +1184,18 @@ fn line_terminator_ranges() -> Vec<(u32, u32)> {
         .iter()
         .all(|&c| is_line_terminator(c)));
     vec![(0x0a, 0x0a), (0x0d, 0x0d), (0x2028, 0x2029)]
+}
+
+/// The signature for a synthesized matcher method, from the values its body
+/// frame is written with (so it always agrees with the frame).
+fn frame_signature(
+    module: &mut Module,
+    param_count: u16,
+    local_kinds: &[u8],
+    returns_value: bool,
+    return_kind: u8,
+) -> zun_metadata::BlobIndex {
+    zun_il::MethodSig::from_frame(param_count, local_kinds, returns_value, return_kind, false)
+        .expect("a method frame's parameters are its leading local slots")
+        .encode(&mut module.blobs)
 }

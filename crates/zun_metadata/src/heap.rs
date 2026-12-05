@@ -197,6 +197,25 @@ impl BlobHeap {
         idx
     }
 
+    /// Bounds-checked [`get`](BlobHeap::get) for an index read off disk: `None`
+    /// when the entry's header or payload would run past the heap.
+    pub fn try_get(&self, idx: BlobIndex) -> Option<&[u8]> {
+        let rest = self.bytes.get(idx.0 as usize..)?;
+        let b0 = *rest.first()?;
+        let header = if b0 & 0x80 == 0 {
+            1
+        } else if b0 & 0x40 == 0 {
+            2
+        } else {
+            4
+        };
+        if rest.len() < header {
+            return None;
+        }
+        let (len, _) = read_compressed_len(rest);
+        rest.get(header..header.checked_add(len as usize)?)
+    }
+
     /// Read back the blob stored at `idx`.
     pub fn get(&self, idx: BlobIndex) -> &[u8] {
         let (len, header) = read_compressed_len(&self.bytes[idx.0 as usize..]);

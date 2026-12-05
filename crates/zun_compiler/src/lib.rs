@@ -404,7 +404,10 @@ impl core::fmt::Display for PreludeCacheError {
 impl std::error::Error for PreludeCacheError {}
 
 const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
-const PRELUDE_CACHE_VERSION: u16 = 1;
+// Version 2: method signatures are real blobs (`zun_il::MethodSig`); a version-1
+// cache stores the legacy one-byte `R` rest marker, which the runtime no longer
+// recognizes, so it must be rejected rather than load with rest calls broken.
+const PRELUDE_CACHE_VERSION: u16 = 2;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {
@@ -435,7 +438,7 @@ pub fn read_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<Module, P
         return Err(PreludeCacheError::Invalid("bad cache header".into()));
     }
     let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if version > PRELUDE_CACHE_VERSION {
+    if version != PRELUDE_CACHE_VERSION {
         return Err(PreludeCacheError::Invalid(format!(
             "unsupported cache version {version}"
         )));

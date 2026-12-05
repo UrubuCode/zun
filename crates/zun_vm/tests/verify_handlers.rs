@@ -88,3 +88,62 @@ fn a_catch_type_from_the_wrong_table_is_rejected() {
     let error = zun_vm::verify_module(&module).expect_err("a method token is not a catch type");
     assert_eq!(error.error.kind, ErrorKind::InvalidCatchType);
 }
+
+/// Module-level signature gate: a present signature must agree with the body
+/// frame; an absent one is skipped; a malformed blob is rejected.
+mod signature_gate {
+    use super::*;
+    use zun_il::{JitKind, MethodSig};
+    use zun_module::write_body;
+
+    fn module_with_signature(sig: impl FnOnce(&mut Module) -> BlobIndex) -> Module {
+        let mut module = Module::new();
+        let mut code = Vec::new();
+        encode(&Instruction::simple(Opcode::Ret), &mut code);
+        // One object parameter, no return value.
+        let offset = write_body(&mut module.code, 1, 1, false, 255, &[JitKind::Object.to_byte()], &code);
+        let signature = sig(&mut module);
+        let name = module.strings.intern("f");
+        module.tables.add_method_def(MethodDef { name, signature, body_offset: offset, is_static: false });
+        module
+    }
+
+    fn agreeing() -> MethodSig {
+        MethodSig {
+            param_kinds: vec![JitKind::Object],
+            returns_value: false,
+            return_kind: JitKind::Other,
+            rest_param: false,
+        }
+    }
+
+    #[test]
+    fn a_signature_that_agrees_verifies() {
+        let module = module_with_signature(|m| agreeing().encode(&mut m.blobs));
+        assert_eq!(zun_vm::verify_module(&module), Ok(()));
+    }
+
+    #[test]
+    fn an_absent_signature_is_not_an_error() {
+        let module = module_with_signature(|_| BlobIndex(0));
+        assert_eq!(zun_vm::verify_module(&module), Ok(()));
+    }
+
+    #[test]
+    fn a_disagreeing_signature_is_rejected() {
+        let module = module_with_signature(|m| {
+            let mut sig = agreeing();
+            sig.param_kinds.push(JitKind::Bool);
+            sig.encode(&mut m.blobs)
+        });
+        let err = zun_vm::verify_module(&module).unwrap_err();
+        assert!(matches!(err.error.kind, ErrorKind::SignatureMismatch(_)), "{err}");
+    }
+
+    #[test]
+    fn a_malformed_signature_is_rejected() {
+        let module = module_with_signature(|m| m.blobs.intern(b"R"));
+        let err = zun_vm::verify_module(&module).unwrap_err();
+        assert!(matches!(err.error.kind, ErrorKind::MalformedSignature(_)), "{err}");
+    }
+}

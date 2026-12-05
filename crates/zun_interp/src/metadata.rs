@@ -83,7 +83,7 @@ impl<'a> Interp<'a> {
         else {
             return args;
         };
-        if method.signature.0 == 0 || self.module.blobs.get(method.signature) != b"R" {
+        if !zun_il::MethodSig::is_rest(&self.module.blobs, method.signature) {
             return args;
         }
         let Some(body) = zun_module::read_body(&self.module.code, method.body_offset).ok() else {
