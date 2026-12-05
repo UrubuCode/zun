@@ -42,7 +42,7 @@ impl Heap {
     /// `BUILTIN_BASE + kind` id that no `TypeDef` rid can equal, but a user
     /// instance can still be read with the wrong layout.
     pub fn field_count(&self, object: Obj) -> Option<usize> {
-        let index = *self.by_addr.get(&(object.addr() as usize))?;
+        let index = self.addr_index.get(object.addr() as usize)?;
         let record = self.records.get(index)?;
         record.alive.then_some(record.field_count)
     }
@@ -106,7 +106,7 @@ impl Heap {
             self.records[idx].alive = true;
             self.records[idx].marked = false;
             self.records[idx].generation = Generation::Young;
-            self.by_addr.insert(addr as usize, idx);
+            self.addr_index.insert(addr as usize, idx);
             self.nursery_records.push(idx);
             self.nursery_bytes = self.nursery_bytes.saturating_add(
                 (zun_core::OBJECT_HEADER_SLOTS + body) * std::mem::size_of::<u64>(),
@@ -122,14 +122,17 @@ impl Heap {
                 // A chunk the last release retained: already clean.
                 self.nursery_active += 1;
             } else {
-                self.nursery_chunks
-                    .push(vec![0u64; CHUNK_SLOTS].into_boxed_slice());
+                let chunk = vec![0u64; CHUNK_SLOTS].into_boxed_slice();
+                self.addr_index
+                    .register_chunk(self.nursery_chunks.len(), chunk.as_ptr() as usize);
+                self.nursery_chunks.push(chunk);
                 self.nursery_active = self.nursery_chunks.len() - 1;
             }
             self.nursery_cursor = 0;
         }
         let chunk = &mut self.nursery_chunks[self.nursery_active];
         let base = &mut chunk[self.nursery_cursor] as *mut u64;
+        let slot = self.nursery_cursor;
         self.nursery_cursor += slots;
         unsafe {
             // The bump path normally relies on the chunk being zero-initialised
@@ -166,7 +169,8 @@ impl Heap {
                 self.records.len() - 1
             }
         };
-        self.by_addr.insert(base as usize, idx);
+        self.addr_index
+            .insert_bump(self.nursery_active, slot, base as usize, idx);
         self.nursery_records.push(idx);
         self.nursery_bytes = self
             .nursery_bytes
@@ -201,8 +205,10 @@ impl Heap {
         let keep = (self.nursery_budget() / (CHUNK_SLOTS * std::mem::size_of::<u64>())).max(1);
         let active = self.nursery_active;
         self.nursery_chunks.truncate(keep);
+        self.addr_index.truncate_chunks(keep);
         for (index, chunk) in self.nursery_chunks.iter_mut().enumerate() {
             if self.poison_released_memory.0 {
+                self.addr_index.clear_dirty(index, CHUNK_SLOTS);
                 // The whole chunk, not just the dirty extent: this is the
                 // diagnostic path, where being thorough is worth more than
                 // being quick. `alloc` re-zeroes what it hands back out.
@@ -226,6 +232,10 @@ impl Heap {
             // values. Restoring it here keeps the per-allocation path free of a
             // memset.
             chunk[..dirty].fill(0);
+            // The index slots of the same extent: an entry exists only where an
+            // object was handed out, so the extent that needed zeroing is the
+            // extent that needs clearing. Measured free beside the zeroing.
+            self.addr_index.clear_dirty(index, dirty);
         }
         self.nursery_active = 0;
         self.nursery_cursor = 0;

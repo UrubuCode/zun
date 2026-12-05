@@ -130,6 +130,6 @@ mod tests {
         // nothing) compacts the heap, 16-byte objects spending the 32 KiB
         // nursery budget every 2048 allocations. The stack-map slot,
         // rather than the stale pre-compaction Obj, is the authoritative root.
-        assert!(heap.by_addr.contains_key(&native_frame[1]));
+        assert!(heap.addr_index.contains(native_frame[1]));
     }
 }

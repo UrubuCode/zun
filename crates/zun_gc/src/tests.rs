@@ -23,8 +23,8 @@ fn function_environment_is_kept_as_a_gc_root() {
     };
     assert_eq!(freed, 1);
     assert_eq!(heap.live_count(), 1);
-    assert!(heap.by_addr.contains_key(&(environment.addr() as usize)));
-    assert!(!heap.by_addr.contains_key(&(garbage.addr() as usize)));
+    assert!(heap.addr_index.contains(environment.addr() as usize));
+    assert!(!heap.addr_index.contains(garbage.addr() as usize));
 }
 
 #[test]
@@ -457,7 +457,7 @@ fn weak_map_stress_cycles_survive_evacuating_minor_collection() {
         assert!(entries.iter().any(|(candidate, _)| *candidate == key));
     }
     assert!(key_values.iter().enumerate().any(|(index, (key, _))| {
-        index % 2 == 1 && !heap.by_addr.contains_key(&(key.addr() as usize))
+        index % 2 == 1 && !heap.addr_index.contains(key.addr() as usize)
     }));
 }
 
@@ -522,7 +522,7 @@ fn finalization_delivers_an_object_held_value() {
     // The target has no root, so it is swept and the registration queued;
     // the held object must still be alive for the pending cleanup.
     unsafe { heap.collect(&[], &|_| std::rc::Rc::from(Vec::new())) };
-    assert!(heap.by_addr.contains_key(&(held.addr() as usize)));
+    assert!(heap.addr_index.contains(held.addr() as usize));
     let records = heap.finalization_drain_records();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].held.as_object(), Some(held.addr() as usize));
@@ -542,8 +542,8 @@ fn minor_collection_keeps_registered_callback_environment_alive() {
         unsafe { heap.collect_young(&[target], &|_| std::rc::Rc::from(Vec::new())) },
         1
     );
-    assert!(heap.by_addr.contains_key(&(environment.addr() as usize)));
-    assert!(!heap.by_addr.contains_key(&(garbage.addr() as usize)));
+    assert!(heap.addr_index.contains(environment.addr() as usize));
+    assert!(!heap.addr_index.contains(garbage.addr() as usize));
 }
 
 #[test]
@@ -870,8 +870,8 @@ fn full_collection_promotes_surviving_objects() {
     let freed = unsafe { heap.collect(&[keep], &|_| std::rc::Rc::from(Vec::new())) };
     assert_eq!(freed, 1);
     assert_eq!(heap.generation_counts(), (0, 1));
-    assert!(heap.by_addr.contains_key(&(keep.addr() as usize)));
-    assert!(!heap.by_addr.contains_key(&(garbage.addr() as usize)));
+    assert!(heap.addr_index.contains(keep.addr() as usize));
+    assert!(!heap.addr_index.contains(garbage.addr() as usize));
 }
 
 #[test]
@@ -916,7 +916,7 @@ fn compaction_plan_reports_reclaimable_storage_without_moving_objects() {
     assert_eq!(plan.live_slots, zun_core::OBJECT_HEADER_SLOTS + 2);
     assert_eq!(plan.reclaimable_slots, zun_core::OBJECT_HEADER_SLOTS + 3);
     assert_eq!(live.addr(), live_addr);
-    assert!(!heap.by_addr.contains_key(&(dead.addr() as usize)));
+    assert!(!heap.addr_index.contains(dead.addr() as usize));
 }
 
 #[test]
@@ -965,8 +965,8 @@ fn relocation_coordinator_runs_heap_owned_passes() {
         }),
         3
     );
-    assert_eq!(heap.by_addr.get(&(new_owner.addr() as usize)), Some(&0));
-    assert_eq!(heap.by_addr.get(&(new_child.addr() as usize)), Some(&1));
+    assert_eq!(heap.addr_index.get(new_owner.addr() as usize), Some(0));
+    assert_eq!(heap.addr_index.get(new_child.addr() as usize), Some(1));
     assert_eq!(owner.field(0), new_child.addr() as u64);
 }
 
@@ -995,8 +995,8 @@ fn compaction_moves_live_objects_and_rewrites_interpreter_roots() {
     assert_ne!(roots[0].addr(), old_owner);
     let new_child = roots[0].field(0) as *mut u64;
     assert_ne!(new_child, old_child);
-    assert!(heap.by_addr.contains_key(&(roots[0].addr() as usize)));
-    assert!(heap.by_addr.contains_key(&(new_child as usize)));
+    assert!(heap.addr_index.contains(roots[0].addr() as usize));
+    assert!(heap.addr_index.contains(new_child as usize));
     assert_eq!(heap.live_count(), 2);
 }
 
@@ -1043,7 +1043,7 @@ fn collect_and_compact_reclaims_dead_objects_before_moving_survivors() {
     assert_eq!(result.reclaimed_objects, 1);
     assert_eq!(result.moved_objects, 2);
     assert_eq!(heap.live_count(), 2);
-    assert!(!heap.by_addr.contains_key(&(dead_addr as usize)));
+    assert!(!heap.addr_index.contains(dead_addr as usize));
     assert_ne!(roots[0], owner);
     assert_ne!(roots[0].field(0) as *mut u64, old_child);
 }
@@ -1488,9 +1488,9 @@ fn minor_collection_reclaims_unreachable_young_and_promotes_reachable_young() {
 
     let freed = unsafe { heap.collect_young(&[], &|_| std::rc::Rc::from(vec![0usize])) };
     assert_eq!(freed, 1);
-    assert!(heap.by_addr.contains_key(&(old.addr() as usize)));
-    assert!(heap.by_addr.contains_key(&(young.addr() as usize)));
-    assert!(!heap.by_addr.contains_key(&(garbage.addr() as usize)));
+    assert!(heap.addr_index.contains(old.addr() as usize));
+    assert!(heap.addr_index.contains(young.addr() as usize));
+    assert!(!heap.addr_index.contains(garbage.addr() as usize));
     assert_eq!(heap.generation_counts(), (0, 2));
 }
 
@@ -1578,7 +1578,7 @@ fn evacuating_minor_collection_rewrites_stopped_native_frame_roots() {
     assert_eq!(freed, 0);
     let moved = unsafe { (frame.as_ptr() as *const u64).read_unaligned() } as *mut u64;
     assert_ne!(moved, old_address);
-    assert!(heap.by_addr.contains_key(&(moved as usize)));
+    assert!(heap.addr_index.contains(moved as usize));
 }
 
 #[test]
@@ -1594,7 +1594,7 @@ fn minor_collection_clears_dead_young_weak_references() {
         1
     );
     assert_eq!(heap.weak_ref_get(weak), None);
-    assert!(heap.by_addr.contains_key(&(old.addr() as usize)));
+    assert!(heap.addr_index.contains(old.addr() as usize));
 }
 
 #[test]
@@ -2078,7 +2078,7 @@ fn an_object_promoted_in_place_is_evacuated_out_of_the_nursery() {
     assert_eq!(heap.live_count(), 2);
     let moved_target = unsafe { Obj::from_addr(holder.field(0) as *mut u64) };
     assert_eq!(moved_target.type_rid(), 2, "the reference was rewritten");
-    assert!(heap.by_addr.contains_key(&(moved_target.addr() as usize)));
+    assert!(heap.addr_index.contains(moved_target.addr() as usize));
     assert!(heap.nursery_chunk_count() <= 1);
 }
 
@@ -2137,7 +2137,7 @@ fn a_function_property_keeps_and_rewrites_its_closure_environment() {
         .environment()
         .expect("the handle kept an environment");
     assert!(
-        heap.by_addr.contains_key(&moved),
+        heap.addr_index.contains(moved),
         "the handle's environment address was rewritten after the move"
     );
     let environment = unsafe { Obj::from_addr(moved as *mut u64) };
@@ -2186,7 +2186,7 @@ fn an_evacuated_generator_keeps_its_state_and_frame() {
         .as_object()
         .expect("the carried argument is still an object");
     assert!(
-        heap.by_addr.contains_key(&carried_now),
+        heap.addr_index.contains(carried_now),
         "the argument was rewritten to its new address"
     );
     let frame = heap
@@ -2259,8 +2259,8 @@ fn a_rooted_object_follows_an_evacuating_collection() {
 
     let now = held.get();
     assert_ne!(now.addr() as usize, old, "the object moved");
-    assert!(!heap.by_addr.contains_key(&old), "the old address is gone");
-    assert!(heap.by_addr.contains_key(&(now.addr() as usize)));
+    assert!(!heap.addr_index.contains(old), "the old address is gone");
+    assert!(heap.addr_index.contains(now.addr() as usize));
     assert_eq!(now.field(0), 0xBEEF, "contents survived the move");
 }
 
@@ -2281,8 +2281,8 @@ fn a_rooted_function_follows_its_closure_environment() {
         .expect("the closure kept its environment");
     assert_ne!(moved, old);
     assert_eq!(handle.method_rid(), 9);
-    assert!(heap.by_addr.contains_key(&moved));
-    assert!(!heap.by_addr.contains_key(&old));
+    assert!(heap.addr_index.contains(moved));
+    assert!(!heap.addr_index.contains(old));
     let environment = unsafe { Obj::from_addr(moved as *mut u64) };
     assert_eq!(
         heap.dynamic_get(environment, "c0")
@@ -2321,7 +2321,7 @@ fn a_rooted_bound_function_stays_bound_after_its_record_moves() {
         .environment()
         .expect("the bound record is referenced");
     assert_ne!(moved, old);
-    assert!(heap.by_addr.contains_key(&moved));
+    assert!(heap.addr_index.contains(moved));
 }
 
 #[test]
@@ -2363,7 +2363,7 @@ fn a_rooted_optional_handle_follows_its_environment() {
         .environment()
         .expect("the closure kept its environment");
     assert_ne!(moved, old);
-    assert!(heap.by_addr.contains_key(&moved));
+    assert!(heap.addr_index.contains(moved));
 }
 
 #[test]
@@ -2587,4 +2587,43 @@ fn reference_layouts_publish_once_per_key_and_again_after_another_module() {
     assert!(!heap.reference_layouts_registered(7));
     heap.register_reference_layouts(7, vec![(2, vec![0, 8])]);
     assert_eq!(&*heap.reference_slots[&2], &[0, 8]);
+}
+
+/// The dense nursery index must give exactly the answers the hash map gave:
+/// every chunk indexes its objects, a dead or promoted-away address is "not a
+/// live object", an unaligned address inside a chunk is not one either, and a
+/// promoted survivor is found at its new (tenured) address.
+#[test]
+fn the_nursery_index_answers_across_chunks_and_promotion() {
+    let mut heap = Heap::new();
+    // 6-slot objects: enough of them to fill several 64K-slot chunks.
+    let count = 4 * super::CHUNK_SLOTS / 6;
+    let objects: Vec<Obj> = (0..count)
+        .map(|_| heap.alloc(1, crate::RuntimeKind::TypedInstance, 4))
+        .collect();
+    assert!(heap.nursery_chunks.len() >= 3, "the test must span chunks");
+    for object in &objects {
+        assert_eq!(heap.field_count(*object), Some(4));
+    }
+    // An address inside a chunk that is not an object start has no record.
+    let inside = unsafe { Obj::from_addr((objects[10].addr() as usize + 1) as *mut u64) };
+    assert_eq!(heap.field_count(inside), None);
+
+    // Keep one object per chunk-ish stride; the rest die.
+    let kept: Vec<Obj> = objects.iter().copied().step_by(9_000).collect();
+    let mut roots = kept.clone();
+    let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
+    unsafe { heap.collect_young_evacuating(&mut roots, &ref_slots, &mut |_| {}) };
+
+    for (old, new) in kept.iter().zip(&roots) {
+        assert_ne!(old.addr(), new.addr(), "survivors moved out of the nursery");
+        assert_eq!(heap.field_count(*new), Some(4), "a promoted object keeps its record");
+        assert_eq!(heap.field_count(*old), None, "the nursery address is gone");
+    }
+    for object in objects.iter().filter(|o| !kept.contains(o)).take(500) {
+        assert_eq!(heap.field_count(*object), None, "a dead object is not live");
+    }
+    // The nursery is reusable and indexes afresh.
+    let again = heap.alloc(1, crate::RuntimeKind::TypedInstance, 4);
+    assert_eq!(heap.field_count(again), Some(4));
 }

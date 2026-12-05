@@ -3,9 +3,9 @@ use super::{FinalizationRecord, Heap, Obj, WeakMapId, WeakRefId};
 impl Heap {
     pub fn weak_ref_get(&self, id: WeakRefId) -> Option<Obj> {
         let address = self.weak_refs.get(id.0 as usize)?.target?;
-        self.by_addr
-            .get(&address)
-            .map(|&index| Obj(self.records[index].addr))
+        self.addr_index
+            .get(address)
+            .map(|index| Obj(self.records[index].addr))
     }
 
     /// Dereference a managed WeakRef object, returning its target while the
@@ -37,7 +37,7 @@ impl Heap {
             return Some(callee);
         }
         let address = slot.target?;
-        let index = *self.by_addr.get(&address)?;
+        let index = self.addr_index.get(address)?;
         Some(callee.relocate_environment(Some(self.records[index].addr as usize)))
     }
 
@@ -106,8 +106,8 @@ impl Heap {
             .entries
             .iter()
             .find(|(candidate, _)| *candidate == key_address)?;
-        let value = self.by_addr.get(value_address)?;
-        Some(Obj(self.records[*value].addr))
+        let value = self.addr_index.get(*value_address)?;
+        Some(Obj(self.records[value].addr))
     }
 
     pub fn weak_map_delete_object(&mut self, object: Obj, key: Obj) -> bool {
@@ -159,9 +159,9 @@ impl Heap {
     pub fn weak_map_get(&self, id: WeakMapId) -> Option<(Obj, Obj)> {
         let entry = self.weak_maps.get(id.0 as usize)?;
         let (key_address, value_address) = *entry.entries.first()?;
-        let key = self.by_addr.get(&key_address)?;
-        let value = self.by_addr.get(&value_address)?;
-        Some((Obj(self.records[*key].addr), Obj(self.records[*value].addr)))
+        let key = self.addr_index.get(key_address)?;
+        let value = self.addr_index.get(value_address)?;
+        Some((Obj(self.records[key].addr), Obj(self.records[value].addr)))
     }
 
     pub fn weak_map_entries(&self, id: WeakMapId) -> Vec<(Obj, Obj)> {
@@ -172,9 +172,9 @@ impl Heap {
             .entries
             .iter()
             .filter_map(|&(key_address, value_address)| {
-                let key = self.by_addr.get(&key_address)?;
-                let value = self.by_addr.get(&value_address)?;
-                Some((Obj(self.records[*key].addr), Obj(self.records[*value].addr)))
+                let key = self.addr_index.get(key_address)?;
+                let value = self.addr_index.get(value_address)?;
+                Some((Obj(self.records[key].addr), Obj(self.records[value].addr)))
             })
             .collect()
     }

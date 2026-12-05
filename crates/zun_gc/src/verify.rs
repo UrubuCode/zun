@@ -53,7 +53,7 @@ impl Heap {
             children.clear();
             self.children_into(owner, ref_slots, &mut children);
             for &child in &children {
-                let young = self.by_addr.get(&child).is_some_and(|&idx| {
+                let young = self.addr_index.get(child).is_some_and(|idx| {
                     self.records[idx].alive
                         && self.records[idx].generation == records::Generation::Young
                 });
@@ -262,8 +262,8 @@ impl Heap {
     }
 
     fn is_live_address(&self, addr: usize) -> bool {
-        self.by_addr
-            .get(&addr)
-            .is_some_and(|&idx| self.records[idx].alive && self.records[idx].addr as usize == addr)
+        self.addr_index
+            .get(addr)
+            .is_some_and(|idx| self.records[idx].alive && self.records[idx].addr as usize == addr)
     }
 }

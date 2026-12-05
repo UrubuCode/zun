@@ -50,6 +50,7 @@ pub use stack_maps::{
     suspended_frames, return_pc_before_call, SuspendedFrame, SuspendedFrameScope,
 };
 
+mod addr_index;
 mod allocation;
 mod arrays;
 mod bigints;
@@ -363,8 +364,10 @@ pub struct Heap {
     bigints: HashMap<usize, zun_core::BigInt>,
     /// Strong target/handler pairs owned by managed Proxy objects.
     proxies: HashMap<usize, proxies::ProxyRecord>,
-    /// Record index by object address, for tracing child references.
-    by_addr: HashMap<usize, usize>,
+    /// Record index by object address, for tracing child references and for
+    /// "is this a live object" answers. Nursery addresses are indexed densely
+    /// per chunk, everything else by hash; see `addr_index.rs`.
+    addr_index: addr_index::AddrIndex,
     /// Dead record indices available for reuse, keyed by the TOTAL body size
     /// (`field_count + payload_slots`): a block is only reusable at exactly the
     /// size it was allocated with, and keying by fields alone would hand an
@@ -1300,7 +1303,7 @@ impl Heap {
     }
 
     /// `remap_index` is false when the caller already moved each record and its
-    /// `by_addr` entry itself (the evacuating collection does), where rebuilding
+    /// `addr_index` entry itself (the evacuating collection does), where rebuilding
     /// the index would only re-insert every entry at the address it already has.
     fn rewrite_runtime_references_impl(
         &mut self,
@@ -1395,13 +1398,15 @@ impl Heap {
                     record.addr = mapped as *mut u64;
                 }
             }
-            let by_addr = std::mem::take(&mut self.by_addr);
-            let mut mapped_by_addr =
-                HashMap::with_capacity_and_hasher(by_addr.len(), Default::default());
-            for (address, index) in by_addr {
-                mapped_by_addr.insert(map(address), index);
+            // The index holds nursery and tenured addresses in different
+            // structures, and a relocated address may change which one it
+            // belongs in (a nursery object compacted into tenured storage), so
+            // every entry is read out and re-inserted at its mapped address.
+            let entries = self.addr_index.entries();
+            self.addr_index.clear_entries();
+            for (address, index) in entries {
+                self.addr_index.insert(map(address), index);
             }
-            self.by_addr = mapped_by_addr;
         }
         self.remembered_set = self
             .remembered_set
@@ -1559,14 +1564,14 @@ impl Heap {
     pub fn write_barrier(&mut self, owner: Obj, value: u64) {
         // The owner is checked first: it is young in the common case, and then
         // the child's record is never looked up.
-        let Some(&owner_index) = self.by_addr.get(&(owner.addr() as usize)) else {
+        let Some(owner_index) = self.addr_index.get(owner.addr() as usize) else {
             return;
         };
         let owner_record = &self.records[owner_index];
         if !owner_record.alive || owner_record.generation != records::Generation::Old {
             return;
         }
-        let Some(&child_index) = self.by_addr.get(&(value as usize)) else {
+        let Some(child_index) = self.addr_index.get(value as usize) else {
             return;
         };
         let child = &self.records[child_index];
@@ -1579,7 +1584,7 @@ impl Heap {
     /// the heap cannot observe value by value -- a `&mut` into a side table --
     /// the owner is conservatively treated as having received a young reference.
     pub fn remember_if_old(&mut self, owner: Obj) {
-        let Some(&owner_index) = self.by_addr.get(&(owner.addr() as usize)) else {
+        let Some(owner_index) = self.addr_index.get(owner.addr() as usize) else {
             return;
         };
         let owner_record = &self.records[owner_index];

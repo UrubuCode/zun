@@ -287,7 +287,7 @@ fn tenure(heap: &mut Heap, owner: Obj) -> Obj {
     let mut roots = [owner];
     unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
     let owner = roots[0];
-    let index = heap.by_addr[&(owner.addr() as usize)];
+    let index = heap.addr_index.get(owner.addr() as usize).unwrap();
     assert_eq!(heap.records[index].generation, records::Generation::Old);
     owner
 }
@@ -319,7 +319,7 @@ fn every_store_path_remembers_an_old_owner_and_keeps_the_young_object_alive() {
             .unwrap_or_else(|| panic!("{}: the stored reference is gone", case.name));
         let survivor = unsafe { Obj::from_addr(stored as *mut u64) };
         assert!(
-            heap.by_addr.contains_key(&stored),
+            heap.addr_index.contains(stored),
             "{}: the stored reference dangles",
             case.name
         );
@@ -344,7 +344,7 @@ fn every_store_path_also_survives_a_non_moving_young_collection() {
         unsafe { heap.collect_young(&[owner], &layout) };
         let stored = (case.read)(&heap, owner)
             .unwrap_or_else(|| panic!("{}: the stored reference is gone", case.name));
-        assert!(heap.by_addr.contains_key(&stored), "{}: dangling", case.name);
+        assert!(heap.addr_index.contains(stored), "{}: dangling", case.name);
     }
 }
 
@@ -386,7 +386,7 @@ fn a_young_collection_does_not_trace_old_objects() {
     let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
     owner.set_field(0, child.addr() as u64);
     unsafe { heap.collect_young(&[owner], &layout) };
-    assert!(!heap.by_addr.contains_key(&(child.addr() as usize)));
+    assert!(!heap.addr_index.contains(child.addr() as usize));
 }
 
 #[test]
@@ -395,9 +395,9 @@ fn old_garbage_is_not_reclaimed_by_a_young_collection_but_by_a_full_one() {
     let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     let owner = tenure(&mut heap, owner);
     unsafe { heap.collect_young(&[], &layout) };
-    assert!(heap.by_addr.contains_key(&(owner.addr() as usize)));
+    assert!(heap.addr_index.contains(owner.addr() as usize));
     unsafe { heap.collect(&[], &layout) };
-    assert!(!heap.by_addr.contains_key(&(owner.addr() as usize)));
+    assert!(!heap.addr_index.contains(owner.addr() as usize));
 }
 
 #[test]
@@ -415,5 +415,5 @@ fn a_young_value_behind_an_old_weak_map_key_survives() {
     unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
     let value = heap.weak_map_get_value_object(roots[0], roots[1]).expect("value kept");
     assert_eq!(value.type_rid(), CHILD);
-    assert!(heap.by_addr.contains_key(&(value.addr() as usize)));
+    assert!(heap.addr_index.contains(value.addr() as usize));
 }

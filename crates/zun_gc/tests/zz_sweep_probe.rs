@@ -15,6 +15,10 @@
 //! inside a ~21 ns number instead of a ~34 ns one, and reports mutator and GC
 //! time separately.
 //!
+//! `ZUN_GC_NO_DENSE_INDEX=1` likewise routes every address through the hash map
+//! instead of the dense nursery index (`src/addr_index.rs`), and the two
+//! switches combine.
+//!
 //! `ZUN_GC_NO_SWEEP_FASTPATH=1` restores the old behaviour, so the comparison is
 //! the same binary run twice rather than two builds:
 //!
@@ -35,9 +39,7 @@ fn no_refs(_rid: u32) -> std::rc::Rc<[usize]> {
     std::rc::Rc::from(Vec::new())
 }
 
-#[test]
-#[ignore = "measurement, not a gate"]
-fn what_a_dead_object_costs_the_sweep() {
+fn measure(label: &str, alloc: &dyn Fn(&mut zun_gc::Heap)) {
     let mut gc_total = Duration::ZERO;
     let mut mutator_total = Duration::ZERO;
     let mut collections = 0usize;
@@ -55,7 +57,7 @@ fn what_a_dead_object_costs_the_sweep() {
                 gc += at.elapsed();
                 collections += 1;
             }
-            heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2);
+            alloc(&mut heap);
         }
         let total = start.elapsed();
         gc_total += gc;
@@ -64,10 +66,11 @@ fn what_a_dead_object_costs_the_sweep() {
 
     let n = (N * ROUNDS) as f64;
     let ns = |d: Duration| d.as_secs_f64() * 1e9 / n;
-    let disabled = std::env::var_os("ZUN_GC_NO_SWEEP_FASTPATH").is_some();
+    let flag = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
     println!(
-        "sweep fast path: {}",
-        if disabled { "DISABLED (all 23 tables)" } else { "enabled (2 tables)" }
+        "{label}: sweep fast path {}, dense index {}",
+        if flag("ZUN_GC_NO_SWEEP_FASTPATH") { "OFF" } else { "on" },
+        if flag("ZUN_GC_NO_DENSE_INDEX") { "OFF (hash map)" } else { "on" },
     );
     println!("  total   : {:.2} ns/object", ns(gc_total + mutator_total));
     println!("  mutator : {:.2} ns/object", ns(mutator_total));
@@ -77,4 +80,22 @@ fn what_a_dead_object_costs_the_sweep() {
         collections,
         (n as usize) / collections.max(1)
     );
+}
+
+#[test]
+#[ignore = "measurement, not a gate"]
+fn what_a_dead_object_costs_the_sweep() {
+    measure("object", &|heap| {
+        heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2);
+    });
+}
+
+/// The same loop for an inline-payload `ArrayBuffer`, which is the other shape
+/// the dense address index was measured on.
+#[test]
+#[ignore = "measurement, not a gate"]
+fn what_a_dead_buffer_costs_the_sweep() {
+    measure("buffer", &|heap| {
+        heap.alloc_buffer(16);
+    });
 }

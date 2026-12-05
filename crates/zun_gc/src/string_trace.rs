@@ -32,7 +32,7 @@ impl Heap {
             promoted_since_compaction: _,
             free: _,
             free_records: _,
-            by_addr: _,
+            addr_index: _,
             next_identity_hash: _,
             remembered_set: _,
             nursery_records: _,

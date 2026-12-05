@@ -181,10 +181,10 @@ impl Heap {
         // live by definition, and the only way it can keep a young object alive
         // is through the remembered set, which is expanded below.
         let mark = |records: &mut Vec<Record>,
-                    by_addr: &HashMap<usize, usize>,
+                    index: &crate::addr_index::AddrIndex,
                     work: &mut Vec<usize>,
                     address: usize| {
-            if let Some(&idx) = by_addr.get(&address) {
+            if let Some(idx) = index.get(address) {
                 let record = &mut records[idx];
                 if record.marked || (young_only && record.generation == records::Generation::Old) {
                     return;
@@ -198,36 +198,36 @@ impl Heap {
         // roots back through it, so a shared reborrow held across that write
         // would let the caller assume its roots never change.
         for root in unsafe { &*roots } {
-            mark(&mut self.records, &self.by_addr, &mut work, root.0 as usize);
+            mark(&mut self.records, &self.addr_index, &mut work, root.0 as usize);
         }
         // Heap-owned persistent roots: the realm global and the class-statics
         // object outlive any single frame, so they are always live (their stored
         // references are then traced through the work list like any other object).
         for persistent in [self.global_object, self.statics].into_iter().flatten() {
-            mark(&mut self.records, &self.by_addr, &mut work, persistent.0 as usize);
+            mark(&mut self.records, &self.addr_index, &mut work, persistent.0 as usize);
         }
         // Symbol weak-key cells: a symbol owns no heap object, so this table is what
         // keeps its cell reachable. Like the globals above it is always scanned, so
         // it needs no remembered-set entry; a cell holds only a symbol id, no children.
         for cell in self.symbol_cells.values() {
-            mark(&mut self.records, &self.by_addr, &mut work, cell.0 as usize);
+            mark(&mut self.records, &self.addr_index, &mut work, cell.0 as usize);
         }
         // Class-static data slots are roots too: always scanned, which is why a
         // young object stored there needs no remembered-set entry.
         for address in self.static_store.object_references() {
-            mark(&mut self.records, &self.by_addr, &mut work, address);
+            mark(&mut self.records, &self.addr_index, &mut work, address);
         }
         let mut children: Vec<usize> = Vec::new();
         if young_only {
             // An old object that was handed a young reference contributes only
             // that edge: its own record is neither marked nor traced further.
             for &owner in &self.remembered_set {
-                if let Some(&idx) = self.by_addr.get(&owner) {
+                if let Some(idx) = self.addr_index.get(owner) {
                     if self.records[idx].alive {
                         children.clear();
                         self.children_into(Obj(self.records[idx].addr), ref_slots, &mut children);
                         for &child in &children {
-                            mark(&mut self.records, &self.by_addr, &mut work, child);
+                            mark(&mut self.records, &self.addr_index, &mut work, child);
                         }
                     }
                 }
@@ -241,21 +241,21 @@ impl Heap {
             // callback, so an object it references must survive until then.
             if !entry.queued {
                 if let Some(address) = entry.held.as_object() {
-                    mark(&mut self.records, &self.by_addr, &mut work, address);
+                    mark(&mut self.records, &self.addr_index, &mut work, address);
                 }
             }
             if let Some(environment) = entry.callback.and_then(|callback| callback.environment()) {
-                mark(&mut self.records, &self.by_addr, &mut work, environment);
+                mark(&mut self.records, &self.addr_index, &mut work, environment);
             }
         }
         // Already-queued-but-not-yet-delivered records keep their held value
         // (and callback environment) alive until the runtime drains them.
         for record in &self.finalization_queue {
             if let Some(address) = record.held.as_object() {
-                mark(&mut self.records, &self.by_addr, &mut work, address);
+                mark(&mut self.records, &self.addr_index, &mut work, address);
             }
             if let Some(environment) = record.callback.and_then(|callback| callback.environment()) {
-                mark(&mut self.records, &self.by_addr, &mut work, environment);
+                mark(&mut self.records, &self.addr_index, &mut work, environment);
             }
         }
         // A registry's cleanup callback is a strong runtime-owned callable: its
@@ -263,7 +263,7 @@ impl Heap {
         // even before the first `register` copies it into a registration.
         for cleanup in self.finalization_registries.values() {
             if let Some(environment) = cleanup.environment() {
-                mark(&mut self.records, &self.by_addr, &mut work, environment);
+                mark(&mut self.records, &self.addr_index, &mut work, environment);
             }
         }
         // Ephemerons: a marked key promotes its values. The key -> values index
@@ -279,12 +279,12 @@ impl Heap {
             }
             if young_only {
                 for (&key, values) in &ephemeron_values {
-                    let old_key = self.by_addr.get(&key).is_some_and(|&idx| {
+                    let old_key = self.addr_index.get(key).is_some_and(|idx| {
                         self.records[idx].generation == records::Generation::Old
                     });
                     if old_key {
                         for &value in values {
-                            mark(&mut self.records, &self.by_addr, &mut work, value);
+                            mark(&mut self.records, &self.addr_index, &mut work, value);
                         }
                     }
                 }
@@ -300,7 +300,7 @@ impl Heap {
                 }
             }
             for &child in &children {
-                mark(&mut self.records, &self.by_addr, &mut work, child);
+                mark(&mut self.records, &self.addr_index, &mut work, child);
             }
         }
 
@@ -309,8 +309,8 @@ impl Heap {
         for entry in &mut self.weak_maps {
             entry.entries.retain(|(key, value)| {
                 let keep = |address: &usize| {
-                    self.by_addr.get(address).is_some_and(|idx| {
-                        let record = &self.records[*idx];
+                    self.addr_index.get(*address).is_some_and(|idx| {
+                        let record = &self.records[idx];
                         record.marked
                             || (young_only && record.generation == records::Generation::Old)
                     })
@@ -320,7 +320,7 @@ impl Heap {
         }
         for weak in &mut self.weak_refs {
             if let Some(address) = weak.target {
-                if self.by_addr.get(&address).is_none_or(|&idx| {
+                if self.addr_index.get(address).is_none_or(|idx| {
                     !self.records[idx].marked
                         && (!young_only
                             || self.records[idx].generation == records::Generation::Young)
@@ -380,8 +380,8 @@ impl Heap {
                 record.addr = new;
                 record.generation = records::Generation::Old;
                 record.marked = false;
-                self.by_addr.remove(&(old as usize));
-                self.by_addr.insert(new as usize, idx);
+                self.addr_index.remove(old as usize);
+                self.addr_index.insert(new as usize, idx);
                 moved.push((idx, old as usize));
             }
 
@@ -505,7 +505,7 @@ impl Heap {
             self.note_young_collection(allocated, survived_bytes);
         }
         for entry in &mut self.finalizers {
-            if entry.target != 0 && !entry.queued && !self.by_addr.contains_key(&entry.target) {
+            if entry.target != 0 && !entry.queued && !self.addr_index.contains(entry.target) {
                 entry.queued = true;
                 self.finalization_queue.push(super::FinalizationRecord {
                     held: entry.held,
@@ -550,7 +550,7 @@ impl Heap {
             // untouched by the sweep.
             unsafe { *addr = 0 };
         }
-        self.by_addr.remove(&address);
+        self.addr_index.remove(address);
         // A plain object is in none of the side tables below, and a table
         // that holds nothing cannot hold this address: the emptiness check is
         // what keeps a dead object from costing a hashed probe per table.
