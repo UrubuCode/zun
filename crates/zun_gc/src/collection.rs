@@ -539,6 +539,8 @@ impl Heap {
         let addr = r.addr;
         let address = addr as usize;
         let body = r.field_count + r.payload_slots;
+        // Read the header id before the payload branch below can zero it.
+        let header_id = (!addr.is_null()).then(|| unsafe { *addr } as u32);
         if r.payload_slots != 0 && !addr.is_null() {
             // An inline-payload object is recognised by its header, not by a
             // side-table entry, so a stale handle to a dead one would otherwise
@@ -555,12 +557,33 @@ impl Heap {
         macro_rules! forget {
             ($($table:ident),*) => { $( if !self.$table.is_empty() { self.$table.remove(&address); } )* };
         }
-        forget!(
-            dynamic_objects, arrays, any_fields, buffers, data_views, typed_views,
-            array_iterators, generator_frames, generator_states, set_iterators,
-            map_iterators, dates, errors, maps, sets, weak_map_objects, weak_set_objects,
-            node_buffers, weak_ref_objects, promises, regexes, bigints, proxies
-        );
+        // `dynamic_objects` and `any_fields` are not kind-specific: an expando
+        // bag or a boxed `any` field sits on any receiver, a class instance
+        // included, so every dead object must be unhooked from these two.
+        forget!(dynamic_objects, any_fields);
+        // The other 21 tables are kind-specific, and
+        // `verify_runtime_kinds` asserts over the whole conformance corpus that
+        // a user class instance and a `PlainObject` are members of none of
+        // them. So those two kinds can skip 21 of the 23 emptiness checks,
+        // measured at ~5.3 ns of a dead object's ~21 ns of sweep. A null
+        // address has no header to read and stays on the full path.
+        let kind_specific_possible = sweep_fast_path_disabled()
+            || match header_id {
+                None => true,
+                Some(id) if id != 0 && id < zun_core::BUILTIN_BASE => false, // TypedInstance
+                Some(id) => {
+                    zun_core::RuntimeKind::from_builtin_id(id)
+                        != Some(zun_core::RuntimeKind::PlainObject)
+                }
+            };
+        if kind_specific_possible {
+            forget!(
+                arrays, buffers, data_views, typed_views,
+                array_iterators, generator_frames, generator_states, set_iterators,
+                map_iterators, dates, errors, maps, sets, weak_map_objects, weak_set_objects,
+                node_buffers, weak_ref_objects, promises, regexes, bigints, proxies
+            );
+        }
         if evacuate && address_in(nursery_ranges, addr) {
             released_dead.push(idx);
         } else {
@@ -736,5 +759,25 @@ impl Heap {
             roots.copy_from_slice(&all_roots[..root_count]);
             freed
         })
+    }
+}
+
+/// `ZUN_GC_NO_SWEEP_FASTPATH=1` makes every dead object probe all 23 side
+/// tables, as it did before the kind-specific skip. It exists so one binary can
+/// measure both sides interleaved: the skip is worth a few ns per dead object,
+/// and build-to-build comparison on this machine carries +/-3 ns of noise, which
+/// cannot resolve it. Read once; the hot path pays one relaxed load.
+fn sweep_fast_path_disabled() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let disabled = std::env::var_os("ZUN_GC_NO_SWEEP_FASTPATH")
+                .is_some_and(|value| !value.is_empty() && value != "0");
+            STATE.store(if disabled { 2 } else { 1 }, Ordering::Relaxed);
+            disabled
+        }
     }
 }
