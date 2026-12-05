@@ -115,7 +115,7 @@ fn plain_object_allocation() {
             let mut last = std::ptr::null_mut();
             for _ in 0..N {
                 if heap.nursery_collection_due() {
-                    unsafe { heap.collect_young(&[], &no_refs) };
+                    unsafe { heap.collect_young_evacuating(&mut [], &no_refs, &mut |_| {}) };
                 }
                 last = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2).addr();
             }
@@ -256,7 +256,7 @@ fn array_push() {
             let mut arrays: Vec<zun_gc::Obj> = Vec::with_capacity(ARRAYS);
             for _ in 0..ARRAYS {
                 if heap.nursery_collection_due() {
-                    unsafe { heap.collect_young(&arrays, &no_refs) };
+                    unsafe { heap.collect_young_evacuating(&mut arrays, &no_refs, &mut |_| {}) };
                 }
                 arrays.push(heap.alloc_array(0));
             }
@@ -338,7 +338,7 @@ fn fixed_buffer_allocation_and_byte_access() {
             let mut last = None;
             for _ in 0..N {
                 if heap.nursery_collection_due() {
-                    unsafe { heap.collect_young(&[], &no_refs) };
+                    unsafe { heap.collect_young_evacuating(&mut [], &no_refs, &mut |_| {}) };
                 }
                 last = Some(heap.alloc_buffer(BYTES));
             }
