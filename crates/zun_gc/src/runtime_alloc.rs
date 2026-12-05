@@ -16,7 +16,7 @@ pub unsafe extern "C" fn zun_gc_alloc(
 ) -> *mut u64 {
     // SAFETY: the caller guarantees `heap` is a live Heap.
     let heap = unsafe { &mut *heap };
-    heap.alloc(type_rid, field_count).addr()
+    heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr()
 }
 
 /// Allocate through the thread's current heap for JIT `newobj` calls.
@@ -45,7 +45,7 @@ pub unsafe extern "C" fn zun_rt_alloc(
         if heap.native_allocation_due() || heap.nursery_collection_due() {
             None
         } else {
-            Some(heap.alloc(type_rid, field_count).addr())
+            Some(heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr())
         }
     });
     if let Some(address) = fast {
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn zun_rt_alloc(
 
     let has_activation = with_active_stack_map_registry(|registry| registry.is_some());
     if !has_activation {
-        return with_current_heap_mut(|heap| heap.alloc(type_rid, field_count).addr());
+        return with_current_heap_mut(|heap| heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr());
     }
     // The JIT has already stopped at this call site. Publish its frame (the
     // exact safepoint plus the frame pointer that anchors the chain of compiled
@@ -84,7 +84,7 @@ pub unsafe extern "C" fn zun_rt_alloc(
             }
         }
         heap.reference_slots = layouts;
-        heap.alloc(type_rid, field_count).addr()
+        heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr()
     })
 }
 
@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn jit_allocation_helper_collects_using_the_registered_stack_map() {
         let mut heap = Heap::new();
-        let live = heap.alloc(1, 0);
+        let live = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
         let return_pc = 0x4321usize;
         let mut native_frame = [return_pc, live.addr() as usize];
         let caller_sp = unsafe { native_frame.as_mut_ptr().add(1) as usize };

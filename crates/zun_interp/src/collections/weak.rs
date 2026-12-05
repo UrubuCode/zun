@@ -173,7 +173,7 @@ impl<'a> Interp<'a> {
                     _ => return Err(RunError::BadToken),
                 };
                 let object = zun_gc::with_current_heap_mut(|heap| {
-                    let registry = heap.alloc(0, 0);
+                    let registry = heap.alloc(0, zun_gc::RuntimeKind::FinalizationRegistry, 0);
                     heap.finalization_registry_set_cleanup(registry, cleanup);
                     registry
                 });

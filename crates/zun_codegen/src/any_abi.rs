@@ -259,8 +259,8 @@ mod tests {
         let array = heap.alloc_array(0);
         heap.array_push(array, zun_core::Any::int(41));
         heap.array_push(array, zun_core::Any::int(42));
-        let garbage_a = heap.alloc(1, 0);
-        let garbage_b = heap.alloc(1, 0);
+        let garbage_a = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
+        let garbage_b = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
         let _ = (garbage_a, garbage_b);
         let handle = heap.intern_string("kept");
 

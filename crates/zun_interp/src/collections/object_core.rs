@@ -1630,7 +1630,7 @@ impl<'a> Interp<'a> {
                 heap.is_dynamic_object(target),
                 (!heap.is_dynamic_object(target) || heap.is_instance_bag(target))
                     && heap.array_len(target).is_none()
-                    && target.type_rid() >= 1,
+                    && target.has_typed_layout(),
             )
         });
         let is_function = matches!(value, Value::Function(_));

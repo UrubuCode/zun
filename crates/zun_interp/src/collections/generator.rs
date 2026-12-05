@@ -65,7 +65,7 @@ impl<'a> Interp<'a> {
                 })
                 .ok_or(RunError::BadToken)?;
                 let generator = zun_gc::with_current_heap_mut(|heap| {
-                    heap.alloc_generator(0, method_rid, values)
+                    heap.alloc_generator(method_rid, values)
                 });
                 self.finish_generator_creation(method_rid, generator)
             }
@@ -130,7 +130,7 @@ impl<'a> Interp<'a> {
                 })
                 .or_else(|| {
                     self.class_symbol_methods
-                        .get(&(source.type_rid(), iterator_id.get()))
+                        .get(&(source.typedef_rid(), iterator_id.get()))
                         .copied()
                 })
                 .or_else(|| super::iterator_helpers::symbol_function_in_chain(source, iterator_id));

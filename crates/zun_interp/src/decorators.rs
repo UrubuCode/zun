@@ -165,7 +165,7 @@ impl Interp<'_> {
         // can collect. The guard owns the address, so `get()` always reads the
         // relocated one and no `read_volatile` workaround is needed.
         zun_gc::root!(instance = start);
-        let type_rid = start.type_rid();
+        let type_rid = start.typedef_rid();
         let transforms: Vec<(u32, u32, FunctionHandle)> = self
             .field_transforms
             .iter()
@@ -246,7 +246,7 @@ impl Interp<'_> {
         let decl = number(Self::arg(args, 1)?)? as u32;
         let name = string(Self::arg(args, 2)?)?;
         let target = self
-            .method_entry(receiver.type_rid(), decl, &name)
+            .method_entry(receiver.typedef_rid(), decl, &name)
             .ok_or(RunError::BadToken)?;
         Ok(Value::Function(Self::bind_this(target, receiver)))
     }
@@ -317,11 +317,11 @@ impl Interp<'_> {
         let name = string(Self::arg(args, 3)?)?;
         if slot == METHOD_SLOT {
             let method = self
-                .method_entry(target.type_rid(), class, &name)
+                .method_entry(target.typedef_rid(), class, &name)
                 .ok_or(RunError::BadToken)?;
             return Ok(Self::function_box(Self::bind_this(method, target)));
         }
-        let type_rid = target.type_rid();
+        let type_rid = target.typedef_rid();
         let (field_start, count) = self.type_field_range(zun_metadata::Token::new(
             zun_metadata::TableKind::TypeDef,
             type_rid,
@@ -346,7 +346,7 @@ impl Interp<'_> {
                 .ok_or(RunError::BadToken)?,
             other => other.clone(),
         };
-        let type_rid = target.type_rid();
+        let type_rid = target.typedef_rid();
         let (field_start, count) = self.type_field_range(zun_metadata::Token::new(
             zun_metadata::TableKind::TypeDef,
             type_rid,

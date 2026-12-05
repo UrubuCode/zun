@@ -129,7 +129,7 @@ impl<'a> Interp<'a> {
                 })
                 .or_else(|| {
                     self.class_symbol_methods
-                        .get(&(source.get().type_rid(), async_id.get()))
+                        .get(&(source.get().typedef_rid(), async_id.get()))
                         .copied()
                 });
                 let Some(handle) = handle else {

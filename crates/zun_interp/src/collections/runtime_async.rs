@@ -292,7 +292,7 @@ impl<'a> Interp<'a> {
         .ok_or(RunError::BadToken)?;
         let (promise, generator) = zun_gc::with_current_heap_mut(|heap| {
             let promise = heap.alloc_promise();
-            let generator = heap.alloc_generator(0, method_rid, boxed);
+            let generator = heap.alloc_generator(method_rid, boxed);
             (promise, generator)
         });
         // `async_step` runs the body, which allocates and can evacuate the promise;

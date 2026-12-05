@@ -117,7 +117,7 @@ fn plain_object_allocation() {
                 if heap.nursery_collection_due() {
                     unsafe { heap.collect_young(&[], &no_refs) };
                 }
-                last = heap.alloc(1, 2).addr();
+                last = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2).addr();
             }
             let e = start.elapsed();
             assert!(!last.is_null());

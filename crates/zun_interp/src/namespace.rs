@@ -305,7 +305,7 @@ pub fn call_namespace_instance_method(
 /// Must run with a current heap installed.
 fn resync_snapshot_fields(scope: &ModuleScope, wrapper: zun_gc::Obj, instance: zun_gc::Obj) {
     let module = scope.module();
-    let type_rid = instance.type_rid();
+    let type_rid = instance.typedef_rid();
     let Some(ty) = module.tables.type_defs.get(type_rid as usize - 1) else {
         return;
     };

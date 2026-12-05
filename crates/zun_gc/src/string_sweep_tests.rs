@@ -46,7 +46,7 @@ fn explicit_roots_keep_a_handle() {
 fn typed_string_field_keeps_a_handle_and_a_layout_is_honoured() {
     let mut heap = heap_with_pinned_zero();
     heap.register_string_slots(7, vec![1]);
-    let owner = heap.alloc(7, 3);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 3);
     let (kept, dropped) = keep_and_drop(&mut heap);
     owner.set_field(1, u64::from(kept));
     // Slot 0 is an integer that happens to equal `dropped`: a published layout
@@ -59,7 +59,7 @@ fn typed_string_field_keeps_a_handle_and_a_layout_is_honoured() {
 #[test]
 fn a_type_without_a_layout_is_scanned_conservatively() {
     let mut heap = heap_with_pinned_zero();
-    let owner = heap.alloc(9, 2);
+    let owner = heap.alloc(9, crate::RuntimeKind::TypedInstance, 2);
     let (kept, dropped) = keep_and_drop(&mut heap);
     owner.set_field(1, u64::from(kept));
     sweep(&mut heap);
@@ -71,7 +71,7 @@ fn a_type_without_a_layout_is_scanned_conservatively() {
 fn any_typed_field_keeps_a_handle() {
     let mut heap = heap_with_pinned_zero();
     heap.register_string_slots(7, vec![]);
-    let owner = heap.alloc(7, 2);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 2);
     let (kept, dropped) = keep_and_drop(&mut heap);
     heap.store_any_field(owner, 1, zun_core::Any::string(kept));
     sweep(&mut heap);
@@ -186,7 +186,7 @@ fn generator_arguments_and_frame_keep_handles() {
     let local = heap.intern_string("local");
     let pending = heap.intern_string("pending");
     let dropped = heap.intern_string("dropped");
-    let generator = heap.alloc_generator(0, 1, vec![zun_core::Any::string(argument)]);
+    let generator = heap.alloc_generator(1, vec![zun_core::Any::string(argument)]);
     heap.generator_frame_set(
         generator,
         GeneratorFrame {
@@ -229,7 +229,7 @@ fn statics_object_and_global_object_keep_handles() {
 #[test]
 fn pending_finalizer_held_value_keeps_a_handle() {
     let mut heap = heap_with_pinned_zero();
-    let target = heap.alloc(3, 0);
+    let target = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     let (kept, dropped) = keep_and_drop(&mut heap);
     heap.finalization_register_with_held(
         target,

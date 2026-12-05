@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn alloc_sets_type_and_zeroes_fields() {
     let mut heap = Heap::new();
-    let o = heap.alloc(7, 3);
+    let o = heap.alloc(7, crate::RuntimeKind::TypedInstance, 3);
     assert_eq!(o.type_rid(), 7);
     assert_ne!(o.identity_hash(), 0);
     assert_eq!(o.field(0), 0);
@@ -14,8 +14,8 @@ fn alloc_sets_type_and_zeroes_fields() {
 #[test]
 fn function_environment_is_kept_as_a_gc_root() {
     let mut heap = Heap::new();
-    let environment = heap.alloc(3, 0);
-    let garbage = heap.alloc(4, 0);
+    let environment = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
+    let garbage = heap.alloc(4, crate::RuntimeKind::TypedInstance, 0);
     let function = zun_core::FunctionHandle::new(11, Some(environment.addr() as usize));
 
     let freed = unsafe {
@@ -31,7 +31,7 @@ fn function_environment_is_kept_as_a_gc_root() {
 fn promise_result_keeps_managed_object_alive() {
     let mut heap = Heap::new();
     let promise = heap.alloc_promise();
-    let result = heap.alloc(9, 0);
+    let result = heap.alloc(9, crate::RuntimeKind::TypedInstance, 0);
     assert_eq!(
         heap.promise_resolve(promise, zun_core::Any::object(result.addr() as usize)),
         Some(true)
@@ -106,8 +106,8 @@ fn map_uses_same_value_zero_and_preserves_entries() {
 fn map_traces_object_keys_and_values() {
     let mut heap = Heap::new();
     let map = heap.alloc_map();
-    let key = heap.alloc(1, 0);
-    let value = heap.alloc(2, 0);
+    let key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let value = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     heap.map_insert(
         map,
         zun_core::Any::object(key.addr() as usize),
@@ -123,7 +123,7 @@ fn map_traces_object_keys_and_values() {
 fn set_has_same_value_zero_and_traces_object_keys() {
     let mut heap = Heap::new();
     let set = heap.alloc_set();
-    let key = heap.alloc(1, 0);
+    let key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     assert_eq!(
         heap.set_add(set, zun_core::Any::object(key.addr() as usize)),
         Some(true)
@@ -180,7 +180,7 @@ fn symbols_are_isolate_local_heap_state() {
 #[test]
 fn weak_reference_does_not_keep_target_alive() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let weak = heap.weak_ref_new(target);
     assert_eq!(heap.weak_ref_get(weak), Some(target));
     let freed = unsafe { heap.collect(&[], &|_| std::rc::Rc::from(Vec::new())) };
@@ -193,7 +193,7 @@ fn weak_ref_object_clears_once_its_target_is_collected() {
     // A managed WeakRef object dereferences to its target while the target
     // is rooted, and to nothing once a collection reclaims it.
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let weak_ref = heap.alloc_weak_ref(target);
     assert_eq!(
         unsafe { heap.collect(&[weak_ref, target], &|_| std::rc::Rc::from(Vec::new())) },
@@ -211,7 +211,7 @@ fn weak_ref_to_a_closure_derefs_while_its_environment_is_live() {
     // environment, so a live environment (and a collection) still derefs it,
     // and a collected one clears it.
     let mut heap = Heap::new();
-    let environment = heap.alloc(2, 0);
+    let environment = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let function = zun_core::FunctionHandle::new(21, Some(environment.addr() as usize));
     let weak_ref = heap.alloc_weak_ref_function(function);
     assert!(heap.is_weak_ref_function(weak_ref));
@@ -239,7 +239,7 @@ fn weak_ref_to_a_function_without_an_environment_never_clears() {
 #[test]
 fn relocation_rewrites_a_function_weak_ref_environment() {
     let mut heap = Heap::new();
-    let environment = heap.alloc(2, 0);
+    let environment = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let function = zun_core::FunctionHandle::new(23, Some(environment.addr() as usize));
     let weak_owner = heap.alloc_weak_ref_function(function);
     let new_environment = unsafe { Obj::from_addr(0x8000 as *mut u64) };
@@ -262,7 +262,7 @@ fn relocation_rewrites_a_function_weak_ref_environment() {
 #[test]
 fn weak_reference_observes_a_live_root() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let weak = heap.weak_ref_new(target);
     assert_eq!(
         unsafe { heap.collect(&[target], &|_| std::rc::Rc::from(Vec::new())) },
@@ -275,8 +275,8 @@ fn weak_reference_observes_a_live_root() {
 fn weak_map_promotes_value_only_when_key_is_live() {
     let mut heap = Heap::new();
     let weak_map = heap.weak_map_new();
-    let key = heap.alloc(1, 0);
-    let value = heap.alloc(2, 0);
+    let key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let value = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     assert!(heap.weak_map_set(weak_map, key, value));
     assert_eq!(
         unsafe { heap.collect(&[key], &|_| std::rc::Rc::from(Vec::new())) },
@@ -284,8 +284,8 @@ fn weak_map_promotes_value_only_when_key_is_live() {
     );
     assert_eq!(heap.weak_map_get(weak_map), Some((key, value)));
 
-    let key2 = heap.alloc(3, 0);
-    let value2 = heap.alloc(4, 0);
+    let key2 = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
+    let value2 = heap.alloc(4, crate::RuntimeKind::TypedInstance, 0);
     assert!(heap.weak_map_set(weak_map, key2, value2));
     assert_eq!(
         unsafe { heap.collect(&[key], &|_| std::rc::Rc::from(Vec::new())) },
@@ -298,9 +298,9 @@ fn weak_map_promotes_value_only_when_key_is_live() {
 fn weak_map_promotion_traces_dynamic_value_children() {
     let mut heap = Heap::new();
     let weak_map = heap.weak_map_new();
-    let key = heap.alloc(1, 0);
+    let key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let value = heap.alloc_dynamic();
-    let child = heap.alloc(2, 0);
+    let child = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     heap.dynamic_set(value, "child", zun_core::Any::object(child.addr() as usize));
     heap.weak_map_set(weak_map, key, value);
     assert_eq!(
@@ -315,9 +315,9 @@ fn weak_map_ephemeron_chain_promotes_transitively() {
     let mut heap = Heap::new();
     let first = heap.weak_map_new();
     let second = heap.weak_map_new();
-    let root_key = heap.alloc(1, 0);
-    let value1 = heap.alloc(2, 0);
-    let value2 = heap.alloc(3, 0);
+    let root_key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let value1 = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let value2 = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     assert!(heap.weak_map_set(first, root_key, value1));
     // `value1` is itself a key: promoting it must promote its own value.
     assert!(heap.weak_map_set(second, value1, value2));
@@ -336,8 +336,8 @@ fn weak_map_ephemerons_survive_repeated_collections_only_for_live_keys() {
     let mut live_keys = Vec::new();
     for index in 0..64u32 {
         let weak_map = heap.weak_map_new();
-        let key = heap.alloc(index + 1, 0);
-        let value = heap.alloc(index + 100, 0);
+        let key = heap.alloc(index + 1, crate::RuntimeKind::TypedInstance, 0);
+        let value = heap.alloc(index + 100, crate::RuntimeKind::TypedInstance, 0);
         assert!(heap.weak_map_set(weak_map, key, value));
         if index % 2 == 0 {
             live_keys.push(key);
@@ -362,10 +362,10 @@ fn weak_map_ephemerons_survive_repeated_collections_only_for_live_keys() {
 fn weak_map_stores_multiple_entries_until_collection() {
     let mut heap = Heap::new();
     let weak_map = heap.weak_map_new();
-    let key_a = heap.alloc(1, 0);
-    let value_a = heap.alloc(2, 0);
-    let key_b = heap.alloc(3, 0);
-    let value_b = heap.alloc(4, 0);
+    let key_a = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let value_a = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let key_b = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
+    let value_b = heap.alloc(4, crate::RuntimeKind::TypedInstance, 0);
     assert!(heap.weak_map_set(weak_map, key_a, value_a));
     assert!(heap.weak_map_set(weak_map, key_b, value_b));
     let entries = heap.weak_map_entries(weak_map);
@@ -389,8 +389,8 @@ fn weak_map_stress_cycles_with_collection_at_each_safepoint() {
     };
 
     for index in 0..32u32 {
-        let key = heap.alloc(index + 1, 1);
-        let value = heap.alloc(index + 100, 1);
+        let key = heap.alloc(index + 1, crate::RuntimeKind::TypedInstance, 1);
+        let value = heap.alloc(index + 100, crate::RuntimeKind::TypedInstance, 1);
         key.set_field(0, value.addr() as u64);
         value.set_field(0, key.addr() as u64);
         assert!(heap.weak_map_set(weak_map, key, value));
@@ -434,8 +434,8 @@ fn weak_map_stress_cycles_survive_evacuating_minor_collection() {
     };
 
     for index in 0..32u32 {
-        let key = heap.alloc(index + 1, 1);
-        let value = heap.alloc(index + 100, 1);
+        let key = heap.alloc(index + 1, crate::RuntimeKind::TypedInstance, 1);
+        let value = heap.alloc(index + 100, crate::RuntimeKind::TypedInstance, 1);
         key.set_field(0, value.addr() as u64);
         value.set_field(0, key.addr() as u64);
         assert!(heap.weak_map_set(weak_map_id, key, value));
@@ -464,7 +464,7 @@ fn weak_map_stress_cycles_survive_evacuating_minor_collection() {
 #[test]
 fn finalization_queues_token_after_target_is_swept() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     heap.finalization_register(target, 99);
     assert!(heap.finalization_drain().is_empty());
     assert_eq!(
@@ -478,7 +478,7 @@ fn finalization_queues_token_after_target_is_swept() {
 #[test]
 fn finalization_queue_preserves_callback_routing_metadata() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     heap.finalization_register_with_callback(target, 99, 7);
     assert!(heap.finalization_drain_records().is_empty());
     unsafe { heap.collect(&[], &|_| std::rc::Rc::from(Vec::new())) };
@@ -495,8 +495,8 @@ fn finalization_queue_preserves_callback_routing_metadata() {
 #[test]
 fn finalization_queue_preserves_closure_callback_identity() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
-    let environment = heap.alloc(2, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let environment = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let callback = zun_core::FunctionHandle::new(17, Some(environment.addr() as usize));
     heap.finalization_register_with_function(target, 100, callback);
     unsafe { heap.collect(&[], &|_| std::rc::Rc::from(Vec::new())) };
@@ -510,8 +510,8 @@ fn finalization_delivers_an_object_held_value() {
     // An arbitrary (object) held value survives until delivery and is
     // carried on the drained record (NUCLEUS #16).
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
-    let held = heap.alloc(2, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let held = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let callback = zun_core::FunctionHandle::new(5, None);
     heap.finalization_register_with_held(
         target,
@@ -531,12 +531,12 @@ fn finalization_delivers_an_object_held_value() {
 #[test]
 fn minor_collection_keeps_registered_callback_environment_alive() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
-    let environment = heap.alloc(2, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let environment = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let callback = zun_core::FunctionHandle::new(17, Some(environment.addr() as usize));
     heap.finalization_register_with_function(target, 100, callback);
     unsafe { heap.collect(&[target], &|_| std::rc::Rc::from(Vec::new())) };
-    let garbage = heap.alloc(3, 0);
+    let garbage = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
 
     assert_eq!(
         unsafe { heap.collect_young(&[target], &|_| std::rc::Rc::from(Vec::new())) },
@@ -549,7 +549,7 @@ fn minor_collection_keeps_registered_callback_environment_alive() {
 #[test]
 fn finalization_unregister_cancels_before_target_is_swept() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let id = heap.finalization_register(target, 99);
     assert!(heap.finalization_unregister(id));
     assert!(!heap.finalization_unregister(id));
@@ -560,7 +560,7 @@ fn finalization_unregister_cancels_before_target_is_swept() {
 #[test]
 fn finalization_unregister_rejects_already_queued_registration() {
     let mut heap = Heap::new();
-    let target = heap.alloc(1, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let id = heap.finalization_register(target, 101);
     unsafe { heap.collect(&[], &|_| std::rc::Rc::from(Vec::new())) };
     assert!(!heap.finalization_unregister(id));
@@ -694,7 +694,7 @@ fn error_values_roundtrip_through_the_heap() {
 #[test]
 fn fields_read_back_what_was_written() {
     let mut heap = Heap::new();
-    let o = heap.alloc(1, 2);
+    let o = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
     o.set_field(0, 42);
     o.set_field(1, f64::to_bits(3.5));
     assert_eq!(o.field(0), 42);
@@ -704,13 +704,13 @@ fn fields_read_back_what_was_written() {
 #[test]
 fn addresses_stay_stable_across_many_allocations() {
     let mut heap = Heap::new();
-    let first = heap.alloc(1, 4);
+    let first = heap.alloc(1, crate::RuntimeKind::TypedInstance, 4);
     first.set_field(0, 0xDEAD_BEEF);
     // Allocating many more objects (spanning several chunks) must not move
     // or corrupt the first object.
     let mut last = first;
     for i in 0..200_000u64 {
-        last = heap.alloc(2, 4);
+        last = heap.alloc(2, crate::RuntimeKind::TypedInstance, 4);
         last.set_field(0, i);
     }
     assert_eq!(first.field(0), 0xDEAD_BEEF);
@@ -725,9 +725,9 @@ fn addresses_stay_stable_across_many_allocations() {
 #[test]
 fn nested_object_pointer_in_a_field() {
     let mut heap = Heap::new();
-    let inner = heap.alloc(5, 1);
+    let inner = heap.alloc(5, crate::RuntimeKind::TypedInstance, 1);
     inner.set_field(0, 99);
-    let outer = heap.alloc(6, 1);
+    let outer = heap.alloc(6, crate::RuntimeKind::TypedInstance, 1);
     outer.set_field(0, inner.addr() as u64);
     // Recover the inner object from the raw pointer stored in outer's field.
     let recovered = unsafe { Obj::from_addr(outer.field(0) as *mut u64) };
@@ -739,7 +739,7 @@ fn nested_object_pointer_in_a_field() {
 fn dynamic_properties_roundtrip_through_the_heap() {
     let mut heap = Heap::new();
     let object = heap.alloc_dynamic();
-    assert_eq!(object.type_rid(), 0);
+    assert_eq!(object.runtime_kind(), Some(zun_core::RuntimeKind::PlainObject));
     assert_eq!(
         heap.dynamic_set(object, "answer", zun_core::Any::int(42)),
         None
@@ -791,14 +791,14 @@ fn callable_symbol_properties_keep_closure_environment_live() {
 #[test]
 fn dynamic_object_references_are_traced_by_collection() {
     let mut heap = Heap::new();
-    let child = heap.alloc(7, 0);
+    let child = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     let dynamic = heap.alloc_dynamic();
     heap.dynamic_set(
         dynamic,
         "child",
         zun_core::Any::object(child.addr() as usize),
     );
-    let unreachable = heap.alloc(8, 0);
+    let unreachable = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
     let no_refs = |_: u32| std::rc::Rc::<[usize]>::from(Vec::new());
 
     let freed = unsafe { heap.collect(&[dynamic], &no_refs) };
@@ -811,7 +811,7 @@ fn dynamic_object_references_are_traced_by_collection() {
 #[test]
 fn array_storage_roundtrips_and_traces_object_elements() {
     let mut heap = Heap::new();
-    let child = heap.alloc(7, 0);
+    let child = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     let array = heap.alloc_array(1);
     assert_eq!(heap.array_len(array), Some(1));
     assert_eq!(
@@ -828,7 +828,7 @@ fn array_storage_roundtrips_and_traces_object_elements() {
         heap.array_remove(array, 1).and_then(zun_core::Any::as_int),
         Some(9)
     );
-    let unreachable = heap.alloc(8, 0);
+    let unreachable = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
     let no_refs = |_: u32| std::rc::Rc::<[usize]>::from(Vec::new());
     let freed = unsafe { heap.collect(&[array], &no_refs) };
     assert_eq!(freed, 1);
@@ -840,10 +840,10 @@ fn array_storage_roundtrips_and_traces_object_elements() {
 fn collect_frees_unreachable_and_keeps_reachable() {
     let mut heap = Heap::new();
     // a has one reference field (slot 0) pointing at b; c is unreferenced.
-    let b = heap.alloc(2, 0);
-    let a = heap.alloc(1, 1);
+    let b = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let a = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
     a.set_field(0, b.addr() as u64);
-    let _c = heap.alloc(3, 0);
+    let _c = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     assert_eq!(heap.live_count(), 3);
 
     // Type 1 has a reference in slot 0; types 2 and 3 have none.
@@ -863,8 +863,8 @@ fn collect_frees_unreachable_and_keeps_reachable() {
 #[test]
 fn full_collection_promotes_surviving_objects() {
     let mut heap = Heap::new();
-    let keep = heap.alloc(7, 0);
-    let garbage = heap.alloc(8, 0);
+    let keep = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
+    let garbage = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
     assert_eq!(heap.generation_counts(), (2, 0));
 
     let freed = unsafe { heap.collect(&[keep], &|_| std::rc::Rc::from(Vec::new())) };
@@ -878,7 +878,7 @@ fn full_collection_promotes_surviving_objects() {
 fn nursery_budget_tracks_bump_allocations_and_resets_after_minor_collection() {
     let mut heap = Heap::new();
     assert!(!heap.nursery_collection_due());
-    let _object = heap.alloc(7, 2);
+    let _object = heap.alloc(7, crate::RuntimeKind::TypedInstance, 2);
     assert!(!heap.nursery_collection_due());
 
     heap.nursery_budget = 32 * 1024;
@@ -891,9 +891,9 @@ fn nursery_budget_tracks_bump_allocations_and_resets_after_minor_collection() {
 #[test]
 fn write_barrier_remembers_old_objects_pointing_to_young_objects() {
     let mut heap = Heap::new();
-    let old = heap.alloc(7, 1);
+    let old = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     unsafe { heap.collect(&[old], &|_| std::rc::Rc::from(Vec::new())) };
-    let young = heap.alloc(8, 0);
+    let young = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
 
     heap.store_field(old, 0, young.addr() as u64, true);
     assert_eq!(heap.remembered_set_len(), 1);
@@ -905,8 +905,8 @@ fn write_barrier_remembers_old_objects_pointing_to_young_objects() {
 #[test]
 fn compaction_plan_reports_reclaimable_storage_without_moving_objects() {
     let mut heap = Heap::new();
-    let live = heap.alloc(1, 2);
-    let dead = heap.alloc(2, 3);
+    let live = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
+    let dead = heap.alloc(2, crate::RuntimeKind::TypedInstance, 3);
     let live_addr = live.addr();
     unsafe { heap.collect(&[live], &|_| std::rc::Rc::from(Vec::new())) };
 
@@ -922,10 +922,10 @@ fn compaction_plan_reports_reclaimable_storage_without_moving_objects() {
 #[test]
 fn relocation_rewrites_reference_fields_without_moving_objects() {
     let mut heap = Heap::new();
-    let owner = heap.alloc(1, 1);
+    let owner = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
     let owner_addr = owner.addr();
-    let old_target = heap.alloc(2, 0);
-    let new_target = heap.alloc(3, 0);
+    let old_target = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let new_target = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     heap.store_field(owner, 0, old_target.addr() as u64, true);
 
     let mut relocation = RelocationMap::new();
@@ -946,8 +946,8 @@ fn relocation_rewrites_reference_fields_without_moving_objects() {
 #[test]
 fn relocation_coordinator_runs_heap_owned_passes() {
     let mut heap = Heap::new();
-    let owner = heap.alloc(1, 1);
-    let child = heap.alloc(2, 0);
+    let owner = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
+    let child = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let new_owner = unsafe { Obj::from_addr(0x5000 as *mut u64) };
     let new_child = unsafe { Obj::from_addr(0x6000 as *mut u64) };
     heap.store_field(owner, 0, child.addr() as u64, true);
@@ -973,8 +973,8 @@ fn relocation_coordinator_runs_heap_owned_passes() {
 #[test]
 fn compaction_moves_live_objects_and_rewrites_interpreter_roots() {
     let mut heap = Heap::new();
-    let owner = heap.alloc(1, 1);
-    let child = heap.alloc(2, 0);
+    let owner = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
+    let child = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let old_owner = owner.addr();
     let old_child = child.addr();
     heap.store_field(owner, 0, child.addr() as u64, true);
@@ -1003,7 +1003,7 @@ fn compaction_moves_live_objects_and_rewrites_interpreter_roots() {
 #[test]
 fn compaction_callback_exposes_forwarding_map_before_release() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let old_address = object.addr() as usize;
     let mut roots = vec![object];
     let mut relocated = None;
@@ -1022,9 +1022,9 @@ fn compaction_callback_exposes_forwarding_map_before_release() {
 #[test]
 fn collect_and_compact_reclaims_dead_objects_before_moving_survivors() {
     let mut heap = Heap::new();
-    let owner = heap.alloc(1, 1);
-    let child = heap.alloc(2, 0);
-    let dead = heap.alloc(3, 0);
+    let owner = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
+    let child = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let dead = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     let old_child = child.addr();
     let dead_addr = dead.addr();
     heap.store_field(owner, 0, child.addr() as u64, true);
@@ -1051,7 +1051,7 @@ fn collect_and_compact_reclaims_dead_objects_before_moving_survivors() {
 #[test]
 fn compaction_rewrites_active_native_roots_before_releasing_chunks() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let old_address = object.addr();
     let native_roots = RootArray::from_objects([object]);
     let mut roots = vec![object];
@@ -1067,7 +1067,7 @@ fn compaction_rewrites_active_native_roots_before_releasing_chunks() {
 #[test]
 fn compaction_rewrites_a_stopped_native_frame_stack_map() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u8; 8];
     unsafe {
         (frame.as_mut_ptr() as *mut u64).write_unaligned(object.addr() as u64);
@@ -1101,7 +1101,7 @@ fn compaction_rewrites_a_stopped_native_frame_stack_map() {
 #[test]
 fn compaction_rewrites_multiple_stopped_native_frames() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut first = [0u8; 8];
     let mut second = [0u8; 8];
     unsafe {
@@ -1153,7 +1153,7 @@ fn compaction_rewrites_multiple_stopped_native_frames() {
 #[test]
 fn compaction_rewrites_registered_native_frame_stack_map() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u8; 8];
     unsafe {
         (frame.as_mut_ptr() as *mut u64).write_unaligned(object.addr() as u64);
@@ -1182,7 +1182,7 @@ fn compaction_rewrites_registered_native_frame_stack_map() {
 #[test]
 fn collection_marks_registered_native_frame_roots() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u8; 8];
     unsafe {
         (frame.as_mut_ptr() as *mut u64).write_unaligned(object.addr() as u64);
@@ -1206,7 +1206,7 @@ fn collection_marks_registered_native_frame_roots() {
 #[test]
 fn collect_and_compact_preserves_registered_native_frame_roots() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let old_address = object.addr();
     let mut frame = [0u8; 8];
     unsafe {
@@ -1245,7 +1245,7 @@ fn collect_and_compact_preserves_registered_native_frame_roots() {
 #[test]
 fn collect_and_compact_marks_root_arrays() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let old_address = object.addr();
     let roots = RootArray::from_objects([object]);
     let mut registry = StackMapRegistry::new();
@@ -1272,7 +1272,7 @@ fn collect_and_compact_marks_root_arrays() {
 #[test]
 fn collect_and_compact_accepts_explicit_native_frames() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let old_address = object.addr();
     let mut frame = [0u8; 8];
     unsafe {
@@ -1307,7 +1307,7 @@ fn collect_and_compact_accepts_explicit_native_frames() {
 #[test]
 fn young_collection_marks_registered_native_frame_roots() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u8; 8];
     unsafe {
         (frame.as_mut_ptr() as *mut u64).write_unaligned(object.addr() as u64);
@@ -1355,8 +1355,8 @@ fn relocation_rewrites_strong_collection_references() {
     let mut heap = Heap::new();
     let array = heap.alloc_array(1);
     let map = heap.alloc_map();
-    let old_target = heap.alloc(2, 0);
-    let new_target = heap.alloc(3, 0);
+    let old_target = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let new_target = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     heap.array_set(array, 0, zun_core::Any::object(old_target.addr() as usize));
     heap.map_insert(
         map,
@@ -1382,7 +1382,7 @@ fn relocation_rewrites_iterator_indexes_and_targets() {
     let old_array = heap.alloc_array(0);
     let new_array = heap.alloc_array(0);
     let iterator = heap.alloc_array_iterator(old_array).unwrap();
-    let new_iterator = heap.alloc(0, 1);
+    let new_iterator = heap.alloc(0, crate::RuntimeKind::TypedInstance, 1);
     let mut relocation = RelocationMap::new();
     relocation.insert(old_array, new_array);
     relocation.insert(iterator, new_iterator);
@@ -1397,8 +1397,8 @@ fn relocation_rewrites_iterator_indexes_and_targets() {
 fn relocation_rewrites_weak_metadata_without_promoting_it() {
     let mut heap = Heap::new();
     let weak_owner = heap.alloc_weak_map();
-    let old_key = heap.alloc(1, 0);
-    let old_value = heap.alloc(3, 0);
+    let old_key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let old_value = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     let new_owner = unsafe { Obj::from_addr(0x5000 as *mut u64) };
     let new_key = unsafe { Obj::from_addr(0x6000 as *mut u64) };
     let new_value = unsafe { Obj::from_addr(0x7000 as *mut u64) };
@@ -1431,8 +1431,8 @@ fn relocation_rewrites_weak_metadata_without_promoting_it() {
 fn relocation_rewrites_promise_and_proxy_state() {
     let mut heap = Heap::new();
     let promise = heap.alloc_promise();
-    let target = heap.alloc(1, 0);
-    let handler = heap.alloc(3, 0);
+    let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let handler = heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     let proxy = heap.alloc_proxy(target, handler);
     let new_promise = unsafe { Obj::from_addr(0x5000 as *mut u64) };
     let new_target = unsafe { Obj::from_addr(0x6000 as *mut u64) };
@@ -1460,10 +1460,10 @@ fn relocation_rewrites_promise_and_proxy_state() {
 #[test]
 fn minor_collection_reclaims_unreachable_young_and_promotes_reachable_young() {
     let mut heap = Heap::new();
-    let old = heap.alloc(7, 1);
+    let old = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     unsafe { heap.collect(&[old], &|_| std::rc::Rc::from(vec![0usize])) };
-    let young = heap.alloc(8, 0);
-    let garbage = heap.alloc(9, 0);
+    let young = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
+    let garbage = heap.alloc(9, crate::RuntimeKind::TypedInstance, 0);
     heap.store_field(old, 0, young.addr() as u64, true);
 
     let freed = unsafe { heap.collect_young(&[], &|_| std::rc::Rc::from(vec![0usize])) };
@@ -1477,9 +1477,9 @@ fn minor_collection_reclaims_unreachable_young_and_promotes_reachable_young() {
 #[test]
 fn evacuating_minor_collection_rewrites_roots_and_old_to_young_fields() {
     let mut heap = Heap::new();
-    let old = heap.alloc(7, 1);
+    let old = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     unsafe { heap.collect(&[old], &|_| std::rc::Rc::from(vec![0usize])) };
-    let young = heap.alloc(8, 0);
+    let young = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
     let old_young_address = young.addr();
     heap.store_field(old, 0, old_young_address as u64, true);
     let mut roots = vec![old, young];
@@ -1525,9 +1525,9 @@ fn evacuating_minor_collection_rewrites_addressed_array_side_tables() {
 #[test]
 fn evacuating_minor_collection_rewrites_stopped_native_frame_roots() {
     let mut heap = Heap::new();
-    let old = heap.alloc(7, 0);
+    let old = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     unsafe { heap.collect(&[old], &|_| std::rc::Rc::from(Vec::new())) };
-    let young = heap.alloc(8, 0);
+    let young = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
     let old_address = young.addr();
     let mut frame = [0u8; 8];
     unsafe {
@@ -1564,9 +1564,9 @@ fn evacuating_minor_collection_rewrites_stopped_native_frame_roots() {
 #[test]
 fn minor_collection_clears_dead_young_weak_references() {
     let mut heap = Heap::new();
-    let old = heap.alloc(7, 0);
+    let old = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     unsafe { heap.collect(&[old], &|_| std::rc::Rc::from(Vec::new())) };
-    let young = heap.alloc(8, 0);
+    let young = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
     let weak = heap.weak_ref_new(young);
 
     assert_eq!(
@@ -1590,7 +1590,7 @@ fn side_table_reference_writes_enter_the_remembered_set() {
             std::rc::Rc::from(Vec::new())
         })
     };
-    let child = heap.alloc(8, 0);
+    let child = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
 
     assert!(heap
         .array_set(array, 0, zun_core::Any::object(child.addr() as usize))
@@ -1620,8 +1620,8 @@ fn weak_map_writes_remember_an_old_owner_for_minor_ephemeron_scanning() {
     let mut heap = Heap::new();
     let weak_map = heap.alloc_weak_map();
     unsafe { heap.collect(&[weak_map], &|_| std::rc::Rc::from(Vec::new())) };
-    let key = heap.alloc(8, 0);
-    let value = heap.alloc(9, 0);
+    let key = heap.alloc(8, crate::RuntimeKind::TypedInstance, 0);
+    let value = heap.alloc(9, crate::RuntimeKind::TypedInstance, 0);
 
     assert!(heap.weak_map_set_object(weak_map, key, value));
     assert_eq!(heap.remembered_set_len(), 1);
@@ -1630,8 +1630,8 @@ fn weak_map_writes_remember_an_old_owner_for_minor_ephemeron_scanning() {
 #[test]
 fn collection_reuses_freed_blocks() {
     let mut heap = Heap::new();
-    let keep = heap.alloc(1, 2);
-    let garbage = heap.alloc(1, 2);
+    let keep = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
+    let garbage = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
     let garbage_addr = garbage.addr();
     let garbage_hash = garbage.identity_hash();
     let no_refs = |_: u32| std::rc::Rc::<[usize]>::from(Vec::new());
@@ -1639,7 +1639,7 @@ fn collection_reuses_freed_blocks() {
     let freed = unsafe { heap.collect(&[keep], &no_refs) };
     assert_eq!(freed, 1);
     // A new allocation of the same size reuses the reclaimed block.
-    let reused = heap.alloc(9, 2);
+    let reused = heap.alloc(9, crate::RuntimeKind::TypedInstance, 2);
     assert_eq!(reused.addr(), garbage_addr);
     assert_ne!(reused.identity_hash(), garbage_hash);
     assert_eq!(reused.type_rid(), 9);
@@ -1650,12 +1650,12 @@ fn collection_reuses_freed_blocks() {
 fn transitively_reachable_objects_survive() {
     let mut heap = Heap::new();
     // Chain a -> b -> c, all type 1 with a single reference in slot 0.
-    let c = heap.alloc(1, 1);
-    let b = heap.alloc(1, 1);
-    let a = heap.alloc(1, 1);
+    let c = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
+    let b = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
+    let a = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
     b.set_field(0, c.addr() as u64);
     a.set_field(0, b.addr() as u64);
-    let unreachable = heap.alloc(1, 1);
+    let unreachable = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
     let _ = unreachable;
 
     let ref_slots = |_: u32| std::rc::Rc::from(vec![0usize]);
@@ -1684,7 +1684,7 @@ fn extern_alloc_matches_method_alloc() {
 #[test]
 fn a_root_array_contributes_to_the_root_set() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let _registered = RootArray::from_objects([object]);
     let mut roots = Vec::new();
     append_native_roots(&mut roots);
@@ -1694,7 +1694,7 @@ fn a_root_array_contributes_to_the_root_set() {
 #[test]
 fn collection_keeps_native_roots_alive() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let _registered = RootArray::from_objects([object]);
     let freed = unsafe { heap.collect_with_native_roots(&[], &|_| std::rc::Rc::from(Vec::new())) };
     assert_eq!(freed, 0);
@@ -1704,8 +1704,8 @@ fn collection_keeps_native_roots_alive() {
 #[test]
 fn nested_root_arrays_restore_the_outer_frame() {
     let mut heap = Heap::new();
-    let outer_object = heap.alloc(1, 0);
-    let inner_object = heap.alloc(2, 0);
+    let outer_object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let inner_object = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let outer = [outer_object];
     let outer_scope = RootArray::from_objects(outer);
 
@@ -1739,7 +1739,7 @@ fn nested_root_arrays_restore_the_outer_frame() {
 #[test]
 fn root_arrays_can_unwind_out_of_order() {
     let mut heap = Heap::new();
-    let outer_object = heap.alloc(1, 0);
+    let outer_object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let outer = [outer_object];
     let outer_scope = RootArray::from_objects(outer);
     let inner_scope = RootArray::from_objects(outer);
@@ -1804,7 +1804,7 @@ fn active_stack_map_scopes_restore_the_previous_registry() {
 #[test]
 fn active_stack_map_collection_consumes_the_thread_registry() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u64; 2];
     frame[1] = object.addr() as u64;
     let mut registry = StackMapRegistry::new();
@@ -1827,7 +1827,7 @@ fn active_stack_map_collection_consumes_the_thread_registry() {
 #[test]
 fn active_stack_map_collection_includes_root_arrays() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let _native_roots = RootArray::from_objects([object]);
     let frame = [0u8; 8];
     let mut registry = StackMapRegistry::new();
@@ -1851,7 +1851,7 @@ fn active_stack_map_collection_includes_root_arrays() {
 #[test]
 fn active_stack_map_collection_falls_back_to_explicit_roots() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let freed = unsafe {
         heap.collect_with_active_native_frame(&[object], 100, std::ptr::null(), &|_| {
             std::rc::Rc::from(Vec::new())
@@ -1864,7 +1864,7 @@ fn active_stack_map_collection_falls_back_to_explicit_roots() {
 #[test]
 fn stack_map_reads_reference_slots_from_a_stopped_frame() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u64; 2];
     frame[1] = object.addr() as u64;
     let mut registry = StackMapRegistry::new();
@@ -1881,7 +1881,7 @@ fn stack_map_reads_reference_slots_from_a_stopped_frame() {
 #[test]
 fn native_frame_stack_map_roots_participate_in_collection() {
     let mut heap = Heap::new();
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut frame = [0u64; 2];
     frame[1] = object.addr() as u64;
     let mut registry = StackMapRegistry::new();
@@ -1903,8 +1903,8 @@ fn native_frame_stack_map_roots_participate_in_collection() {
 #[test]
 fn generator_state_keeps_argument_object_alive() {
     let mut heap = Heap::new();
-    let generator = heap.alloc_generator(0, 17, Vec::new());
-    let child = heap.alloc(2, 0);
+    let generator = heap.alloc_generator(17, Vec::new());
+    let child = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     heap.generator_state_mut(generator)
         .expect("generator state")
         .args
@@ -1917,7 +1917,7 @@ fn generator_state_keeps_argument_object_alive() {
 #[test]
 fn bigint_payload_is_traced_by_its_managed_owner_and_relocated() {
     let mut heap = Heap::new();
-    let _dead = heap.alloc(1, 0);
+    let _dead = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let bigint =
         heap.alloc_bigint(zun_core::BigInt::parse_decimal("18446744073709551616").unwrap());
     let mut roots = vec![bigint];
@@ -1928,10 +1928,7 @@ fn bigint_payload_is_traced_by_its_managed_owner_and_relocated() {
         heap.bigint_value(roots[0]).unwrap().to_string(),
         "18446744073709551616"
     );
-    assert_eq!(
-        roots[0].type_rid(),
-        zun_core::CoreTypeId::BigInt.get() as u32
-    );
+    assert_eq!(roots[0].runtime_kind(), Some(zun_core::RuntimeKind::BigInt));
 }
 
 #[test]
@@ -1953,7 +1950,7 @@ fn an_evacuating_collection_releases_nursery_storage() {
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
     // One object stays reachable across every collection; everything else in
     // each epoch is garbage by the time the collection runs.
-    let mut roots = vec![heap.alloc(1, 0)];
+    let mut roots = vec![heap.alloc(1, crate::RuntimeKind::TypedInstance, 0)];
     for _ in 0..200 {
         for _ in 0..256 {
             let _ = heap.alloc_dynamic();
@@ -1987,9 +1984,9 @@ fn heap_after_evacuating_collection(poison: bool) -> Heap {
     let mut heap = Heap::new();
     heap.set_poison_released_memory(poison);
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
-    let mut roots = vec![heap.alloc(1, 2)];
+    let mut roots = vec![heap.alloc(1, crate::RuntimeKind::TypedInstance, 2)];
     for _ in 0..16 {
-        let garbage = heap.alloc(2, 3);
+        let garbage = heap.alloc(2, crate::RuntimeKind::TypedInstance, 3);
         garbage.set_field(0, 0x1234);
     }
     unsafe { heap.collect_young_evacuating(&mut roots, &ref_slots, &mut |_| {}) };
@@ -2000,7 +1997,7 @@ fn heap_after_evacuating_collection(poison: bool) -> Heap {
 fn released_nursery_is_not_poisoned_when_poisoning_is_off() {
     // Explicit off, so a ZUN_GC_STRESS in the test environment cannot flip it.
     let mut heap = heap_after_evacuating_collection(false);
-    let fresh = heap.alloc(3, 3);
+    let fresh = heap.alloc(3, crate::RuntimeKind::TypedInstance, 3);
     assert_eq!(fresh.field(0), 0);
     assert_eq!(fresh.field(1), 0);
     assert_eq!(fresh.field(2), 0);
@@ -2012,7 +2009,7 @@ fn fresh_objects_read_zero_after_the_nursery_was_poisoned() {
     // new objects' fields.
     let mut heap = heap_after_evacuating_collection(true);
     for _ in 0..8 {
-        let fresh = heap.alloc(3, 3);
+        let fresh = heap.alloc(3, crate::RuntimeKind::TypedInstance, 3);
         assert_eq!(fresh.field(0), 0);
         assert_eq!(fresh.field(1), 0);
         assert_eq!(fresh.field(2), 0);
@@ -2042,8 +2039,8 @@ fn an_object_promoted_in_place_is_evacuated_out_of_the_nursery() {
             std::rc::Rc::from(Vec::new())
         }
     };
-    let holder = heap.alloc(1, 1);
-    let target = heap.alloc(2, 0);
+    let holder = heap.alloc(1, crate::RuntimeKind::TypedInstance, 1);
+    let target = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     holder.set_field(0, target.addr() as u64);
 
     // A full collection does not move anything: both objects become old while
@@ -2070,7 +2067,7 @@ fn compaction_releases_dead_records_for_reuse() {
     let mut heap = Heap::new();
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
     for _ in 0..64 {
-        let _ = heap.alloc(1, 0);
+        let _ = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     }
     let mut roots: Vec<Obj> = Vec::new();
     unsafe { heap.collect_and_compact(&mut roots, &ref_slots) };
@@ -2078,7 +2075,7 @@ fn compaction_releases_dead_records_for_reuse() {
 
     let records = heap.record_count();
     for _ in 0..64 {
-        let _ = heap.alloc(1, 0);
+        let _ = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     }
     assert_eq!(
         heap.record_count(),
@@ -2141,9 +2138,9 @@ fn a_function_property_keeps_and_rewrites_its_closure_environment() {
 fn an_evacuated_generator_keeps_its_state_and_frame() {
     let mut heap = Heap::new();
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
-    let carried = heap.alloc(9, 0);
+    let carried = heap.alloc(9, crate::RuntimeKind::TypedInstance, 0);
     let generator =
-        heap.alloc_generator(1, 42, vec![zun_core::Any::object(carried.addr() as usize)]);
+        heap.alloc_generator(42, vec![zun_core::Any::object(carried.addr() as usize)]);
     heap.generator_frame_set(
         generator,
         crate::GeneratorFrame {
@@ -2192,11 +2189,11 @@ fn an_epoch_spanning_several_chunks_leaves_the_retained_one_clean() {
     let mut heap = Heap::new();
     heap.set_poison_released_memory(false);
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
-    let mut roots = vec![heap.alloc(1, 2)];
+    let mut roots = vec![heap.alloc(1, crate::RuntimeKind::TypedInstance, 2)];
     // 4 slots each (2 header + 2 fields) over three chunks' worth of slots.
     let per_object = zun_core::OBJECT_HEADER_SLOTS + 2;
     for index in 0..(3 * CHUNK_SLOTS / per_object) {
-        let garbage = heap.alloc(2, 2);
+        let garbage = heap.alloc(2, crate::RuntimeKind::TypedInstance, 2);
         garbage.set_field(0, 0xDEAD_0000 | index as u64);
         garbage.set_field(1, 0xBEEF_0000 | index as u64);
     }
@@ -2233,7 +2230,7 @@ fn evacuate_with_native_roots(heap: &mut Heap) {
 #[test]
 fn a_rooted_object_follows_an_evacuating_collection() {
     let mut heap = Heap::new();
-    let object = heap.alloc(5, 1);
+    let object = heap.alloc(5, crate::RuntimeKind::TypedInstance, 1);
     object.set_field(0, 0xBEEF);
     let old = object.addr() as usize;
     crate::root!(held = object);
@@ -2278,7 +2275,7 @@ fn a_rooted_function_follows_its_closure_environment() {
 fn a_rooted_function_without_an_environment_is_left_alone() {
     let mut heap = Heap::new();
     // A young object must exist so the collection really moves something.
-    let _other = heap.alloc(1, 0);
+    let _other = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let function = zun_core::FunctionHandle::new(4, None);
     crate::root!(held = function);
 
@@ -2291,7 +2288,7 @@ fn a_rooted_function_without_an_environment_is_left_alone() {
 #[test]
 fn a_rooted_bound_function_stays_bound_after_its_record_moves() {
     let mut heap = Heap::new();
-    let record = heap.alloc(2, 0);
+    let record = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     let old = record.addr() as usize;
     let bound = zun_core::FunctionHandle::new_bound(old);
     crate::root!(held = bound);
@@ -2310,7 +2307,7 @@ fn a_rooted_bound_function_stays_bound_after_its_record_moves() {
 #[test]
 fn a_dropped_rooted_guard_is_no_longer_reported_or_rewritten() {
     let mut heap = Heap::new();
-    let object = heap.alloc(5, 0);
+    let object = heap.alloc(5, crate::RuntimeKind::TypedInstance, 0);
     {
         crate::root!(held = object);
         let mut roots = Vec::new();
@@ -2353,7 +2350,7 @@ fn a_rooted_optional_handle_follows_its_environment() {
 fn a_rooted_none_is_reported_as_nothing() {
     let mut heap = Heap::new();
     // A young object must exist so the collection really moves something.
-    let _other = heap.alloc(1, 0);
+    let _other = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let absent: Option<zun_core::FunctionHandle> = None;
     crate::root!(held = absent);
 
@@ -2393,7 +2390,7 @@ fn a_static_slot_is_keyed_by_owner_and_field() {
 fn a_static_slot_holding_a_young_object_survives_an_evacuating_collection() {
     let mut heap = Heap::new();
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     heap.static_set(4, 11, zun_core::Any::object(object.addr() as usize));
     // The slot is the only reference: no frame root names the object.
     let mut roots: Vec<Obj> = Vec::new();
@@ -2411,10 +2408,10 @@ fn a_static_slot_holding_a_young_object_survives_an_evacuating_collection() {
 fn a_static_slot_keeps_its_object_through_full_and_young_collections() {
     let mut heap = Heap::new();
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
-    let object = heap.alloc(5, 0);
+    let object = heap.alloc(5, crate::RuntimeKind::TypedInstance, 0);
     heap.static_set(1, 3, zun_core::Any::object(object.addr() as usize));
     for _ in 0..64 {
-        let _ = heap.alloc(5, 0);
+        let _ = heap.alloc(5, crate::RuntimeKind::TypedInstance, 0);
     }
     unsafe { heap.collect(&[], &ref_slots) };
     assert_eq!(heap.live_count(), 1);
@@ -2435,7 +2432,7 @@ fn a_weak_map_entry_keyed_by_a_symbol_survives_collections() {
     let first = heap.symbol_create(Some("dup"));
     let second = heap.symbol_create(Some("dup"));
     let map = heap.alloc_weak_map();
-    let value = heap.alloc(7, 0);
+    let value = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     let first_cell = heap.symbol_cell(first);
     assert!(heap.weak_map_set_object(map, first_cell, value));
     // Neither the cell nor the value is a root: a symbol owns no heap object, so
@@ -2461,7 +2458,7 @@ fn a_symbol_cell_survives_evacuating_and_compacting_collections_when_it_moves() 
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
     let symbol = heap.symbol_create(Some("moved"));
     let map = heap.alloc_weak_map();
-    let value = heap.alloc(7, 0);
+    let value = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     let cell = heap.symbol_cell(symbol);
     assert!(heap.weak_map_set_object(map, cell, value));
     let before = cell.addr();
@@ -2498,7 +2495,7 @@ fn plain_own_read_answers_a_data_property_and_declines_everything_else() {
     assert_eq!(heap.dynamic_plain_own(plain, "g"), None);
 
     // A typed-instance expando bag and a Proxy keep their own rules.
-    let bag = heap.alloc(7, 0);
+    let bag = heap.alloc(7, crate::RuntimeKind::TypedInstance, 0);
     heap.ensure_instance_bag(bag);
     heap.dynamic_set(bag, "s", zun_core::Any::int(1));
     assert_eq!(heap.dynamic_plain_own(bag, "s"), None);

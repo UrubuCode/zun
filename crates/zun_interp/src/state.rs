@@ -273,7 +273,7 @@ impl<'a> Interp<'a> {
     pub(super) fn thrown_object_text(&self, object: zun_gc::Obj) -> Option<String> {
         let field = |key: &str| -> Option<String> {
             let layout = self
-                .instance_field_map(object.type_rid())?
+                .instance_field_map(object.typedef_rid())?
                 .get(key)
                 .copied()?;
             if !Self::object_has_slot(object, layout.slot) {
@@ -292,7 +292,7 @@ impl<'a> Interp<'a> {
             .module
             .tables
             .type_defs
-            .get((object.type_rid() as usize).wrapping_sub(1))
+            .get((object.typedef_rid() as usize).wrapping_sub(1))
             .map(|type_def| self.module.strings.get(type_def.name).to_owned())
             .filter(|name| !name.is_empty());
         let name = field("name").or(declared)?;

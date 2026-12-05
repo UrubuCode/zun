@@ -399,8 +399,8 @@ impl Interp<'_> {
 
     /// The class name of a typed instance (`""` for a dynamic object).
     pub(crate) fn json_class_name(&self, obj: zun_gc::Obj) -> String {
-        let rid = obj.type_rid();
-        if rid == 0 {
+        let rid = obj.typedef_rid();
+        if !obj.has_typed_layout() {
             return String::new();
         }
         self.module

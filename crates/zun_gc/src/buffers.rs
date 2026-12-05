@@ -11,7 +11,7 @@ impl Heap {
     /// `max`. `None` when `length > max` (the constructor's `TypeError`).
     pub fn alloc_resizable_buffer(&mut self, length: usize, max: usize) -> Option<Obj> {
         let buffer = zun_core::ByteBuffer::new_resizable(length, max)?;
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::ArrayBuffer, 0);
         self.buffers.insert(object.addr() as usize, buffer);
         Some(object)
     }
@@ -86,7 +86,7 @@ impl Heap {
         }
         // Allocation may move objects, so `buffer` holds no managed address and
         // is inserted only after the allocation settles.
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::ArrayBuffer, 0);
         self.buffers.insert(object.addr() as usize, buffer);
         Some(object)
     }

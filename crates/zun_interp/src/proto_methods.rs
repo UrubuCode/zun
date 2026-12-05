@@ -60,7 +60,7 @@ impl Interp<'_> {
         else {
             return true;
         };
-        let mut current = object.type_rid();
+        let mut current = object.typedef_rid();
         for _ in 0..64 {
             if current == 0 {
                 return false;
@@ -634,7 +634,7 @@ impl Interp<'_> {
     /// class (`NumberObject`, `BooleanObject`, `StringObject`) or of a class
     /// derived from it.
     pub(crate) fn is_wrapper_object(&self, object: zun_gc::Obj, wrapper: &str) -> bool {
-        let mut rid = object.type_rid();
+        let mut rid = object.typedef_rid();
         for _ in 0..64 {
             let Some(def) = self.module.tables.type_defs.get((rid as usize).wrapping_sub(1)) else {
                 return false;
@@ -664,7 +664,7 @@ impl Interp<'_> {
     pub(crate) fn wrapper_kind(&self, object: zun_gc::Obj) -> Option<&'static str> {
         const KINDS: [(&str, &str); 3] =
             [("Boolean", "BooleanObject"), ("Number", "NumberObject"), ("String", "StringObject")];
-        if object.type_rid() != 0 {
+        if object.has_typed_layout() {
             if let Some((ctor, _)) =
                 KINDS.iter().find(|(_, wrapper)| self.is_wrapper_object(object, wrapper))
             {
@@ -1011,7 +1011,7 @@ impl Interp<'_> {
             && !zun_gc::with_current_heap(|heap| {
                 heap.is_dynamic_object(object) && !heap.is_instance_bag(object)
             })
-            && self.class_chain_has_name(object.type_rid(), "BigIntObject")
+            && self.class_chain_has_name(object.typedef_rid(), "BigIntObject")
     }
 
     /// The BigInt a wrapper holds ([[BigIntData]]), as the BigInt value.

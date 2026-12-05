@@ -340,7 +340,7 @@ impl Interp<'_> {
                 .first()
                 .ok_or(RunError::BadToken)?
                 .as_object()
-                .type_rid();
+                .typedef_rid();
             self.types
                 .resolve_virtual(type_rid, token.rid())
                 .ok_or(RunError::BadToken)?

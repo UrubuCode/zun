@@ -49,13 +49,13 @@ fn cases() -> Vec<Case> {
     vec![
         Case {
             name: "field slot (store_field)",
-            make: |heap| heap.alloc(7, 1),
+            make: |heap| heap.alloc(7, crate::RuntimeKind::TypedInstance, 1),
             store: |heap, owner, child| heap.store_field(owner, 0, child.addr() as u64, true),
             read: |_, owner| Some(owner.field(0) as usize),
         },
         Case {
             name: "any-typed field (store_any_field)",
-            make: |heap| heap.alloc(1, 1),
+            make: |heap| heap.alloc(1, crate::RuntimeKind::TypedInstance, 1),
             store: |heap, owner, child| heap.store_any_field(owner, 0, object_any(child)),
             read: |heap, owner| heap.load_any_field(owner, 0).and_then(|any| any.as_object()),
         },
@@ -202,7 +202,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "generator state (generator_state_mut)",
-            make: |heap| heap.alloc_generator(1, 3, Vec::new()),
+            make: |heap| heap.alloc_generator(3, Vec::new()),
             store: |heap, owner, child| {
                 heap.generator_state_mut(owner).unwrap().current = object_any(child);
             },
@@ -213,7 +213,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "generator state (generator_state_set)",
-            make: |heap| heap.alloc_generator(1, 3, Vec::new()),
+            make: |heap| heap.alloc_generator(3, Vec::new()),
             store: |heap, owner, child| {
                 let mut state = heap.generator_state(owner).unwrap().clone();
                 state.args = vec![object_any(child)];
@@ -226,7 +226,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "generator frame (generator_frame_set)",
-            make: |heap| heap.alloc_generator(1, 3, Vec::new()),
+            make: |heap| heap.alloc_generator(3, Vec::new()),
             store: |heap, owner, child| {
                 heap.generator_frame_set(
                     owner,
@@ -246,7 +246,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "generator frame (generator_frame_mut)",
             make: |heap| {
-                let generator = heap.alloc_generator(1, 3, Vec::new());
+                let generator = heap.alloc_generator(3, Vec::new());
                 heap.generator_frame_set(
                     generator,
                     GeneratorFrame {
@@ -269,8 +269,8 @@ fn cases() -> Vec<Case> {
         Case {
             name: "proxy target (proxy_revoke)",
             make: |heap| {
-                let target = heap.alloc(1, 0);
-                let handler = heap.alloc(2, 0);
+                let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+                let handler = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
                 heap.alloc_proxy(target, handler)
             },
             // `proxy_revoke` allocates its own young target; the case checks that
@@ -300,7 +300,7 @@ fn every_store_path_remembers_an_old_owner_and_keeps_the_young_object_alive() {
         heap.set_poison_released_memory(true);
         let owner = (case.make)(&mut heap);
         let owner = tenure(&mut heap, owner);
-        let child = heap.alloc(CHILD, 0);
+        let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
         (case.store)(&mut heap, owner, child);
 
         let violations = heap.unremembered_old_to_young_edges(&layout);
@@ -323,7 +323,12 @@ fn every_store_path_remembers_an_old_owner_and_keeps_the_young_object_alive() {
             "{}: the stored reference dangles",
             case.name
         );
-        assert_eq!(survivor.type_rid(), if case.name.starts_with("proxy") { 0 } else { CHILD });
+        // A revoked proxy stands over a fresh empty plain object.
+        if case.name.starts_with("proxy") {
+            assert_eq!(survivor.runtime_kind(), Some(crate::RuntimeKind::PlainObject));
+        } else {
+            assert_eq!(survivor.type_rid(), CHILD);
+        }
     }
 }
 
@@ -334,7 +339,7 @@ fn every_store_path_also_survives_a_non_moving_young_collection() {
         heap.set_verify_barriers(true);
         let owner = (case.make)(&mut heap);
         let owner = tenure(&mut heap, owner);
-        let child = heap.alloc(CHILD, 0);
+        let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
         (case.store)(&mut heap, owner, child);
         unsafe { heap.collect_young(&[owner], &layout) };
         let stored = (case.read)(&heap, owner)
@@ -346,9 +351,9 @@ fn every_store_path_also_survives_a_non_moving_young_collection() {
 #[test]
 fn the_verifier_reports_a_store_that_skipped_the_barrier() {
     let mut heap = Heap::new();
-    let owner = heap.alloc(7, 1);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     let owner = tenure(&mut heap, owner);
-    let child = heap.alloc(CHILD, 0);
+    let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
     // A raw slot write: exactly the store a missing barrier call would leave.
     owner.set_field(0, child.addr() as u64);
     let violations = heap.unremembered_old_to_young_edges(&layout);
@@ -361,9 +366,9 @@ fn the_verifier_reports_a_store_that_skipped_the_barrier() {
 fn a_young_collection_refuses_to_run_over_an_unbarriered_store() {
     let mut heap = Heap::new();
     heap.set_verify_barriers(true);
-    let owner = heap.alloc(7, 1);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     let owner = tenure(&mut heap, owner);
-    let child = heap.alloc(CHILD, 0);
+    let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
     owner.set_field(0, child.addr() as u64);
     unsafe { heap.collect_young(&[owner], &layout) };
 }
@@ -376,9 +381,9 @@ fn a_young_collection_does_not_trace_old_objects() {
     // generation -- and shows what the barrier is for.
     let mut heap = Heap::new();
     heap.set_verify_barriers(false);
-    let owner = heap.alloc(7, 1);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     let owner = tenure(&mut heap, owner);
-    let child = heap.alloc(CHILD, 0);
+    let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
     owner.set_field(0, child.addr() as u64);
     unsafe { heap.collect_young(&[owner], &layout) };
     assert!(!heap.by_addr.contains_key(&(child.addr() as usize)));
@@ -387,7 +392,7 @@ fn a_young_collection_does_not_trace_old_objects() {
 #[test]
 fn old_garbage_is_not_reclaimed_by_a_young_collection_but_by_a_full_one() {
     let mut heap = Heap::new();
-    let owner = heap.alloc(7, 1);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
     let owner = tenure(&mut heap, owner);
     unsafe { heap.collect_young(&[], &layout) };
     assert!(heap.by_addr.contains_key(&(owner.addr() as usize)));
@@ -400,11 +405,11 @@ fn a_young_value_behind_an_old_weak_map_key_survives() {
     let mut heap = Heap::new();
     heap.set_verify_barriers(true);
     let map = heap.alloc_weak_map();
-    let key = heap.alloc(1, 0);
+    let key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
     let mut roots = [map, key];
     unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
     let (map, key) = (roots[0], roots[1]);
-    let value = heap.alloc(CHILD, 0);
+    let value = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
     assert!(heap.weak_map_set_object(map, key, value));
     let mut roots = [map, key];
     unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };

@@ -156,6 +156,12 @@ impl Heap {
     ) -> usize {
         debug_assert!(!evacuate || young_only, "only a young collection evacuates");
         self.allocations = 0;
+        // The header labels must agree with the side tables before every
+        // collection, young or full: a stale or missing label is a bug now,
+        // not after the readers migrate to it.
+        if self.verify_barriers.0 {
+            self.verify_runtime_kinds();
+        }
         if young_only {
             if self.verify_barriers.0 {
                 self.verify_remembered_set(ref_slots);

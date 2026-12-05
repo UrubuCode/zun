@@ -52,7 +52,7 @@ impl<'a> Interp<'a> {
                 })
                 .collect();
             let obj = zun_gc::with_current_heap_mut(|h| {
-                let obj = h.alloc(token.rid(), field_count);
+                let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
                 for (i, value) in defaults.iter().enumerate() {
                     if let Some(value) = value.as_ref().filter(|v| {
                         !matches!(v, Value::Void) || kinds[i] == crate::value::FIELD_ANY
@@ -131,7 +131,7 @@ impl<'a> Interp<'a> {
             .map(|i| self.field_kind_at(field_start + i))
             .collect::<Result<_, _>>()?;
         let obj = zun_gc::with_current_heap_mut(|h| {
-            let obj = h.alloc(token.rid(), field_count);
+            let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
             for (i, value) in values.iter().enumerate() {
                 crate::value::store_field(kinds[i], obj, i, value, h);
             }

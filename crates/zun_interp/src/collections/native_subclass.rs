@@ -34,11 +34,11 @@ impl<'a> Interp<'a> {
         &mut self,
         shell: zun_gc::Obj,
     ) -> Result<Option<Value>, RunError> {
-        let rid = shell.type_rid();
+        let rid = shell.typedef_rid();
         let typed = zun_gc::with_current_heap(|heap| {
             !heap.is_dynamic_object(shell) || heap.is_instance_bag(shell)
         });
-        if rid < 1 || !typed || !self.class_is_native_backed(rid) {
+        if !shell.has_typed_layout() || !typed || !self.class_is_native_backed(rid) {
             return Ok(None);
         }
         let Some(adopt) = self.free_function_rid("__zunNativeAdopt") else {

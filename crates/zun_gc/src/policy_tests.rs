@@ -86,7 +86,7 @@ fn the_backstop_waits_until_allocation_has_paid_for_the_copy() {
 #[test]
 fn a_compaction_records_what_it_left_alive_and_resets_the_counters() {
     let mut heap = Heap::new();
-    let keep = heap.alloc(1, 2);
+    let keep = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
     heap.allocated_since_compaction = 5 * MIB;
     heap.promoted_since_compaction = 5 * MIB;
     let mut roots = vec![keep];
@@ -105,13 +105,13 @@ fn a_young_collection_over_a_large_tenured_heap_moves_only_the_survivors() {
     let mut heap = Heap::new();
     heap.set_verify_barriers(true);
     // Tenure two thousand objects.
-    let mut roots: Vec<Obj> = (0..2000).map(|_| heap.alloc(1, 1)).collect();
+    let mut roots: Vec<Obj> = (0..2000).map(|_| heap.alloc(1, crate::RuntimeKind::TypedInstance, 1)).collect();
     unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
     assert_eq!(heap.generation_counts(), (0, 2000));
     // A fresh epoch: one survivor, many dead.
-    let keep = heap.alloc(2, 0);
+    let keep = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
     for _ in 0..500 {
-        heap.alloc(3, 0);
+        heap.alloc(3, crate::RuntimeKind::TypedInstance, 0);
     }
     let mut relocated = 0usize;
     let mut epoch_roots = roots.clone();

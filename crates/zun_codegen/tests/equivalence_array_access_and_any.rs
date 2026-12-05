@@ -202,7 +202,7 @@ fn object_array_push_and_pop_are_jit_equivalent() {
     assert!(jit.is_compiled(push_rid));
     let mut heap = zun_gc::Heap::new();
     let array = heap.alloc_array(0);
-    let item = heap.alloc(1, 0);
+    let item = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     assert_eq!(
         jit.call_packed_with_heap(
             push_rid,
@@ -284,7 +284,7 @@ fn direct_any_array_load_preserves_the_two_word_return_abi() {
         .expect("jit Any return");
     assert_eq!(carrier.into_any(), Some(zun_core::Any::int(37)));
 
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     heap.array_set(array, 0, zun_core::Any::object(object.addr() as usize));
     let carrier = jit
         .call_packed_any_with_heap(read_rid, &[array.addr() as u64], &mut heap)
@@ -347,7 +347,7 @@ fn direct_any_call_preserves_the_two_word_carrier() {
         .expect("jit direct Any call");
     assert_eq!(result.into_any(), Some(zun_core::Any::int(123)));
 
-    let object = heap.alloc(1, 0);
+    let object = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     let carrier = zun_codegen::JitAnyAbi::from_any(zun_core::Any::object(object.addr() as usize));
     let result = jit
         .call_packed_any_with_heap(forward_rid, &[carrier.tag, carrier.payload], &mut heap)
@@ -405,7 +405,7 @@ fn direct_any_virtual_call_preserves_the_carrier() {
     assert!(jit.is_compiled(forward_rid));
     let carrier = zun_codegen::JitAnyAbi::from_any(zun_core::Any::int(321));
     let mut heap = zun_gc::Heap::new();
-    let receiver = heap.alloc(1, 0);
+    let receiver = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     let result = jit
         .call_packed_any_with_heap(
             forward_rid,
@@ -415,7 +415,7 @@ fn direct_any_virtual_call_preserves_the_carrier() {
         .expect("jit virtual Any call");
     assert_eq!(result.into_any(), Some(zun_core::Any::int(321)));
 
-    let payload = heap.alloc(1, 0);
+    let payload = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     let carrier = zun_codegen::JitAnyAbi::from_any(zun_core::Any::object(payload.addr() as usize));
     let result = jit
         .call_packed_any_with_heap(
@@ -459,7 +459,7 @@ fn generic_map_get_preserves_the_two_word_carrier() {
         .expect("jit generic mapGet");
     assert_eq!(result.into_any(), Some(zun_core::Any::int(42)));
 
-    let value = heap.alloc(1, 0);
+    let value = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     heap.map_insert(
         map,
         zun_core::Any::int(8),

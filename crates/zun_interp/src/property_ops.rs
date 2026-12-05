@@ -2230,12 +2230,12 @@ impl Interp<'_> {
                 && heap.array_len(object).is_none()
                 && heap.map_len(object).is_none()
                 && heap.set_len(object).is_none()
-                && object.type_rid() >= 1
+                && object.has_typed_layout()
         });
         let base = if is_map { "__BuiltinMap" } else { "__BuiltinSet" };
         if !typed
             || !self.type_rid_describes_object(object)
-            || !self.class_chain_has_name(object.type_rid(), base)
+            || !self.class_chain_has_name(object.typedef_rid(), base)
         {
             return Ok(object);
         }
@@ -2251,9 +2251,9 @@ impl Interp<'_> {
             (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
                 && heap.array_len(object).is_none()
         });
-        let rid = object.type_rid();
+        let rid = object.typedef_rid();
         if !typed
-            || rid < 1
+            || !object.has_typed_layout()
             || (rid as usize) > self.module.tables.type_defs.len()
             || !self.type_rid_describes_object(object)
         {
@@ -2774,7 +2774,7 @@ impl Interp<'_> {
                 (
                     (!heap.is_dynamic_object(target) || heap.is_instance_bag(target))
                         && !array
-                        && target.type_rid() >= 1,
+                        && target.has_typed_layout(),
                     heap.is_dynamic_object(target),
                     array,
                     heap.typed_array_element(target).is_some(),

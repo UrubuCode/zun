@@ -422,7 +422,7 @@ impl Interp<'_> {
         })
         .ok_or(RunError::BadToken)?;
         let object =
-            zun_gc::with_current_heap_mut(|heap| heap.alloc_generator(0, method_rid, boxed));
+            zun_gc::with_current_heap_mut(|heap| heap.alloc_generator(method_rid, boxed));
         self.finish_generator_creation(method_rid, object)
     }
 
@@ -1826,7 +1826,7 @@ impl Interp<'_> {
                     }
                     let args = pop_n(stack, field_count)?;
                     let obj = zun_gc::with_current_heap_mut(|h| {
-                        let obj = h.alloc(token.rid(), field_count);
+                        let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
                         for (i, arg) in args.iter().enumerate() {
                             value::store_field(kinds[i], obj, i, arg, h);
                         }
@@ -2016,7 +2016,7 @@ impl Interp<'_> {
                     let target = if primitive_receiver {
                         token.rid()
                     } else {
-                        let type_rid = args[0].as_object().type_rid();
+                        let type_rid = args[0].as_object().typedef_rid();
                         self.types
                             .resolve_virtual(type_rid, token.rid())
                             .ok_or(RunError::BadToken)?
@@ -2086,7 +2086,7 @@ impl Interp<'_> {
                         token.rid()
                     } else {
                         self.types
-                            .resolve_virtual(receiver.as_object().type_rid(), token.rid())
+                            .resolve_virtual(receiver.as_object().typedef_rid(), token.rid())
                             .ok_or(RunError::BadToken)?
                     };
                     values.push(Value::Object(rest_array));

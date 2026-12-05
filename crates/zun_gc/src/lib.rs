@@ -104,7 +104,7 @@ const CHUNK_SLOTS: usize = 64 * 1024;
 pub use object::Obj;
 pub use relocation::RelocationMap;
 /// The size of one object slot in bytes.
-pub use zun_core::SLOT_SIZE;
+pub use zun_core::{RuntimeKind, SLOT_SIZE};
 
 /// Read-only result of the non-moving heap's compaction planning phase.
 ///
@@ -1626,3 +1626,5 @@ mod policy_tests;
 mod tests;
 #[cfg(test)]
 mod string_sweep_tests;
+#[cfg(test)]
+mod runtime_kind_tests;

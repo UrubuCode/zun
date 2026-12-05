@@ -27,7 +27,7 @@ impl Interp<'_> {
                 zun_module::HandlerKind::Finally => true,
                 zun_module::HandlerKind::Catch => match (handler.catch_type, &exception) {
                     (Some(token), Value::Object(object)) => {
-                        self.types.is_assignable(object.type_rid(), token.rid())
+                        self.types.is_assignable(object.typedef_rid(), token.rid())
                     }
                     (None, _) => true,
                     _ => false,
@@ -85,7 +85,7 @@ impl Interp<'_> {
         };
         match value {
             Value::Null => stack.push(Value::Null),
-            Value::Object(object) if self.types.is_assignable(object.type_rid(), token.rid()) => {
+            Value::Object(object) if self.types.is_assignable(object.typedef_rid(), token.rid()) => {
                 stack.push(Value::Object(object));
             }
             // A receiver of the wrong class (a private-brand

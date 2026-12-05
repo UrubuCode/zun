@@ -697,7 +697,7 @@ impl<'a> Interp<'a> {
         let handle = zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol_function(obj, tp))
             .or_else(|| {
                 self.class_symbol_methods
-                    .get(&(obj.type_rid(), tp.get()))
+                    .get(&(obj.typedef_rid(), tp.get()))
                     .copied()
             });
         // GetMethod returns undefined only for undefined/null. A hook that is
@@ -775,7 +775,7 @@ impl<'a> Interp<'a> {
                 .type_rid_describes_object(obj)
                 .then(|| {
                     self.class_named_methods
-                        .get(&obj.type_rid())
+                        .get(&obj.typedef_rid())
                         .and_then(|methods| methods.get(name))
                         .copied()
                 })
@@ -944,7 +944,7 @@ impl<'a> Interp<'a> {
             zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol_function(target, symbol))
                 .or_else(|| {
                     self.class_symbol_methods
-                        .get(&(target.type_rid(), symbol.get()))
+                        .get(&(target.typedef_rid(), symbol.get()))
                         .copied()
                 })
         {

@@ -13,7 +13,7 @@ pub struct ProxyRecord {
 
 impl Heap {
     pub fn alloc_proxy(&mut self, target: Obj, handler: Obj) -> Obj {
-        let proxy = self.alloc(0, 0);
+        let proxy = self.alloc(0, zun_core::RuntimeKind::Proxy, 0);
         self.proxies
             .insert(proxy.addr() as usize, ProxyRecord { target, handler, revoked: false });
         self.write_barrier(proxy, target.addr() as u64);
@@ -70,8 +70,8 @@ mod tests {
     #[test]
     fn proxy_keeps_target_and_handler_identity() {
         let mut heap = Heap::new();
-        let target = heap.alloc(1, 0);
-        let handler = heap.alloc(2, 0);
+        let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+        let handler = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
         let proxy = heap.alloc_proxy(target, handler);
         assert_eq!(heap.proxy_target(proxy), Some(target));
         assert_eq!(heap.proxy_handler(proxy), Some(handler));
@@ -80,8 +80,8 @@ mod tests {
     #[test]
     fn proxy_traces_target_and_handler_as_strong_roots() {
         let mut heap = Heap::new();
-        let target = heap.alloc(1, 0);
-        let handler = heap.alloc(2, 0);
+        let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+        let handler = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
         let proxy = heap.alloc_proxy(target, handler);
         assert_eq!(unsafe { heap.collect(&[proxy], &|_| std::rc::Rc::from(Vec::new())) }, 0);
         assert_eq!(heap.proxy_target(proxy), Some(target));
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn proxy_resolves_named_handler_trap() {
         let mut heap = Heap::new();
-        let target = heap.alloc(1, 0);
+        let target = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
         let handler = heap.alloc_dynamic();
         let callback = zun_core::FunctionHandle::new(19, Some(target.addr() as usize));
         heap.dynamic_set_function(handler, "get", callback);

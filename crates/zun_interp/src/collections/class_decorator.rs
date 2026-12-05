@@ -318,7 +318,7 @@ impl<'a> Interp<'a> {
                                 // A user subclass of a built-in extends its
                                 // `__Builtin<Name>` wrapper base.
                                 let wrapper = format!("__Builtin{ctor}");
-                                let mut rid = obj.type_rid();
+                                let mut rid = obj.typedef_rid();
                                 let mut hit = false;
                                 while rid >= 1 {
                                     let Some(def) =

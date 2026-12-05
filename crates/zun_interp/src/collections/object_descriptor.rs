@@ -1458,7 +1458,7 @@ impl<'a> Interp<'a> {
                             .module
                             .tables
                             .type_defs
-                            .get((obj.type_rid() as usize).wrapping_sub(1))
+                            .get((obj.typedef_rid() as usize).wrapping_sub(1))
                             .map(|def| self.module.strings.get(def.name))
                             .filter(|name| *name == "__AsyncGenerator")
                             .map(|_| "AsyncGenerator".to_string())
@@ -1473,15 +1473,15 @@ impl<'a> Interp<'a> {
                                         || heap.promise_state(obj).is_some()
                                         || heap.bigint_value(obj).is_some()
                                 })
-                                    && obj.type_rid() != 0
+                                    && obj.has_typed_layout()
                                     && self.is_error_instance(obj))
                                 .then(|| "Error".to_string())
                             })
                             // A `Date` instance (a prelude class) carries the Date brand.
                             .or_else(|| {
                                 (!zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj))
-                                    && obj.type_rid() != 0
-                                    && self.class_chain_has_name(obj.type_rid(), "Date"))
+                                    && obj.has_typed_layout()
+                                    && self.class_chain_has_name(obj.typedef_rid(), "Date"))
                                 .then(|| "Date".to_string())
                             })
                             // A WebIDL interface's instances carry the interface
@@ -1493,13 +1493,13 @@ impl<'a> Interp<'a> {
                             // instead, exactly as `Date` is above.
                             .or_else(|| {
                                 if zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj))
-                                    || obj.type_rid() == 0
+                                    || !obj.has_typed_layout()
                                 {
                                     return None;
                                 }
                                 WEBIDL_TAGGED_CLASSES
                                     .iter()
-                                    .find(|name| self.class_chain_has_name(obj.type_rid(), name))
+                                    .find(|name| self.class_chain_has_name(obj.typedef_rid(), name))
                                     .map(|name| (*name).to_string())
                             })
                             // A subclass of a builtin keeps the builtin's
@@ -1510,17 +1510,17 @@ impl<'a> Interp<'a> {
                             .or_else(|| {
                                 if zun_gc::with_current_heap(|heap| {
                                     heap.is_dynamic_object(obj) && !heap.is_instance_bag(obj)
-                                }) || obj.type_rid() == 0
+                                }) || !obj.has_typed_layout()
                                 {
                                     return None;
                                 }
-                                self.builtin_base_brand(obj.type_rid()).map(str::to_owned)
+                                self.builtin_base_brand(obj.typedef_rid()).map(str::to_owned)
                             })
                             // A BigInt object (`Object(1n)`).
                             .or_else(|| {
                                 (!zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj))
-                                    && obj.type_rid() != 0
-                                    && self.class_chain_has_name(obj.type_rid(), "BigIntObject"))
+                                    && obj.has_typed_layout()
+                                    && self.class_chain_has_name(obj.typedef_rid(), "BigIntObject"))
                                 .then(|| "BigInt".to_string())
                             })
                             // A Boolean/Number/String object, or the constructor's own
@@ -1642,7 +1642,7 @@ impl<'a> Interp<'a> {
                     // A dynamic object (`Object.create(C.prototype)`) is an instance when the
                     // class prototype is on its chain.
                     Some(obj) => {
-                        self.types.is_assignable(obj.type_rid(), class_rid)
+                        self.types.is_assignable(obj.typedef_rid(), class_rid)
                             || zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj))
                                 && {
                                     let target = self.class_prototype_object(class_rid);
@@ -1681,7 +1681,7 @@ impl<'a> Interp<'a> {
                             None => {
                                 return Ok(Value::Bool(
                                     self.instance_class_prototype(obj).is_some()
-                                        && self.types.is_assignable(obj.type_rid(), class_rid),
+                                        && self.types.is_assignable(obj.typedef_rid(), class_rid),
                                 ));
                             }
                         }

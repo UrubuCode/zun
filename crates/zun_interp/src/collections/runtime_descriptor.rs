@@ -181,7 +181,7 @@ impl<'a> Interp<'a> {
         }
         // Typed object: walk the declared-field layout from the base-most type
         // down to the concrete type so keys read in definition order.
-        let type_rid = obj.type_rid();
+        let type_rid = obj.typedef_rid();
         // A platform interface keeps its state in internal slots, reachable
         // only through its accessors: `Object.getOwnPropertyNames(new URL(..))`
         // is empty. The prelude models those slots as declared fields, which

@@ -78,7 +78,7 @@ pub(crate) fn ensure_property_table(heap: &mut zun_gc::Heap, object: zun_gc::Obj
     {
         return;
     }
-    if object.type_rid() >= 1 {
+    if object.has_typed_layout() {
         heap.ensure_instance_bag(object);
     } else {
         heap.ensure_dynamic_entry(object);

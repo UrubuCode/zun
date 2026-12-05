@@ -319,7 +319,7 @@ impl<'a> Interp<'a> {
         }
         // A subclass of `Iterator` derives from the `__BuiltinIterator` wrapper class,
         // not from the prototype object.
-        obj.type_rid() >= 1 && self.class_chain_has_name(obj.type_rid(), "__BuiltinIterator")
+        obj.has_typed_layout() && self.class_chain_has_name(obj.typedef_rid(), "__BuiltinIterator")
     }
 
     /// Read `name` off an iterator object as a callable, if it is one.

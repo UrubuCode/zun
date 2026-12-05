@@ -137,7 +137,7 @@ fn boolean_object_field_is_jit_equivalent() {
     );
 
     let mut heap = zun_gc::Heap::new();
-    let flag = heap.alloc(1, 1);
+    let flag = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
     flag.set_field(0, 1);
     let jit_value = jit
         .call_packed_with_heap(read_rid, &[flag.addr() as u64], &mut heap)
@@ -165,7 +165,7 @@ fn interned_string_field_read_is_jit_equivalent() {
         "interned string field read should be eligible"
     );
     let mut heap = zun_gc::Heap::new();
-    let named = heap.alloc(1, 1);
+    let named = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
     let handle = heap.intern_string(std::rc::Rc::from("hello"));
     named.set_field(0, handle as u64);
     assert_eq!(
@@ -193,7 +193,7 @@ fn string_field_length_uses_the_typed_jit_builtin() {
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds");
     assert!(jit.is_compiled(measure_rid));
     let mut heap = zun_gc::Heap::new();
-    let named = heap.alloc(1, 1);
+    let named = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
     let handle = heap.intern_string(std::rc::Rc::from("field value"));
     named.set_field(0, handle as u64);
     assert_eq!(
@@ -267,7 +267,7 @@ fn interned_string_field_store_is_jit_equivalent() {
         "interned string field store should be eligible"
     );
     let mut heap = zun_gc::Heap::new();
-    let named = heap.alloc(1, 1);
+    let named = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
     let handle = heap.intern_string(std::rc::Rc::from("updated"));
     let result = jit
         .call_packed_with_heap(set_rid, &[named.addr() as u64, handle as u64], &mut heap)

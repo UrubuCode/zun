@@ -12,7 +12,7 @@ use super::*;
 impl<'a> Interp<'a> {
     /// True when the typed instance's class chain includes the prelude `Error`.
     pub(crate) fn is_error_instance(&self, obj: zun_gc::Obj) -> bool {
-        let mut current = obj.type_rid();
+        let mut current = obj.typedef_rid();
         while current != 0 {
             let Some(ty) = self.module.tables.type_defs.get(current as usize - 1) else {
                 return false;
@@ -34,7 +34,7 @@ impl<'a> Interp<'a> {
         let typed = zun_gc::with_current_heap(|heap| {
             !heap.is_dynamic_object(obj) && heap.array_len(obj).is_none()
         });
-        if !typed || obj.type_rid() == 0 || !self.is_error_instance(obj) {
+        if !typed || !obj.has_typed_layout() || !self.is_error_instance(obj) {
             return None;
         }
         if matches!(
@@ -73,7 +73,7 @@ impl<'a> Interp<'a> {
         let typed = zun_gc::with_current_heap(|heap| {
             !heap.is_dynamic_object(obj) && heap.array_len(obj).is_none()
         });
-        if !typed || obj.type_rid() == 0 || !self.is_error_instance(obj) {
+        if !typed || !obj.has_typed_layout() || !self.is_error_instance(obj) {
             return out;
         }
         // Own exactly when a message argument other than `undefined` was
@@ -133,7 +133,7 @@ impl<'a> Interp<'a> {
     /// compile-time field initializers run, so give its native `inner`
     /// storage a fresh collection.
     pub(crate) fn init_builtin_collection_field(&mut self, obj: zun_gc::Obj) {
-        let rid = obj.type_rid();
+        let rid = obj.typedef_rid();
         let is_map = self.class_chain_has_name(rid, "__BuiltinMap");
         let is_set = !is_map && self.class_chain_has_name(rid, "__BuiltinSet");
         if !is_map && !is_set {

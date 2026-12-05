@@ -276,7 +276,7 @@ fn an_any_object_survives_an_allocating_compiled_callee() {
         .position(|t| module.strings.get(t.name) == "B")
         .map(|i| i as u32 + 1)
         .expect("class B");
-    let object = heap.alloc(type_rid, 2);
+    let object = heap.alloc(type_rid, zun_gc::RuntimeKind::TypedInstance, 2);
     object.set_field(0, 12345.0f64.to_bits());
     let before = object.addr() as usize;
     let carrier = JitAnyAbi::from_any(Any::object(before));
@@ -311,7 +311,7 @@ fn a_number_that_looks_like_an_address_is_not_rewritten() {
         .map(|i| i as u32 + 1)
         .expect("class B");
     // A live object whose address is then passed as an *Int* and as a *Float*.
-    let live = heap.alloc(type_rid, 2);
+    let live = heap.alloc(type_rid, zun_gc::RuntimeKind::TypedInstance, 2);
     let address = live.addr() as u64;
     let _keep_alive = zun_gc::RootArray::from_objects(vec![live]);
     for any in [Any::int(address as i64), Any::float(f64::from_bits(address))] {
@@ -347,7 +347,7 @@ fn an_any_object_two_frames_up_survives() {
         .position(|t| module.strings.get(t.name) == "B")
         .map(|i| i as u32 + 1)
         .expect("class B");
-    let object = heap.alloc(type_rid, 2);
+    let object = heap.alloc(type_rid, zun_gc::RuntimeKind::TypedInstance, 2);
     object.set_field(0, 777.0f64.to_bits());
     let before = object.addr() as usize;
     let (tag, payload) = JitAnyAbi::from_any(Any::object(before)).raw_words();

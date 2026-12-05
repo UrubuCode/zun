@@ -280,7 +280,7 @@ impl<'a> Interp<'a> {
                 let typed = zun_gc::with_current_heap(|heap| {
                     (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
                         && heap.array_len(object).is_none()
-                        && object.type_rid() >= 1
+                        && object.has_typed_layout()
                 });
                 if typed {
                     let name = name.to_string();

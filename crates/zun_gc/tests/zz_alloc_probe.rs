@@ -33,7 +33,7 @@ fn where_the_allocation_cost_is() {
         let start = Instant::now();
         let mut last = 0usize;
         for _ in 0..N {
-            last = heap.alloc(1, 2).addr() as usize;
+            last = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2).addr() as usize;
         }
         let elapsed = start.elapsed();
         assert_ne!(last, 0);
@@ -51,7 +51,7 @@ fn where_the_allocation_cost_is() {
                 unsafe { heap.collect_young(&[], &no_refs) };
                 collections += 1;
             }
-            heap.alloc(1, 2);
+            heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2);
         }
         (start.elapsed(), collections)
     };

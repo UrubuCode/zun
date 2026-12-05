@@ -32,7 +32,7 @@ fn plain_receiver(value: &Value) -> Option<zun_gc::Obj> {
         }
         _ => return None,
     };
-    (object.type_rid() == 0).then_some(object)
+    (!object.has_typed_layout()).then_some(object)
 }
 
 /// Whether `name` may be answered from the property table alone. Some names

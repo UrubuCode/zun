@@ -2332,7 +2332,7 @@ mod tests {
     #[test]
     fn dynamic_array_store_helper_keeps_object_payload_traced() {
         let mut heap = zun_gc::Heap::new();
-        let child = heap.alloc(1, 1);
+        let child = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
         let array = heap.alloc_array(1);
         let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
         assert_eq!(
@@ -2351,7 +2351,7 @@ mod tests {
     fn object_array_helpers_round_trip_managed_pointer() {
         let mut heap = zun_gc::Heap::new();
         let array = heap.alloc_array(1);
-        let child = heap.alloc(1, 0);
+        let child = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
         let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
 
         assert_eq!(
@@ -2381,9 +2381,9 @@ mod tests {
     #[test]
     fn jit_reference_store_preserves_young_target_through_minor_collection() {
         let mut heap = zun_gc::Heap::new();
-        let owner = heap.alloc(1, 1);
+        let owner = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
         unsafe { heap.collect(&[owner], &|_| std::rc::Rc::from(vec![0usize])) };
-        let child = heap.alloc(2, 0);
+        let child = heap.alloc(2, zun_gc::RuntimeKind::TypedInstance, 0);
         let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
 
         assert_eq!(

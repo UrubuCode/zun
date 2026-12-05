@@ -186,7 +186,7 @@ impl<'a> Interp<'a> {
         if !self.type_rid_describes_object(object) {
             return None;
         }
-        self.instance_method_map(object.type_rid())?
+        self.instance_method_map(object.typedef_rid())?
             .get(name)
             .copied()
     }
@@ -268,7 +268,7 @@ impl<'a> Interp<'a> {
 
     /// Whether `object` really has the field slot a resolved layout names.
     ///
-    /// A name-based lookup resolves the layout from `object.type_rid()`, and
+    /// A name-based lookup resolves the layout from `object.typedef_rid()`, and
     /// that rid is not proof of the layout (see
     /// [`Self::type_rid_describes_object`]), so the read or write is bounded by
     /// the object's own storage. Reading past it answered a neighbour's bytes as
@@ -278,7 +278,7 @@ impl<'a> Interp<'a> {
         zun_gc::with_current_heap(|heap| heap.field_count(object)).is_some_and(|count| slot < count)
     }
 
-    /// Whether `object.type_rid()` can be trusted to name the `TypeDef` the
+    /// Whether `object.typedef_rid()` can be trusted to name the `TypeDef` the
     /// object is an instance of.
     ///
     /// The core runtime type ids alias the `TypeDef` rid space: a promise is
@@ -290,8 +290,8 @@ impl<'a> Interp<'a> {
     /// alias rather than an instance. Both conditions are required: a prelude
     /// class really living at a low rid still answers true.
     pub(crate) fn type_rid_describes_object(&self, object: zun_gc::Obj) -> bool {
-        let rid = object.type_rid();
-        if rid == 0 {
+        let rid = object.typedef_rid();
+        if !object.has_typed_layout() {
             // Not a typed instance at all (a generator's identity object, say).
             return false;
         }
@@ -334,8 +334,8 @@ impl<'a> Interp<'a> {
         object: zun_gc::Obj,
         name: &str,
     ) -> Result<Option<Value>, RunError> {
-        let type_rid = object.type_rid();
-        if type_rid == 0 || !self.type_rid_describes_object(object) {
+        let type_rid = object.typedef_rid();
+        if !object.has_typed_layout() || !self.type_rid_describes_object(object) {
             return Ok(None);
         }
         if let Some(layout) = self
@@ -419,7 +419,7 @@ impl Interp<'_> {
         if !self.type_rid_describes_object(object) {
             return false;
         }
-        let mut current = object.type_rid();
+        let mut current = object.typedef_rid();
         for _ in 0..64 {
             if current == 0 {
                 return false;
@@ -487,12 +487,12 @@ impl Interp<'_> {
         let typed = zun_gc::with_current_heap(|heap| {
             (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
                 && heap.array_len(object).is_none()
-                && object.type_rid() >= 1
+                && object.has_typed_layout()
         });
         if !typed || !self.type_rid_describes_object(object) {
             return None;
         }
-        let mut current = object.type_rid();
+        let mut current = object.typedef_rid();
         for _ in 0..64 {
             if current == 0 {
                 break;

@@ -307,7 +307,7 @@ pub(crate) extern "C" fn zun_jit_route_pending(catch_type_rid: i64) -> i64 {
     if handle == 0 {
         return 0;
     }
-    let type_rid = unsafe { zun_gc::Obj::from_addr(handle as *mut u64) }.type_rid();
+    let type_rid = unsafe { zun_gc::Obj::from_addr(handle as *mut u64) }.typedef_rid();
     let Some(context) = BRIDGE_CONTEXT.with(|cell| *cell.borrow()) else {
         return 0;
     };
@@ -899,7 +899,7 @@ mod tests {
         assert!(jit.is_compiled(caller_rid), "the caller compiles with an any signature");
 
         let mut heap = zun_gc::Heap::new();
-        let object = heap.alloc(b_type, 2);
+        let object = heap.alloc(b_type, zun_gc::RuntimeKind::TypedInstance, 2);
         object.set_field(0, 99.0f64.to_bits());
         let before = object.addr() as usize;
         let _hscope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
@@ -1312,7 +1312,7 @@ mod tests {
     fn a_pending_exception_is_rooted_and_rewritten_when_the_collector_moves_it() {
         let mut heap = zun_gc::Heap::new();
         let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
-        let object = heap.alloc(1, 0);
+        let object = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
         let old_address = object.addr() as u64;
         set_pending_exception(old_address);
         let mut roots = Vec::new();

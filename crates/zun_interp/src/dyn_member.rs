@@ -566,13 +566,13 @@ impl Interp<'_> {
         // registered getter (`get_<name>`, e.g. `Error.name`).
         let typed_getter = if getter.is_none() && self.type_rid_describes_object(object) {
             self.class_named_methods
-                .get(&object.type_rid())
+                .get(&object.typedef_rid())
                 .and_then(|methods| methods.get(&format!("get_{name}")))
                 .copied()
                 // Not when the class's prototype chain was relinked away from
                 // the ancestor that declares the getter.
                 .filter(|getter| {
-                    !self.inherited_member_detached(object.type_rid(), getter.method_rid())
+                    !self.inherited_member_detached(object.typedef_rid(), getter.method_rid())
                 })
         } else {
             None
@@ -840,7 +840,7 @@ impl Interp<'_> {
                 if heap.is_dynamic_object(object) {
                     return;
                 }
-                if heap.array_len(object).is_none() && object.type_rid() >= 1 {
+                if heap.array_len(object).is_none() && object.has_typed_layout() {
                     heap.ensure_instance_bag(object);
                 } else {
                     heap.ensure_dynamic_entry(object);
@@ -986,7 +986,7 @@ impl Interp<'_> {
                 let typed_instance = zun_gc::with_current_heap(|heap| {
                     (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
                         && heap.array_len(object).is_none()
-                        && object.type_rid() >= 1
+                        && object.has_typed_layout()
                 });
                 let handled = typed_instance && self.instance_member_set(object, &name, &value);
                 // A declared `set <name>` accessor takes the write, as the read
@@ -1529,7 +1529,7 @@ impl Interp<'_> {
                             })
                             .or_else(|| {
                                 self.class_symbol_methods
-                                    .get(&(object.type_rid(), symbol.get()))
+                                    .get(&(object.typedef_rid(), symbol.get()))
                                     .copied()
                             })
                             .or_else(|| {
@@ -1545,7 +1545,7 @@ impl Interp<'_> {
                                     // by walking the class prototype chain.
                                     let mut found = Value::Void;
                                     if self.instance_class_prototype(object).is_some() {
-                                        let mut rid = object.type_rid();
+                                        let mut rid = object.typedef_rid();
                                         while rid >= 1 {
                                             let proto = self.class_prototype_object(rid);
                                             // An instance `get [Symbol.x]()` is an accessor
@@ -2031,7 +2031,7 @@ impl Interp<'_> {
                     // class instance keeps its declared fields in the fixed
                     // layout, a Map, Set or RegExp gains an expando table.
                     if !heap.is_dynamic_object(object) {
-                        if object.type_rid() >= 1 {
+                        if object.has_typed_layout() {
                             heap.ensure_instance_bag(object);
                         } else {
                             heap.ensure_dynamic_entry(object);
@@ -2049,7 +2049,7 @@ impl Interp<'_> {
                     // but its declared fields still live in the fixed layout.
                     (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
                         && heap.array_len(object).is_none()
-                        && object.type_rid() >= 1
+                        && object.has_typed_layout()
                 }) =>
             {
                 // A typed class instance: a declared field takes the
@@ -2124,7 +2124,7 @@ impl Interp<'_> {
                         if !heap.is_dynamic_object(object)
                             && heap.typed_array_element(object).is_none()
                         {
-                            if object.type_rid() >= 1 {
+                            if object.has_typed_layout() {
                                 heap.ensure_instance_bag(object);
                             } else {
                                 heap.ensure_dynamic_entry(object);

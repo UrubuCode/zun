@@ -38,23 +38,46 @@ impl Heap {
     /// The object header does not record this, so a name-based field lookup
     /// (`obj.name` on an `any`) has no other way to tell that the layout it
     /// resolved does not belong to this object. It can resolve the wrong
-    /// layout, because the core runtime type ids (`CoreTypeId::Promise` = 6,
-    /// say) are also valid `TypeDef` rids: a promise is allocated with no
-    /// fields at all and still answers `type_rid() == 6`.
+    /// layout if it assumed a built-in had a `TypeDef`. Built-ins now carry a
+    /// `BUILTIN_BASE + kind` id that no `TypeDef` rid can equal, but a user
+    /// instance can still be read with the wrong layout.
     pub fn field_count(&self, object: Obj) -> Option<usize> {
         let index = *self.by_addr.get(&(object.addr() as usize))?;
         let record = self.records.get(index)?;
         record.alive.then_some(record.field_count)
     }
 
-    pub fn alloc(&mut self, type_rid: u32, field_count: usize) -> Obj {
+    /// Allocate an object. `kind` is required, not defaulted: a site that does
+    /// not know what it is allocating must say so here rather than inherit a
+    /// wrong label.
+    ///
+    /// The header stores one id. A `TypedInstance` stores its `type_rid` (a
+    /// `TypeDef` rid, below `BUILTIN_BASE`); every built-in kind stores
+    /// `BUILTIN_BASE + kind` and its `type_rid` must be `0`, there being no
+    /// layout for one to name.
+    pub fn alloc(
+        &mut self,
+        type_rid: u32,
+        kind: zun_core::RuntimeKind,
+        field_count: usize,
+    ) -> Obj {
+        let header = match kind.builtin_id() {
+            Some(id) => {
+                debug_assert_eq!(type_rid, 0, "a built-in {kind:?} has no TypeDef rid");
+                id as u64
+            }
+            None => {
+                debug_assert!(type_rid < zun_core::BUILTIN_BASE, "TypeDef rid in the built-in band");
+                type_rid as u64
+            }
+        };
         let identity_hash = self.allocate_identity_hash();
         self.allocations = self.allocations.saturating_add(1);
         if let Some(idx) = self.free.get_mut(&field_count).and_then(Vec::pop) {
             let addr = self.records[idx].addr;
             unsafe {
                 std::ptr::write_bytes(addr, 0, zun_core::OBJECT_HEADER_SLOTS + field_count);
-                *addr = type_rid as u64;
+                *addr = header;
                 *addr.add(1) = identity_hash;
             }
             self.records[idx].alive = true;
@@ -94,7 +117,7 @@ impl Heap {
             if self.poison_released_memory.0 {
                 std::ptr::write_bytes(base, 0, slots);
             }
-            *base = type_rid as u64;
+            *base = header;
             *base.add(1) = identity_hash;
         }
         let record = Record {
@@ -214,7 +237,7 @@ impl Heap {
     }
 
     pub fn alloc_dynamic(&mut self) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::PlainObject, 0);
         self.dynamic_objects
             .insert(object.addr() as usize, zun_core::DynamicObject::new());
         object
@@ -222,7 +245,7 @@ impl Heap {
 
     /// Allocate a managed Promise object with pending settlement.
     pub fn alloc_promise(&mut self) -> Obj {
-        let object = self.alloc(zun_core::CoreTypeId::Promise.get() as u32, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::Promise, 0);
         self.promises
             .insert(object.addr() as usize, zun_core::ManagedPromise::new());
         object
@@ -232,11 +255,10 @@ impl Heap {
     /// The state table owns arguments and the eventual suspended frame.
     pub fn alloc_generator(
         &mut self,
-        type_rid: u32,
         method_rid: u32,
         args: Vec<zun_core::Any>,
     ) -> Obj {
-        let object = self.alloc(type_rid, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::Generator, 0);
         self.generator_states.insert(
             object.addr() as usize,
             GeneratorState {
@@ -322,7 +344,7 @@ impl Heap {
     }
 
     pub fn alloc_array(&mut self, length: usize) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::Array, 0);
         self.arrays.insert(
             object.addr() as usize,
             zun_core::ArrayStorage::with_length(length),
@@ -331,7 +353,7 @@ impl Heap {
     }
 
     pub fn alloc_buffer(&mut self, length: usize) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::ArrayBuffer, 0);
         self.buffers
             .insert(object.addr() as usize, zun_core::ByteBuffer::new(length));
         object
@@ -339,7 +361,7 @@ impl Heap {
 
     pub fn alloc_data_view(&mut self, buffer: Obj, offset: usize, length: usize) -> Option<Obj> {
         let view = zun_core::DataView::new(self.buffer_len(buffer)?, offset, length)?;
-        let object = self.alloc(0, 1);
+        let object = self.alloc(0, zun_core::RuntimeKind::DataView, 1);
         object.set_field(0, buffer.addr() as u64);
         self.data_views.insert(object.addr() as usize, view);
         Some(object)
@@ -349,7 +371,7 @@ impl Heap {
     /// follows the buffer's current length minus `offset`.
     pub fn alloc_data_view_tracking(&mut self, buffer: Obj, offset: usize) -> Option<Obj> {
         let view = zun_core::DataView::new_tracking(self.buffer_len(buffer)?, offset)?;
-        let object = self.alloc(0, 1);
+        let object = self.alloc(0, zun_core::RuntimeKind::DataView, 1);
         object.set_field(0, buffer.addr() as u64);
         self.data_views.insert(object.addr() as usize, view);
         Some(object)
@@ -362,7 +384,7 @@ impl Heap {
     /// Live array iterator: mode 0 = values, 1 = keys, 2 = entries.
     pub fn alloc_array_iterator_mode(&mut self, array: Obj, mode: u8) -> Option<Obj> {
         self.array_len(array)?;
-        let iterator = self.alloc(0, 1);
+        let iterator = self.alloc(0, zun_core::RuntimeKind::ArrayIterator, 1);
         iterator.set_field(0, array.addr() as u64);
         self.array_iterators.insert(
             iterator.addr() as usize,
@@ -373,7 +395,7 @@ impl Heap {
 
     pub fn alloc_set_iterator(&mut self, set: Obj) -> Option<Obj> {
         self.set_len(set)?;
-        let iterator = self.alloc(0, 1);
+        let iterator = self.alloc(0, zun_core::RuntimeKind::SetIterator, 1);
         iterator.set_field(0, set.addr() as u64);
         self.set_iterators.insert(
             iterator.addr() as usize,
@@ -384,7 +406,7 @@ impl Heap {
 
     pub fn alloc_map_iterator(&mut self, map: Obj) -> Option<Obj> {
         self.map_len(map)?;
-        let iterator = self.alloc(0, 1);
+        let iterator = self.alloc(0, zun_core::RuntimeKind::MapIterator, 1);
         iterator.set_field(0, map.addr() as u64);
         self.map_iterators.insert(
             iterator.addr() as usize,
@@ -396,7 +418,7 @@ impl Heap {
     /// A live `Map` cursor yielding entries (0), keys (1) or values (2).
     pub fn alloc_map_iterator_mode(&mut self, map: Obj, mode: u8) -> Option<Obj> {
         self.map_len(map)?;
-        let iterator = self.alloc(0, 1);
+        let iterator = self.alloc(0, zun_core::RuntimeKind::MapIterator, 1);
         iterator.set_field(0, map.addr() as u64);
         self.map_iterators.insert(
             iterator.addr() as usize,
@@ -406,7 +428,7 @@ impl Heap {
     }
 
     pub fn alloc_date(&mut self, millis: Option<i64>) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::Date, 0);
         self.dates.insert(
             object.addr() as usize,
             millis.map_or(
@@ -426,7 +448,7 @@ impl Heap {
     }
 
     pub fn alloc_error(&mut self, name: impl Into<String>, message: impl Into<String>) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::Error, 0);
         self.errors.insert(
             object.addr() as usize,
             zun_core::ErrorValue::new(name, message),
@@ -449,7 +471,7 @@ impl Heap {
     /// `target`. The reference never keeps `target` alive and is cleared on the
     /// collection that reclaims it (mirrors the WeakMap ephemeron floor).
     pub fn alloc_weak_ref(&mut self, target: Obj) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::WeakRef, 0);
         let id = self.weak_ref_new(target);
         self.weak_ref_objects.insert(object.addr() as usize, id);
         object
@@ -461,7 +483,7 @@ impl Heap {
     /// rebuilt by [`Heap::weak_ref_get_function`]; a function with no
     /// environment owns no managed storage and never goes away.
     pub fn alloc_weak_ref_function(&mut self, function: zun_core::FunctionHandle) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::WeakRef, 0);
         let id = WeakRefId(self.weak_refs.len() as u32);
         self.weak_refs.push(WeakSlot {
             target: function.environment(),
@@ -475,7 +497,7 @@ impl Heap {
 
     /// Allocate a managed WeakRef object whose referent is an unregistered symbol.
     pub fn alloc_weak_ref_symbol(&mut self, symbol: zun_core::SymbolId) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::WeakRef, 0);
         let id = WeakRefId(self.weak_refs.len() as u32);
         self.weak_refs.push(WeakSlot {
             target: None,
@@ -490,7 +512,7 @@ impl Heap {
     /// Allocate a managed `WeakSet`: the same ephemeron floor as a `WeakMap`,
     /// with the brand that tells the two apart.
     pub fn alloc_weak_set(&mut self) -> Obj {
-        let object = self.alloc_weak_map();
+        let object = self.alloc_weak_map_of_kind(zun_core::RuntimeKind::WeakSet);
         self.weak_set_objects.insert(object.addr() as usize);
         object
     }
@@ -502,7 +524,13 @@ impl Heap {
     }
 
     pub fn alloc_weak_map(&mut self) -> Obj {
-        let object = self.alloc(0, 0);
+        self.alloc_weak_map_of_kind(zun_core::RuntimeKind::WeakMap)
+    }
+
+    /// A `WeakSet` shares the `WeakMap` ephemeron floor, so the two differ only
+    /// in the header label (and the `weak_set_objects` brand).
+    fn alloc_weak_map_of_kind(&mut self, kind: zun_core::RuntimeKind) -> Obj {
+        let object = self.alloc(0, kind, 0);
         let id = self.weak_map_new();
         self.weak_map_objects.insert(object.addr() as usize, id);
         object

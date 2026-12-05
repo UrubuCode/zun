@@ -61,7 +61,7 @@ impl<'a> Interp<'a> {
                 {
                     let declared = self
                         .class_named_methods
-                        .get(&wrapper.type_rid())
+                        .get(&wrapper.typedef_rid())
                         .is_some_and(|methods| methods.contains_key(&**member));
                     if !declared {
                         if let Some(ctor) = self.wrapper_instance_kind(wrapper) {

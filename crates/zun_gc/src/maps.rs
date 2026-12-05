@@ -2,7 +2,7 @@ use super::{any_same_value_zero, Heap, Obj};
 
 impl Heap {
     pub fn alloc_map(&mut self) -> Obj {
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::Map, 0);
         self.maps
             .insert(object.addr() as usize, zun_core::OrderedMap::new());
         object

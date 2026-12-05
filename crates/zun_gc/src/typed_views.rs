@@ -411,7 +411,7 @@ impl Heap {
     ) -> Option<Obj> {
         let view =
             zun_core::TypedArrayView::new(self.buffer_len(buffer)?, offset, length, element)?;
-        let object = self.alloc(0, 1);
+        let object = self.alloc(0, zun_core::RuntimeKind::TypedArray, 1);
         object.set_field(0, buffer.addr() as u64);
         self.typed_views
             .insert(object.addr() as usize, (buffer, view));
@@ -429,7 +429,7 @@ impl Heap {
     ) -> Option<Obj> {
         let view =
             zun_core::TypedArrayView::new_tracking(self.buffer_len(buffer)?, offset, element)?;
-        let object = self.alloc(0, 1);
+        let object = self.alloc(0, zun_core::RuntimeKind::TypedArray, 1);
         object.set_field(0, buffer.addr() as u64);
         self.typed_views
             .insert(object.addr() as usize, (buffer, view));
@@ -458,7 +458,7 @@ impl Heap {
         // view survives compaction with both ends still pointing at the right
         // objects. `buffer_slice`'s rule is about reading bytes across a
         // collection, not about this.
-        let child = self.alloc(0, 1);
+        let child = self.alloc(0, zun_core::RuntimeKind::TypedArray, 1);
         child.set_field(0, buffer.addr() as u64);
         self.typed_views
             .insert(child.addr() as usize, (buffer, subview));

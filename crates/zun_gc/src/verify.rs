@@ -85,3 +85,167 @@ impl Heap {
         );
     }
 }
+
+impl Heap {
+    /// Every disagreement between an object's label and the side tables.
+    ///
+    /// The header id (`Obj::runtime_kind`) is a direct
+    /// statement of what the side tables already say by membership, so this is
+    /// the check that the two agree. It asserts, for every live object:
+    ///
+    /// * a member of a kind-specific table carries that table's kind;
+    /// * no object is a member of tables of two different kinds;
+    /// * an instance of a user class or a `PlainObject` is a member of no
+    ///   kind-specific table.
+    ///
+    /// `dynamic_objects` and `any_fields` are not kind-specific: an array or a
+    /// class instance can carry an expando bag, so they say nothing about kind.
+    /// `dynamic_objects` is checked only where it is conclusive: a `PlainObject`
+    /// always has its bag (`alloc_dynamic` inserts it). The bag is *not*
+    /// checked the other way: an "instance bag" is the expando table of any
+    /// non-plain receiver, and measured on the conformance corpus it sits on
+    /// arrays as well as on class instances. `weak_set_objects` and `node_buffers` are
+    /// brands on `weak_map_objects` / `typed_views` members, not tables of
+    /// their own, so they are checked for containment.
+    ///
+    /// A table address with no live record is skipped: its storage may already
+    /// have been released, and reading a header there is not safe. That is a
+    /// different invariant (a swept object left in a table) and is not what this
+    /// gate measures.
+    pub fn runtime_kind_violations(&self) -> Vec<String> {
+        use zun_core::RuntimeKind as K;
+
+        let mut violations = Vec::new();
+        // Address -> (expected kind, table that said so).
+        let mut claimed: HashMap<usize, (K, &'static str)> = HashMap::default();
+
+        let mut claim = |violations: &mut Vec<String>,
+                         table: &'static str,
+                         expected: K,
+                         addr: usize| {
+            if !self.is_live_address(addr) {
+                return;
+            }
+            let object = Obj(addr as *mut u64);
+            match object.runtime_kind() {
+                Some(found) if found == expected => {}
+                found => violations.push(format!(
+                    "object {addr:#x} is in `{table}` (expects {expected:?}) but its header \
+                     says {found:?} (stored id {:#x})",
+                    object.type_rid()
+                )),
+            }
+            match claimed.get(&addr) {
+                Some(&(other, other_table)) if other != expected => violations.push(format!(
+                    "object {addr:#x} is in two kind-specific tables: `{other_table}` \
+                     ({other:?}) and `{table}` ({expected:?})"
+                )),
+                Some(_) => {}
+                None => {
+                    claimed.insert(addr, (expected, table));
+                }
+            }
+        };
+
+        macro_rules! table {
+            ($name:literal, $kind:expr, $map:expr) => {
+                for &addr in $map.keys() {
+                    claim(&mut violations, $name, $kind, addr);
+                }
+            };
+        }
+        table!("arrays", K::Array, self.arrays);
+        table!("buffers", K::ArrayBuffer, self.buffers);
+        table!("data_views", K::DataView, self.data_views);
+        table!("typed_views", K::TypedArray, self.typed_views);
+        table!("array_iterators", K::ArrayIterator, self.array_iterators);
+        table!("set_iterators", K::SetIterator, self.set_iterators);
+        table!("map_iterators", K::MapIterator, self.map_iterators);
+        table!("generator_states", K::Generator, self.generator_states);
+        table!("generator_frames", K::Generator, self.generator_frames);
+        table!("dates", K::Date, self.dates);
+        table!("errors", K::Error, self.errors);
+        table!("maps", K::Map, self.maps);
+        table!("sets", K::Set, self.sets);
+        table!("weak_ref_objects", K::WeakRef, self.weak_ref_objects);
+        table!("promises", K::Promise, self.promises);
+        table!("regexes", K::RegExp, self.regexes);
+        table!("bigints", K::BigInt, self.bigints);
+        table!("proxies", K::Proxy, self.proxies);
+        table!(
+            "finalization_registries",
+            K::FinalizationRegistry,
+            self.finalization_registries
+        );
+        // A WeakSet is a WeakMap-table member with the brand.
+        for &addr in self.weak_map_objects.keys() {
+            let expected = if self.weak_set_objects.contains(&addr) {
+                K::WeakSet
+            } else {
+                K::WeakMap
+            };
+            claim(&mut violations, "weak_map_objects", expected, addr);
+        }
+        for &addr in &self.weak_set_objects {
+            if self.is_live_address(addr) && !self.weak_map_objects.contains_key(&addr) {
+                violations.push(format!(
+                    "object {addr:#x} is branded a WeakSet but is not in `weak_map_objects`"
+                ));
+            }
+        }
+        for &addr in &self.node_buffers {
+            if self.is_live_address(addr) && !self.typed_views.contains_key(&addr) {
+                violations.push(format!(
+                    "object {addr:#x} is branded a Node Buffer but is not in `typed_views`"
+                ));
+            }
+        }
+
+        // An instance of a user class (a `TypeDef` rid, or an unlabelled id) and
+        // a `PlainObject` must be in no kind-specific table; every built-in
+        // label was checked above from the table side.
+        for record in &self.records {
+            if !record.alive || record.addr.is_null() {
+                continue;
+            }
+            let object = Obj(record.addr);
+            let addr = record.addr as usize;
+            let what = match object.runtime_kind() {
+                None => "a typed instance",
+                Some(K::PlainObject) => "a PlainObject",
+                Some(_) => continue,
+            };
+            if let Some(&(expected, table)) = claimed.get(&addr) {
+                violations.push(format!(
+                    "object {addr:#x} (stored id {:#x}) is {what} but is in `{table}` \
+                     (a {expected:?} table)",
+                    object.type_rid()
+                ));
+            }
+            if object.runtime_kind() == Some(K::PlainObject)
+                && !self.dynamic_objects.contains_key(&addr)
+            {
+                violations.push(format!(
+                    "object {addr:#x} is a PlainObject but has no entry in `dynamic_objects`"
+                ));
+            }
+        }
+        violations
+    }
+
+    /// Panic when a header label disagrees with the side tables.
+    pub fn verify_runtime_kinds(&self) {
+        let violations = self.runtime_kind_violations();
+        assert!(
+            violations.is_empty(),
+            "runtime-kind labels disagree with the side tables: {}",
+            violations.join("; ")
+        );
+    }
+
+    fn is_live_address(&self, addr: usize) -> bool {
+        self.by_addr
+            .get(&addr)
+            .is_some_and(|&idx| self.records[idx].alive && self.records[idx].addr as usize == addr)
+    }
+}

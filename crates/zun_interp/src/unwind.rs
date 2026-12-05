@@ -36,7 +36,7 @@ pub(crate) fn route_exception(
             zun_module::HandlerKind::Catch if is_generator_return(exception) => false,
             zun_module::HandlerKind::Catch => match (handler.catch_type, exception) {
                 (Some(token), Value::Object(object)) => {
-                    types.is_assignable(object.type_rid(), token.rid())
+                    types.is_assignable(object.typedef_rid(), token.rid())
                 }
                 (None, _) => true,
                 _ => false,

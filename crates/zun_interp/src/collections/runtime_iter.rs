@@ -128,7 +128,7 @@ impl<'a> Interp<'a> {
             zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol_function(source, iterator_id))
                 .or_else(|| {
                     self.class_symbol_methods
-                        .get(&(source.type_rid(), iterator_id.get()))
+                        .get(&(source.typedef_rid(), iterator_id.get()))
                         .copied()
                 })
                 .or_else(|| {
@@ -870,8 +870,8 @@ impl<'a> Interp<'a> {
             (!heap.is_dynamic_object(obj) || heap.is_instance_bag(obj))
                 && heap.array_len(obj).is_none()
         });
-        let type_rid = obj.type_rid();
-        if !typed || type_rid < 1 {
+        let type_rid = obj.typedef_rid();
+        if !typed || !obj.has_typed_layout() {
             return None;
         }
         let def = self.module.tables.type_defs.get(type_rid as usize - 1)?;
@@ -949,7 +949,7 @@ impl<'a> Interp<'a> {
         let typed = zun_gc::with_current_heap(|heap| {
             (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
                 && heap.array_len(object).is_none()
-                && object.type_rid() >= 1
+                && object.has_typed_layout()
         });
         if typed {
             if let Some(value) = self.instance_member_get(object, name)? {

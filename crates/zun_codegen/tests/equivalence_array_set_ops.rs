@@ -589,7 +589,7 @@ fn object_alloc_and_field_access_in_jit() {
             .expect("direct packed object-returning call");
         let made = unsafe { zun_gc::Obj::from_addr(made as *mut u64) };
         assert_eq!(made.field(0), 3);
-        let point = heap.alloc(1, 2);
+        let point = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 2);
         point.set_field(0, 3);
         let observed = jit
             .call_packed(observe_rid, &[point.addr() as u64])

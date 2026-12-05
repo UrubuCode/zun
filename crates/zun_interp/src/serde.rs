@@ -646,7 +646,7 @@ impl Interp<'_> {
         }
         // Not in any side table: a typed class instance iff its type token
         // resolves in this program's metadata (`get` returns None for rid 0).
-        let type_rid = obj.type_rid();
+        let type_rid = obj.typedef_rid();
         if self.types.get(type_rid).is_some() {
             ObjKind::Instance(type_rid)
         } else {
@@ -920,7 +920,7 @@ impl Interp<'_> {
                     ));
                 }
                 let obj =
-                    zun_gc::with_current_heap_mut(|heap| heap.alloc(type_rid, descriptor_fields));
+                    zun_gc::with_current_heap_mut(|heap| heap.alloc(type_rid, zun_gc::RuntimeKind::TypedInstance, descriptor_fields));
                 memo.push(Value::Object(obj));
                 for (slot, kind) in layout {
                     let value = self.de_value(reader, memo)?;

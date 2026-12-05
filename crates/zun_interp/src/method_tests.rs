@@ -29,7 +29,7 @@ fn extra_osr_roots_keep_managed_objects_alive() {
         .expect("compile root test module");
     let types = zun_types::TypeSystem::from_module(&module).expect("build type system");
     let mut heap = zun_gc::Heap::new();
-    let object = heap.alloc(1, 1);
+    let object = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
     let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
     assert_eq!(
         collect_roots(&types, &[], &[], None, &[object]),
@@ -1197,7 +1197,7 @@ fn executes_indirect_call_with_closure_environment() {
 fn closure_environment_is_an_interpreter_gc_root() {
     let mut heap = zun_gc::Heap::new();
     let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
-    let environment = heap.alloc(1, 0);
+    let environment = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 0);
     let function = Value::Function(zun_core::FunctionHandle::new(
         1,
         Some(environment.addr() as usize),

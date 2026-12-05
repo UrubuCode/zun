@@ -13,7 +13,7 @@ impl Heap {
         flags: impl Into<String>,
     ) -> Result<Obj, zun_core::RegexError> {
         let regex = zun_core::RegexValue::with_flags(source, flags)?;
-        let object = self.alloc(0, 0);
+        let object = self.alloc(0, zun_core::RuntimeKind::RegExp, 0);
         self.regexes.insert(object.addr() as usize, regex);
         Ok(object)
     }
