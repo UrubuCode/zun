@@ -550,8 +550,21 @@ fn build_aot_rejects_a_stale_explicit_lld_override() {
     let _ = std::fs::remove_dir(root);
 }
 
+/// An `int` return survives an `any` round trip as a scalar, so the AOT
+/// launcher compiles it natively instead of falling back to the interpreter.
+///
+/// This test used to assert the fallback: the `any` round trip was how it forced
+/// a non-scalar return while keeping an `int` signature. Sema now types that
+/// round trip through to a real `int`, so the combination it was written for no
+/// longer exists -- the executable is fully native and still prints 23, checked
+/// by running it below. It is kept pointed the other way so the improvement
+/// cannot silently regress.
+///
+/// Scalar-return **fallback** is still covered: `build_aot_runs_unsigned_...`
+/// uses the same `any` round trip with `u64` and still falls back, as does the
+/// `number` one. Only `int` changed.
 #[test]
-fn build_aot_runs_scalar_interpreter_fallback_with_runtime_library() {
+fn build_aot_compiles_an_int_return_natively_after_an_any_round_trip() {
     let Some(runtime) = aot_runtime_library() else {
         return;
     };
@@ -583,13 +596,16 @@ fn build_aot_runs_scalar_interpreter_fallback_with_runtime_library() {
         String::from_utf8_lossy(&output.stderr)
     );
     let manifest = zun_loader::ModuleManifest::read_file(source.with_extension("zman"))
-        .expect("read fallback manifest");
-    assert_eq!(manifest.native_object, None);
+        .expect("read manifest");
+    assert_eq!(
+        manifest.native_object.as_deref(),
+        Some("main.o"),
+        "an int return is compiled natively, not bounced to the interpreter"
+    );
     assert_eq!(manifest.metadata_object.as_deref(), Some("main.meta.o"));
-    assert!(manifest.runtime_library.is_some());
     let run = Command::new(&executable)
         .output()
-        .expect("run fallback executable");
+        .expect("run native executable");
     assert!(
         run.status.success(),
         "{}",
