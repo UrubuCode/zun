@@ -1110,24 +1110,44 @@ mod tests {
         std::fs::remove_file(path).expect("remove cache");
     }
 
+    /// 1-based rid of the method named `name`. The tests below used to hardcode
+    /// rids 1, 2 and 3 for the three functions in their source, which only held
+    /// before `compile` prepended the prelude: after that the user functions sit
+    /// at the end of a few hundred methods, and the assertions were reading
+    /// prelude methods instead.
+    fn rid_of(module: &Module, name: &str) -> u32 {
+        module
+            .tables
+            .method_defs
+            .iter()
+            .position(|method| module.strings.get(method.name) == name)
+            .map(|index| index as u32 + 1)
+            .unwrap_or_else(|| panic!("no method named `{name}`"))
+    }
+
     #[test]
     fn reachability_excludes_unused_methods() {
         let module = compile(
-            "function used(): int { return 7; }\n\
+            // `used` needs two statements: a lone `return <expr>;` is inlinable, so
+            // the HIR inliner would substitute it into `main`, `main` would stop
+            // calling it, and reachability would correctly drop it -- testing the
+            // inliner instead of the trimmer.
+            "function used(): int { let seven: int = 7; return seven; }\n\
              function unused(): int { return 9; }\n\
              function main(): int { return used(); }",
         )
         .expect("compile");
+        let (used, unused, main) = (rid_of(&module, "used"), rid_of(&module, "unused"), rid_of(&module, "main"));
         let reachable = reachable_methods(&module).expect("analyze reachability");
-        assert!(reachable.contains(&1));
-        assert!(reachable.contains(&3));
-        assert!(!reachable.contains(&2));
+        assert!(reachable.contains(&used));
+        assert!(reachable.contains(&main));
+        assert!(!reachable.contains(&unused));
         let report = trim_report(&module).expect("trim report");
-        assert!(report.reachable_methods.contains(&1));
-        assert!(report.reachable_methods.contains(&3));
-        assert!(report.removed_methods.contains(&2));
-        assert!(!report.removed_methods.contains(&1));
-        assert!(!report.removed_methods.contains(&3));
+        assert!(report.reachable_methods.contains(&used));
+        assert!(report.reachable_methods.contains(&main));
+        assert!(report.removed_methods.contains(&unused));
+        assert!(!report.removed_methods.contains(&used));
+        assert!(!report.removed_methods.contains(&main));
         assert!(!report.dynamic_fallback);
     }
 
@@ -1150,16 +1170,22 @@ mod tests {
     #[test]
     fn trimming_removes_unreachable_bodies_and_preserves_tokens() {
         let module = compile(
-            "function used(): int { return 7; }\n\
+            // `used` needs two statements: a lone `return <expr>;` is inlinable, so
+            // the HIR inliner would substitute it into `main`, `main` would stop
+            // calling it, and reachability would correctly drop it -- testing the
+            // inliner instead of the trimmer.
+            "function used(): int { let seven: int = 7; return seven; }\n\
              function unused(): int { return 9; }\n\
              function main(): int { return used(); }",
         )
         .expect("compile");
+        let (used, unused, main) = (rid_of(&module, "used"), rid_of(&module, "unused"), rid_of(&module, "main"));
         let trimmed = trim_module(&module).expect("trim");
         assert!(trimmed.code.len() < module.code.len());
-        assert_ne!(trimmed.tables.method_defs[0].body_offset, u32::MAX);
-        assert_eq!(trimmed.tables.method_defs[1].body_offset, u32::MAX);
-        assert_ne!(trimmed.tables.method_defs[2].body_offset, u32::MAX);
+        let body_of = |rid: u32| trimmed.tables.method_defs[rid as usize - 1].body_offset;
+        assert_ne!(body_of(used), u32::MAX, "`used` is called by `main`");
+        assert_eq!(body_of(unused), u32::MAX, "`unused` is reached by nothing");
+        assert_ne!(body_of(main), u32::MAX, "`main` is the entry point");
         assert_eq!(trimmed.entry_point, module.entry_point);
         let init_rid = trimmed.module_initializer.map(|token| token.rid());
         for (index, method) in trimmed.tables.method_defs.iter().enumerate() {
