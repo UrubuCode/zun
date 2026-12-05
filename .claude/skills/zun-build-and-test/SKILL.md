@@ -41,6 +41,7 @@ Pick the narrowest command that exercises the code you changed:
 | Builtin surface end to end | `cargo test -p zun_vm --test <file>` |
 | JIT-to-interp bridge | `cargo test -p zun_vm --lib jit_bridge` |
 | Whole-program behaviour | build the CLI once, then run fixtures (below) |
+| AOT, manifests, prelude cache | `ZUN_REQUIRE_AOT_RUNTIME=1 cargo test -p zun_cli --test aot` |
 
 The `zun_codegen` equivalence binaries are the best loop for engine work: they
 compile one crate and run JIT and interpreter in-process, with no executable
@@ -48,6 +49,28 @@ linking.
 
 Use a name filter (`cargo test -p <crate> <substring>`) while iterating, then run
 the crate's full relevant binary once before reporting.
+
+### The AOT gate passes without running unless you force it
+
+`crates/zun_cli/tests/aot.rs` calls `aot_runtime_library()`, which returns early
+when `target/release/zun_vm.lib` is missing **or older than the runtime
+sources**, printing "this AOT fallback test verified nothing". The tests then
+report as passed having executed nothing, inside a plausible-looking total.
+
+So always, in this order:
+
+1. `cargo build --release -j 1 -p zun_vm`, so the staticlib is fresh.
+2. Run with `ZUN_REQUIRE_AOT_RUNTIME=1`, which turns the skip into a panic.
+
+Measured once: without the flag the suite reported "19 passed, 1 failed"; with
+it, against a stale staticlib, "15 passed, 5 failed" — four tests had been
+skipping. The general tell is an impossible duration: these tests link an
+executable, so a result in 0.00s means they ran nothing.
+
+This gate is **not** part of the usual interp / vm / conformance rotation, which
+is why a stale expectation in it survived several stages unnoticed. Run it after
+any change to sema return types, the AOT launcher, manifests, or the prelude
+cache.
 
 Type-check without linking when you only need diagnostics:
 `cargo check -p <crate>`.
