@@ -106,6 +106,11 @@ impl Heap {
             self.records[idx].alive = true;
             self.records[idx].marked = false;
             self.records[idx].generation = Generation::Young;
+            // A slot a full collection freed in tenured storage is young again
+            // at a tenured address: the barrier cannot use the address to say so.
+            if !self.nursery_chunks.in_range(addr as usize) {
+                self.young_outside_nursery = true;
+            }
             self.addr_index.insert(addr as usize, idx);
             self.nursery_records.push(idx);
             self.nursery_bytes = self.nursery_bytes.saturating_add(
@@ -122,16 +127,21 @@ impl Heap {
                 // A chunk the last release retained: already clean.
                 self.nursery_active += 1;
             } else {
-                let chunk = vec![0u64; CHUNK_SLOTS].into_boxed_slice();
-                self.addr_index
-                    .register_chunk(self.nursery_chunks.len(), chunk.as_ptr() as usize);
-                self.nursery_chunks.push(chunk);
+                let position = self.nursery_chunks.len();
+                let (start, in_range) = self.nursery_chunks.push();
+                if !in_range {
+                    self.young_outside_nursery = true;
+                }
+                self.addr_index.register_chunk(position, start as usize);
                 self.nursery_active = self.nursery_chunks.len() - 1;
             }
             self.nursery_cursor = 0;
         }
-        let chunk = &mut self.nursery_chunks[self.nursery_active];
-        let base = &mut chunk[self.nursery_cursor] as *mut u64;
+        let base = unsafe {
+            self.nursery_chunks
+                .start(self.nursery_active)
+                .add(self.nursery_cursor)
+        };
         let slot = self.nursery_cursor;
         self.nursery_cursor += slots;
         unsafe {
@@ -182,12 +192,10 @@ impl Heap {
     /// `[start, end)` byte bounds. Computed once per collection so testing a
     /// record's storage does not re-walk the chunk list for every record.
     pub(super) fn nursery_ranges(&self) -> Vec<(usize, usize)> {
-        let mut ranges: Vec<(usize, usize)> = self
-            .nursery_chunks
-            .iter()
-            .map(|chunk| {
-                let start = chunk.as_ptr() as usize;
-                (start, start + std::mem::size_of_val(&**chunk))
+        let mut ranges: Vec<(usize, usize)> = (0..self.nursery_chunks.len())
+            .map(|index| {
+                let start = self.nursery_chunks.start(index) as usize;
+                (start, start + crate::nursery::CHUNK_BYTES)
             })
             .collect();
         ranges.sort_unstable();
@@ -206,7 +214,8 @@ impl Heap {
         let active = self.nursery_active;
         self.nursery_chunks.truncate(keep);
         self.addr_index.truncate_chunks(keep);
-        for (index, chunk) in self.nursery_chunks.iter_mut().enumerate() {
+        for index in 0..self.nursery_chunks.len() {
+            let chunk = self.nursery_chunks.slice_mut(index);
             if self.poison_released_memory.0 {
                 self.addr_index.clear_dirty(index, CHUNK_SLOTS);
                 // The whole chunk, not just the dirty extent: this is the

@@ -65,7 +65,9 @@ pub mod fast_hash;
 mod hashing;
 mod iterators;
 mod maps;
+mod nursery;
 mod object;
+pub use nursery::fast_barrier_enabled;
 mod proxies;
 mod records;
 mod regexes;
@@ -255,7 +257,7 @@ pub struct Heap {
     /// Bump cursor within the last chunk.
     cursor: usize,
     /// Ephemeral chunks owned exclusively by the current nursery epoch.
-    nursery_chunks: Vec<Box<[u64]>>,
+    nursery_chunks: nursery::NurseryChunks,
     /// Index of the nursery chunk the bump allocator is filling; the chunks
     /// after it, if any, were retained by the last release and are clean.
     nursery_active: usize,
@@ -397,6 +399,13 @@ pub struct Heap {
     /// objects or free-list slots may sit in nursery storage and an evacuation
     /// cannot assume only young objects move.
     nursery_pinned: bool,
+    /// A young object may sit outside the nursery's reserved address range, so
+    /// the barrier cannot treat "not in the nursery" as "not young". It happens
+    /// when an allocation reuses a free-list slot left in tenured storage, when a
+    /// compaction leaves young records in tenured storage, and when a chunk could
+    /// not be carved from the range. Set by those, cleared when a collection ends
+    /// (every survivor is old afterwards).
+    young_outside_nursery: bool,
     /// Check, before every young collection, that no old object holds an
     /// unremembered young reference. See `verify.rs`.
     verify_barriers: VerifyBarriers,
@@ -840,6 +849,7 @@ impl Heap {
         // A record that is still young (compaction without a preceding full
         // collection) now lives in tenured storage but remains a young record:
         // the next young collection must still see it.
+        self.young_outside_nursery = !still_young.is_empty();
         self.nursery_records = still_young;
         self.tenured_live_bytes = live_bytes;
         CompactionResult {
@@ -1561,7 +1571,36 @@ impl Heap {
     }
 
     /// Apply the generational write barrier for a raw object reference.
+    #[inline]
     pub fn write_barrier(&mut self, owner: Obj, value: u64) {
+        // The address-only path. It is sound only while nursery storage holds
+        // exactly the young objects: `nursery_pinned` (old objects promoted in
+        // place still sit in nursery chunks) and `young_outside_nursery` (young
+        // objects sit in tenured storage) are the two ways that stops being
+        // true, and `span == 0` means there is no reserved range to compare to.
+        let (base, span) = self.nursery_chunks.bounds();
+        if span != 0
+            && !self.nursery_pinned
+            && !self.young_outside_nursery
+            && nursery::fast_barrier_enabled()
+        {
+            // A young owner needs nothing, and is the common case.
+            if (owner.addr() as usize).wrapping_sub(base) < span {
+                return;
+            }
+            // The owner is old. Only a young child needs remembering.
+            if (value as usize).wrapping_sub(base) >= span {
+                return;
+            }
+            self.remember_owner(owner);
+            return;
+        }
+        self.write_barrier_by_record(owner, value);
+    }
+
+    /// The record-based barrier: sound whatever the heap's shape.
+    #[inline(never)]
+    fn write_barrier_by_record(&mut self, owner: Obj, value: u64) {
         // The owner is checked first: it is young in the common case, and then
         // the child's record is never looked up.
         let Some(owner_index) = self.addr_index.get(owner.addr() as usize) else {
@@ -1584,12 +1623,40 @@ impl Heap {
     /// the heap cannot observe value by value -- a `&mut` into a side table --
     /// the owner is conservatively treated as having received a young reference.
     pub fn remember_if_old(&mut self, owner: Obj) {
+        let (base, span) = self.nursery_chunks.bounds();
+        if span != 0
+            && !self.nursery_pinned
+            && !self.young_outside_nursery
+            && nursery::fast_barrier_enabled()
+        {
+            if (owner.addr() as usize).wrapping_sub(base) >= span {
+                self.remember_owner(owner);
+            }
+            return;
+        }
         let Some(owner_index) = self.addr_index.get(owner.addr() as usize) else {
             return;
         };
         let owner_record = &self.records[owner_index];
         if owner_record.alive && owner_record.generation == records::Generation::Old {
             self.remembered_set.insert(owner.addr() as usize);
+        }
+    }
+
+    /// Remember an owner the address test found old. The record is consulted
+    /// only when the owner is not already remembered, so a hot owner costs one
+    /// probe, and an address that is not a live object (a dead slot, or
+    /// something the heap does not own) is still never remembered, as before.
+    #[inline(never)]
+    fn remember_owner(&mut self, owner: Obj) {
+        let address = owner.addr() as usize;
+        if self.remembered_set.contains(&address) {
+            return;
+        }
+        if let Some(index) = self.addr_index.get(address) {
+            if self.records[index].alive {
+                self.remembered_set.insert(address);
+            }
         }
     }
 

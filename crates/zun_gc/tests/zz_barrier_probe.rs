@@ -1,7 +1,11 @@
 //! Probe: what does one generational write barrier cost in Zun, and what does
 //! CoreCLR's cost on the same loop?
 //!
-//! Zun's barrier (`Heap::write_barrier`, `src/lib.rs`) answers "is the owner
+//! `ZUN_GC_FAST_BARRIER=0` selects the record-based barrier described next;
+//! unset, the heap answers from the address when that is sound (see
+//! `src/nursery.rs`) and falls back to it otherwise.
+//!
+//! The record-based barrier (`Heap::write_barrier`, `src/lib.rs`) answers "is the owner
 //! old?" by turning the owner's address into a record index (`AddrIndex::get`:
 //! two bound compares, a binary search over the nursery chunk starts, a dense
 //! `u32` load, or a hash probe for a tenured address) and then loading that
@@ -219,8 +223,8 @@ fn what_a_write_barrier_costs() {
             }
         }
         let t: Vec<f64> = totals.iter().map(|&d| ns(d)).collect();
-        let fast = std::env::var_os("ZUN_GC_FAST_BARRIER").is_some_and(|v| !v.is_empty() && v != "0");
-        println!("-- {name} (fast barrier probe {})", if fast { "ON" } else { "off" });
+        let fast = zun_gc::fast_barrier_enabled();
+        println!("-- {name} (fast barrier {})", if fast { "ON" } else { "OFF (record path)" });
         for (chunks, at) in [(1, 0), (8, 2), (32, 4)] {
             println!(
                 "   Zun, {chunks:>2}-chunk nursery : store {:.2}  store+barrier {:.2}  barrier {:.2} ns",

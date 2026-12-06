@@ -58,10 +58,11 @@ impl Heap {
     /// Bytes held by heap chunks, tenured and nursery. This is the committed
     /// object storage, not the live-object total.
     pub fn chunk_bytes(&self) -> usize {
-        self.chunks
+        let tenured: usize = self
+            .chunks
             .iter()
-            .chain(self.nursery_chunks.iter())
             .map(|chunk| std::mem::size_of_val(&**chunk))
-            .sum()
+            .sum();
+        tenured + self.nursery_chunks.len() * crate::nursery::CHUNK_BYTES
     }
 }

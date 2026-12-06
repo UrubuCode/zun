@@ -1,0 +1,231 @@
+//! Nursery chunk storage, carved from one contiguous reserved address range.
+//!
+//! # Why contiguity is a correctness-adjacent requirement
+//!
+//! The write barrier (`Heap::write_barrier`) answers "is this address young?"
+//! from the address alone, as two compares: `addr.wrapping_sub(base) < span`.
+//! That is only a *sound* question if every nursery chunk lies inside
+//! `[base, base + span)`. A chunk outside it would hold young objects the test
+//! calls "not young", so the barrier would skip the remembered-set insert for a
+//! reference to one, a young collection would then miss that root, and it would
+//! free a still-referenced object. That is heap corruption, not a wrong answer,
+//! and no assertion fails. So a chunk that cannot be carved from the range
+//! (reservation failed, or the nursery outgrew it) is reported by `push`, and
+//! the heap then refuses the address-based barrier until the next collection;
+//! see `Heap::young_outside_nursery`.
+//!
+//! The range is reserved once at the budget ceiling and committed one chunk at
+//! a time. Committed pages are zero, which `Heap::alloc`'s bump path relies on
+//! (it writes only the header); a chunk past the retained ones is decommitted on
+//! release, so it comes back zero when committed again.
+//!
+//! Only Windows reserves today (`VirtualAlloc`). Elsewhere `reserve` reports
+//! failure and every chunk is an independent boxed slice, which is the layout
+//! the nursery had before; the barrier then takes its record-based path.
+
+use crate::{CHUNK_SLOTS, NURSERY_BUDGET_CEILING};
+
+/// Bytes in one nursery chunk.
+pub(crate) const CHUNK_BYTES: usize = CHUNK_SLOTS * std::mem::size_of::<u64>();
+
+/// Chunks the reserved range holds: enough for the largest nursery budget.
+const ARENA_CHUNKS: usize = NURSERY_BUDGET_CEILING / CHUNK_BYTES;
+
+#[cfg(windows)]
+mod sys {
+    use std::ffi::c_void;
+
+    pub const MEM_COMMIT: u32 = 0x1000;
+    pub const MEM_RESERVE: u32 = 0x2000;
+    pub const MEM_DECOMMIT: u32 = 0x4000;
+    pub const MEM_RELEASE: u32 = 0x8000;
+    pub const PAGE_NOACCESS: u32 = 0x01;
+    pub const PAGE_READWRITE: u32 = 0x04;
+
+    extern "system" {
+        pub fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32)
+            -> *mut c_void;
+        pub fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
+    }
+}
+
+/// One reserved address range. Pages are committed and decommitted whole chunks
+/// at a time.
+#[derive(Debug)]
+struct Arena {
+    base: *mut u8,
+}
+
+impl Arena {
+    #[cfg(windows)]
+    fn reserve() -> Option<Arena> {
+        let base = unsafe {
+            sys::VirtualAlloc(
+                std::ptr::null_mut(),
+                ARENA_CHUNKS * CHUNK_BYTES,
+                sys::MEM_RESERVE,
+                sys::PAGE_NOACCESS,
+            )
+        };
+        (!base.is_null()).then_some(Arena { base: base.cast() })
+    }
+
+    #[cfg(not(windows))]
+    fn reserve() -> Option<Arena> {
+        None
+    }
+
+    /// Commit chunk `index` (zeroed by the OS). `None` if the OS refuses.
+    #[cfg(windows)]
+    fn commit(&self, index: usize) -> Option<*mut u64> {
+        let at = unsafe { self.base.add(index * CHUNK_BYTES) };
+        let got = unsafe {
+            sys::VirtualAlloc(at.cast(), CHUNK_BYTES, sys::MEM_COMMIT, sys::PAGE_READWRITE)
+        };
+        (!got.is_null()).then_some(got.cast())
+    }
+
+    #[cfg(not(windows))]
+    fn commit(&self, _index: usize) -> Option<*mut u64> {
+        None
+    }
+
+    /// Return chunk `index`'s pages to the OS; the address range stays reserved.
+    #[cfg(windows)]
+    fn decommit(&self, index: usize) {
+        let at = unsafe { self.base.add(index * CHUNK_BYTES) };
+        unsafe { sys::VirtualFree(at.cast(), CHUNK_BYTES, sys::MEM_DECOMMIT) };
+    }
+
+    #[cfg(not(windows))]
+    fn decommit(&self, _index: usize) {}
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            sys::VirtualFree(self.base.cast(), 0, sys::MEM_RELEASE);
+        }
+    }
+}
+
+/// The nursery's chunks. Chunk `i` for `i < committed` is slot `i` of the
+/// reserved range; later chunks are boxed slices outside it.
+#[derive(Debug, Default)]
+pub(crate) struct NurseryChunks {
+    arena: Option<Arena>,
+    /// The reservation was tried (successfully or not); never retried.
+    tried: bool,
+    committed: usize,
+    boxed: Vec<Box<[u64]>>,
+    /// `[base, base + span)` is the reserved range; `span == 0` without one.
+    base: usize,
+    span: usize,
+}
+
+impl NurseryChunks {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.committed + self.boxed.len()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `(base, span)` of the reserved range, or `(0, 0)` when there is none.
+    /// With a range, `addr.wrapping_sub(base) < span` is "inside the nursery's
+    /// reservation"; without one the test is meaningless and callers must not
+    /// use it (`span == 0`).
+    #[inline]
+    pub(crate) fn bounds(&self) -> (usize, usize) {
+        (self.base, self.span)
+    }
+
+    /// Whether `address` is inside the reserved range.
+    #[inline]
+    pub(crate) fn in_range(&self, address: usize) -> bool {
+        address.wrapping_sub(self.base) < self.span
+    }
+
+    /// Add one zeroed chunk. Returns its start and whether it lies inside the
+    /// reserved range.
+    pub(crate) fn push(&mut self) -> (*mut u64, bool) {
+        if !self.tried {
+            self.tried = true;
+            if let Some(arena) = Arena::reserve() {
+                self.base = arena.base as usize;
+                self.span = ARENA_CHUNKS * CHUNK_BYTES;
+                self.arena = Some(arena);
+            }
+        }
+        if self.boxed.is_empty() && self.committed < ARENA_CHUNKS {
+            if let Some(arena) = &self.arena {
+                if let Some(start) = arena.commit(self.committed) {
+                    self.committed += 1;
+                    return (start, true);
+                }
+            }
+        }
+        let mut chunk = vec![0u64; CHUNK_SLOTS].into_boxed_slice();
+        let start = chunk.as_mut_ptr();
+        self.boxed.push(chunk);
+        (start, false)
+    }
+
+    #[inline]
+    pub(crate) fn start(&self, index: usize) -> *mut u64 {
+        if index < self.committed {
+            let base = self.base as *mut u8;
+            unsafe { base.add(index * CHUNK_BYTES) }.cast()
+        } else {
+            self.boxed[index - self.committed].as_ptr() as *mut u64
+        }
+    }
+
+    /// The whole chunk as a slice.
+    pub(crate) fn slice_mut(&mut self, index: usize) -> &mut [u64] {
+        let start = self.start(index);
+        unsafe { std::slice::from_raw_parts_mut(start, CHUNK_SLOTS) }
+    }
+
+    /// Keep only the first `keep` chunks; the rest are returned to the system.
+    pub(crate) fn truncate(&mut self, keep: usize) {
+        if keep >= self.len() {
+            return;
+        }
+        self.boxed.truncate(keep.saturating_sub(self.committed));
+        if keep < self.committed {
+            if let Some(arena) = &self.arena {
+                for index in keep..self.committed {
+                    arena.decommit(index);
+                }
+            }
+            self.committed = keep;
+        }
+    }
+}
+
+/// `ZUN_GC_FAST_BARRIER=0` makes the write barrier answer from records instead
+/// of addresses, so one binary can measure both. Both are configurations the
+/// engine really runs: the record path is what a heap takes whenever the
+/// address test is unsound. Unset or any other value means the fast path. Read
+/// once.
+#[inline]
+pub fn fast_barrier_enabled() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    #[cold]
+    fn read() -> bool {
+        let off = std::env::var_os("ZUN_GC_FAST_BARRIER").is_some_and(|value| value == "0");
+        STATE.store(if off { 2 } else { 1 }, Ordering::Relaxed);
+        !off
+    }
+    match STATE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => read(),
+    }
+}
