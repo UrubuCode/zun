@@ -659,30 +659,6 @@ fn kind_supported(byte: u8) -> bool {
     true
 }
 
-/// The current managed allocation lowering is safe for a non-escaping array
-/// whose only operation is a length query. Mutation, element access, or a
-/// returned reference still requires the interpreter's heap contract.
-fn scalar_array_length_only(
-    instrs: &[zun_il::Instruction],
-    body: &zun_module::MethodBody<'_>,
-) -> bool {
-    body.returns_value
-        && matches!(JitKind::from_byte(body.return_kind), JitKind::Num(kind) if kind.int_parts().is_some())
-        && instrs.iter().all(|instruction| {
-            matches!(
-                instruction.opcode,
-                Opcode::Nop
-                    | Opcode::ConstI32
-                    | Opcode::ConstI64
-                    | Opcode::LoadLocal
-                    | Opcode::StoreLocal
-                    | Opcode::NewArray
-                    | Opcode::ArrayLength
-                    | Opcode::Ret
-            )
-        })
-}
-
 /// Allow a narrow integer array ABI without making general collection code
 /// eligible. The helper is intentionally limited to scalar instructions and
 /// one element access; resizing, iteration, and reference values remain Tier 0.
@@ -872,40 +848,6 @@ fn scalar_bool_array_access_only(
                     | Opcode::ConstF64
                     | Opcode::ConstTrue
                     | Opcode::ConstFalse
-                    | Opcode::UnboxAny
-                    | Opcode::BoxAny
-                    | Opcode::Pop
-                    | Opcode::LoadLocal
-                    | Opcode::StoreLocal
-                    | Opcode::NewArray
-                    | Opcode::LoadArray
-                    | Opcode::StoreArray
-                    | Opcode::ArrayPop
-                    | Opcode::Ret
-            )
-        })
-}
-
-fn scalar_f64_array_access_only(
-    instrs: &[zun_il::Instruction],
-    body: &zun_module::MethodBody<'_>,
-) -> bool {
-    body.returns_value
-        && JitKind::from_byte(body.return_kind) == JitKind::Num(zun_il::NumKind::F64)
-        && instrs.iter().any(|instruction| {
-            matches!(
-                instruction.opcode,
-                Opcode::LoadArray | Opcode::StoreArray | Opcode::ArrayPop
-            )
-        })
-        && instrs.iter().all(|instruction| {
-            matches!(
-                instruction.opcode,
-                Opcode::Nop
-                    | Opcode::ConstI32
-                    | Opcode::ConstI64
-                    | Opcode::ConstF64
-                    | Opcode::Conv
                     | Opcode::UnboxAny
                     | Opcode::BoxAny
                     | Opcode::Pop
@@ -2116,8 +2058,12 @@ fn method_candidate(
     {
         return Err("function value: dynamic indirect call or call returning a function".into());
     }
-    // Array access has stable f64 and narrow u64 scalar ABIs. Keep
-    // reference-valued and general collection consumers in Tier 0.
+    // `LoadArray` and `ArrayPop` carry no element type in the IL: the translator
+    // picks the helper (f64, u64, i32, bool, object, or an `any` carrier) from the
+    // method's *return* kind, so a method that returns nothing, or a kind the
+    // shape predicates below do not vouch for, would read the elements with the
+    // wrong ABI. These two rules are therefore about the element ABI and keep
+    // their return-kind dependence until the IL types the element.
     if instrs.iter().any(|i| i.opcode == Opcode::LoadArray)
         && (!body.returns_value
             || (JitKind::from_byte(body.return_kind) != JitKind::Num(zun_il::NumKind::F64)
@@ -2130,21 +2076,17 @@ fn method_candidate(
                 && !scalar_narrow_array_access_only(&instrs, &body)
                 && !any_array_return_only(&instrs, &body)))
     {
-        return Err("LoadArray shape (array kind / return kind)".into());
+        return Err("LoadArray shape (element ABI follows the return kind)".into());
     }
-    if instrs.iter().any(|i| i.opcode == Opcode::StoreArray)
-        && (!body.returns_value
-            || (JitKind::from_byte(body.return_kind) != JitKind::Num(zun_il::NumKind::F64)
-                && !object_array_access_only(&instrs, &body)
-                && !object_array_stack_only(&instrs, &body)
-                && !scalar_bool_array_access_only(&instrs, &body)
-                && !scalar_u64_array_access_only(&instrs, &body)
-                && !scalar_i64_array_access_only(&instrs, &body)
-                && !scalar_i32_array_access_only(&instrs, &body)
-                && !scalar_narrow_array_access_only(&instrs, &body)))
-    {
-        return Err("StoreArray shape (array kind / return kind)".into());
-    }
+    // `StoreArray` and `NewArray` have no such dependence and so no rule here.
+    // A store picks its helper from the kind of the *value* on the stack (f64,
+    // u64/i64, i32 and the narrow ints, bool, object, or an `any` carrier), and a
+    // value kind the helpers cannot take makes `translate_body` refuse the method
+    // (cached, interpreted), which is the second tier of the usual two-tier "no".
+    // A new array is a stack-mapped managed reference whatever the method returns;
+    // what is done to it is judged by the rules for its consumers. The old rule
+    // keyed both on the return kind (a `void` method with any store, or a method
+    // returning a non-f64 scalar that builds a local array, never compiled).
     if instrs.iter().any(|i| i.opcode == Opcode::ArrayPop)
         && (!body.returns_value
             || (JitKind::from_byte(body.return_kind) != JitKind::Num(zun_il::NumKind::F64)
@@ -2156,21 +2098,6 @@ fn method_candidate(
                 && !object_array_stack_only(&instrs, &body)))
     {
         return Err("ArrayPop shape (array kind / return kind)".into());
-    }
-    if instrs.iter().any(|i| i.opcode == Opcode::NewArray)
-        && !matches!(
-            JitKind::from_byte(body.return_kind),
-            JitKind::Object | JitKind::Array
-        )
-        && !scalar_bool_array_access_only(&instrs, &body)
-        && !scalar_u64_array_access_only(&instrs, &body)
-        && !scalar_i32_array_access_only(&instrs, &body)
-        && !scalar_narrow_array_access_only(&instrs, &body)
-        && !scalar_i64_array_access_only(&instrs, &body)
-        && !scalar_f64_array_access_only(&instrs, &body)
-        && !scalar_array_length_only(&instrs, &body)
-    {
-        return Err("NewArray shape (array kind / return kind)".into());
     }
     // Reject methods whose field/newobj operands touch non-JIT types.
     if let Some(i) = instrs.iter().find(|i| !instr_fields_ok(module, i)) {

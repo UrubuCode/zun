@@ -355,17 +355,22 @@ fn map_and_set_for_of_preserve_interpreter_fallback_boundary() {
 }
 
 #[test]
-fn symbol_iterator_calls_preserve_interpreter_fallback_boundary() {
+fn symbol_iterator_calls_agree_between_tiers() {
+    // This test used to assert that the method stays interpreted, with the
+    // message "Symbol.iterator requires Tier 0 fallback". That was never what
+    // kept it out: the refusal came from the `NewArray` return-kind rule, which
+    // refused *any* method building a local array unless it returned a
+    // reference. `Symbol.iterator` itself lowers to a call the bridge handles,
+    // so with that rule gone the method compiles -- and must then agree with
+    // Tier 0, which is what this asserts. Two `next` calls, so agreement is on
+    // the iterator's progress and not on a single value.
     let module = compile(
-        "import { arrayIteratorNext } from \"zun:core\"; function main(): number { let values = new Array(1); values[0] = 42.0; let iterator = values[Symbol.iterator](); return arrayIteratorNext(iterator) as number; }",
+        "import { arrayIteratorNext } from \"zun:core\"; function main(): number { let values = new Array(3); values[0] = 42.0; values[1] = 7.0; values[2] = 1.0; let iterator = values[Symbol.iterator](); let first = arrayIteratorNext(iterator) as number; let second = arrayIteratorNext(iterator) as number; return first * 100.0 + second; }",
     );
     let entry = module.entry_point.expect("entry point").rid();
-    let jit = zun_codegen::Jit::new(&module).expect("jit builds");
-    assert!(
-        !jit.is_compiled(entry),
-        "Symbol.iterator requires Tier 0 fallback"
-    );
-    assert!(matches!(interp_entry(&module), Value::Float(42.0, _)));
+    let jit = zun_codegen::Jit::compile(&module).expect("jit compiles");
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "Symbol.iterator");
+    assert!(matches!(interp_entry(&module), Value::Float(4207.0, _)));
 }
 
 #[test]

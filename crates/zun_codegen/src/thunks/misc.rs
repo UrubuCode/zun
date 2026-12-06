@@ -139,69 +139,85 @@ pub extern "C" fn zun_jit_array_load_object(address: i64, index: i64) -> i64 {
     })
 }
 
-/// Store a numeric array element without allocating or collecting.
+/// Store one element the way Tier 0's `StoreArray` does: a write at or past the
+/// end extends the array and leaves the gap as holes (JS semantics), instead of
+/// being refused. Every typed store thunk funnels through here so the compiled
+/// store cannot disagree with the interpreter about the array's length.
+///
+/// A negative index is refused (Tier 0 treats it as malformed IL). Integrity
+/// (`freeze`/`seal`) is not consulted here: Tier 0 raises a `TypeError`, which
+/// this channel cannot signal, and `eligible::may_raise_unsignalled` keeps such a
+/// store out of any protected region.
 #[inline]
-pub extern "C" fn zun_jit_array_store_f64(address: i64, index: i64, value: f64) -> i32 {
+fn store_element(address: i64, index: i64, value: zun_core::Any) -> i32 {
     if index < 0 {
         return 0;
     }
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    let index = index as usize;
+    // An in-range write is the common case and costs one lookup; only a write at
+    // or past the end pays for the extension, kept out of line.
     zun_gc::with_current_heap_mut(|heap| {
-        heap.array_set(object, index as usize, zun_core::Any::float(value))
-            .is_some() as i32
+        if heap.array_set(object, index, value).is_some() {
+            1
+        } else {
+            store_element_extending(heap, object, index, value)
+        }
     })
+}
+
+/// The write the array's current length refused: extend, fill the gap with holes,
+/// then store, exactly as Tier 0's `StoreArray` does.
+#[cold]
+#[inline(never)]
+fn store_element_extending(
+    heap: &mut zun_gc::Heap,
+    object: zun_gc::Obj,
+    index: usize,
+    value: zun_core::Any,
+) -> i32 {
+    let Some(len) = heap.array_len(object) else {
+        return 0;
+    };
+    if index >= len {
+        heap.array_resize(object, index + 1);
+        for gap in len..index {
+            heap.array_set(object, gap, zun_core::Any::hole());
+        }
+    }
+    heap.array_set(object, index, value).is_some() as i32
+}
+
+/// Store a numeric array element without allocating or collecting.
+#[inline]
+pub extern "C" fn zun_jit_array_store_f64(address: i64, index: i64, value: f64) -> i32 {
+    store_element(address, index, zun_core::Any::float(value))
 }
 
 /// Store an unsigned 64-bit array element for the narrow typed-array ABI.
 #[inline]
 pub extern "C" fn zun_jit_array_store_u64(address: i64, index: i64, value: i64) -> i32 {
-    if index < 0 {
-        return 0;
-    }
-    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    zun_gc::with_current_heap_mut(|heap| {
-        heap.array_set(object, index as usize, zun_core::Any::int(value))
-            .is_some() as i32
-    })
+    store_element(address, index, zun_core::Any::int(value))
 }
 
 pub extern "C" fn zun_jit_array_store_i32(address: i64, index: i64, value: i32) -> i32 {
-    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    zun_gc::with_current_heap_mut(|heap| {
-        heap.array_set(object, index as usize, zun_core::Any::int(value as i64))
-            .is_some() as i32
-    })
+    store_element(address, index, zun_core::Any::int(value as i64))
 }
 
 /// Store a boolean dynamic-array element through the narrow i32 JIT ABI.
 #[inline]
 pub extern "C" fn zun_jit_array_store_bool(address: i64, index: i64, value: i32) -> i32 {
-    if index < 0 {
-        return 0;
-    }
-    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    zun_gc::with_current_heap_mut(|heap| {
-        heap.array_set(object, index as usize, zun_core::Any::bool(value != 0))
-            .is_some() as i32
-    })
+    store_element(address, index, zun_core::Any::bool(value != 0))
 }
 
 /// Store an object-valued dynamic array element and apply the write barrier.
+/// A null reference is stored as `null`, as Tier 0 boxes it, not skipped.
 #[inline]
 pub extern "C" fn zun_jit_array_store_object(address: i64, index: i64, value: i64) -> i32 {
-    if index < 0 || value == 0 {
-        return 0;
+    if value == 0 {
+        return store_element(address, index, zun_core::Any::null());
     }
-    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    let child = unsafe { zun_gc::Obj::from_addr(value as *mut u64) };
-    zun_gc::with_current_heap_mut(|heap| {
-        heap.array_set(
-            object,
-            index as usize,
-            zun_core::Any::object(child.addr() as usize),
-        )
-        .is_some() as i32
-    })
+    store_element(address, index, zun_core::Any::object(value as usize))
 }
 
 /// Store a managed object field and run the generational write barrier.
@@ -354,16 +370,10 @@ pub unsafe extern "C" fn zun_jit_array_load_any(
 /// the dynamic ABI explicit while leaving aggregate stack lowering gated.
 #[inline]
 pub extern "C" fn zun_jit_array_store_any(address: i64, index: i64, tag: u64, payload: u64) -> i32 {
-    if index < 0 {
-        return 0;
-    }
     let Some(value) = zun_core::Any::from_raw_parts(tag as u8, payload) else {
         return 0;
     };
-    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    zun_gc::with_current_heap_mut(|heap| {
-        heap.array_set(object, index as usize, value).is_some() as i32
-    })
+    store_element(address, index, value)
 }
 #[inline]
 pub extern "C" fn zun_jit_date_is_valid(millis: i64) -> i32 {
