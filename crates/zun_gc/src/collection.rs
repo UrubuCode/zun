@@ -517,6 +517,7 @@ impl Heap {
         // Every survivor of any collection is old afterwards, so no old-to-young
         // edge can exist: the set starts over empty.
         self.remembered_set.clear();
+        self.last_remembered = 0;
         // Nor is any young object left, wherever its storage is.
         self.young_outside_nursery = false;
         if young_only {

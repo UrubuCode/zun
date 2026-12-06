@@ -391,6 +391,19 @@ pub struct Heap {
     /// object that can be old must reach [`Heap::write_barrier`]. Every
     /// survivor of a collection is old, so the set is empty after each one.
     remembered_set: HashSet<usize>,
+    /// The owner `remember_owner` last confirmed to be in `remembered_set`, or 0
+    /// (never an object address).
+    ///
+    /// Invariant: it is 0 or a member of `remembered_set`, so a hit needs no
+    /// probe. The set loses or re-keys members in exactly two places, and each
+    /// resets this: `clear` at the end of every collection (collection.rs) and
+    /// the address remap after a relocation (`rewrite_runtime_references_impl`).
+    /// Inserting only adds members. The one `remove` (in `remember_owner`)
+    /// takes back an address that was just inserted and never cached. An
+    /// address can only be freed or reused by a collection, and every
+    /// collection clears the set, so a cached address cannot come to name a
+    /// different object than the one that was remembered.
+    last_remembered: usize,
     /// Indices of the records whose storage is, or may still be, nursery
     /// storage: every young record, plus old ones a non-moving collection
     /// promoted in place. A young collection visits these and nothing else.
@@ -1423,6 +1436,7 @@ impl Heap {
             .iter()
             .map(|&address| map(address))
             .collect();
+        self.last_remembered = 0;
 
         let promises = std::mem::take(&mut self.promises);
         let mut mapped_promises = HashMap::with_capacity_and_hasher(promises.len(), Default::default());
@@ -1650,12 +1664,18 @@ impl Heap {
     #[inline(never)]
     fn remember_owner(&mut self, owner: Obj) {
         let address = owner.addr() as usize;
-        if self.remembered_set.contains(&address) {
+        if address == self.last_remembered {
             return;
         }
+        if self.remembered_set.contains(&address) {
+            self.last_remembered = address;
+            return;
+        }
+        // A new owner: the record check keeps a dead or non-object address out.
         if let Some(index) = self.addr_index.get(address) {
             if self.records[index].alive {
                 self.remembered_set.insert(address);
+                self.last_remembered = address;
             }
         }
     }

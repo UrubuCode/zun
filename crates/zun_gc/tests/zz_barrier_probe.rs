@@ -247,3 +247,54 @@ fn what_a_write_barrier_costs() {
         );
     }
 }
+
+/// The remembered case again, but with `owners` distinct old owners stored into
+/// round-robin. `owners == 1` is the single-owner loop above (a hit every
+/// time); larger counts are the "initialize many objects, one store each" shape,
+/// where a one-entry owner cache never hits.
+fn real_owners(owners: usize, is_reference: bool) -> Duration {
+    let mut heap = zun_gc::Heap::new();
+    let mut roots: Vec<_> = (0..owners)
+        .map(|_| heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1))
+        .collect();
+    unsafe { heap.collect_young_evacuating(&mut roots, &no_refs, &mut |_| {}) };
+    fill(&mut heap, 8);
+    let a = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+    let b = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+    let values = [a.addr() as u64, b.addr() as u64];
+    let is_reference = black_box(is_reference);
+    let start = Instant::now();
+    for i in 0..N {
+        let owner = roots[black_box(i % owners)];
+        heap.store_field(owner, 0, values[i & 1], is_reference);
+    }
+    let elapsed = start.elapsed();
+    let expected = if is_reference { owners } else { 0 };
+    assert_eq!(heap.remembered_set_len(), expected, "the case is not what its name says");
+    elapsed
+}
+
+#[test]
+#[ignore = "measurement, not a gate"]
+fn what_a_remembered_barrier_costs_by_owner_count() {
+    let counts = [1usize, 8, 64, 1024];
+    let mut totals = vec![[Duration::ZERO; 2]; counts.len()];
+    for _ in 0..ROUNDS {
+        for (k, &owners) in counts.iter().enumerate() {
+            totals[k][0] += real_owners(owners, false);
+            totals[k][1] += real_owners(owners, true);
+        }
+    }
+    let fast = zun_gc::fast_barrier_enabled();
+    println!(
+        "-- old owner, young child, N distinct owners round-robin (fast barrier {})",
+        if fast { "ON" } else { "OFF (record path)" }
+    );
+    for (k, &owners) in counts.iter().enumerate() {
+        let (store, both) = (ns(totals[k][0]), ns(totals[k][1]));
+        println!(
+            "   {owners:>5} owner(s): store {store:.2}  store+barrier {both:.2}  barrier {:.2} ns",
+            both - store
+        );
+    }
+}

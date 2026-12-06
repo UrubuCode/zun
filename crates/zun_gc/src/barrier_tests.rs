@@ -540,3 +540,35 @@ fn the_fast_barrier_agrees_with_the_record_barrier_on_a_plain_young_owner() {
     heap.store_field(owner, 0, child.addr() as u64, true);
     assert_eq!(heap.remembered_set_len(), 1);
 }
+
+#[test]
+fn the_last_owner_cache_does_not_outlive_the_collection_that_clears_the_set() {
+    // `remember_owner` answers a repeat of the last owner from one cached
+    // address. A collection empties the remembered set, so the cache must go
+    // with it: otherwise the next young child stored into the same old owner
+    // is skipped, and a young collection frees a child only the owner reaches.
+    let mut heap = Heap::new();
+    heap.set_verify_barriers(true);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
+    let owner = tenure(&mut heap, owner);
+
+    let first = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
+    heap.store_field(owner, 0, first.addr() as u64, true);
+    assert_eq!(heap.remembered_set_len(), 1);
+    // Repeating the store takes the cached path and changes nothing.
+    heap.store_field(owner, 0, first.addr() as u64, true);
+    assert_eq!(heap.remembered_set_len(), 1);
+
+    // The owner is a root, so it stays at its address; the set is emptied.
+    let mut roots = [owner];
+    unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
+    let owner = roots[0];
+    assert_eq!(heap.remembered_set_len(), 0);
+
+    // The same old owner again, now with a different young child.
+    let second = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
+    heap.store_field(owner, 0, second.addr() as u64, true);
+    assert_eq!(heap.remembered_set_len(), 1, "the stale cache skipped the store");
+    assert!(heap.unremembered_old_to_young_edges(&layout).is_empty());
+    child_survives_a_young_evacuation(&mut heap, owner);
+}

@@ -35,6 +35,7 @@ impl Heap {
             addr_index: _,
             next_identity_hash: _,
             remembered_set: _,
+            last_remembered: _,
             nursery_records: _,
             nursery_pinned: _,
             young_outside_nursery: _,
