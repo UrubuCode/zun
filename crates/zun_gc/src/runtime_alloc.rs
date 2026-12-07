@@ -1,8 +1,8 @@
 //! C ABI allocation entry points used by generated native code.
 
 use super::{
-    append_native_roots, with_active_stack_map_registry, with_current_heap_mut, Heap,
-    SuspendedFrameScope,
+    append_native_roots, current_heap_ptr, with_active_stack_map_registry,
+    with_current_heap_mut, Heap, SuspendedFrameScope,
 };
 
 /// Allocate through a raw `Heap` pointer for the `newobj` runtime call.
@@ -39,19 +39,55 @@ pub unsafe extern "C" fn zun_rt_alloc(
     // Fast path: one thread-local lookup. Allocation count is a coarse fallback
     // cadence; the nursery budget is the actual generational trigger. Large
     // objects can exhaust that budget in a single call, so do not wait for the
-    // count-based cadence in that case. Publishing the safepoint (below) is only
-    // needed when a collection can actually run.
-    let fast = with_current_heap_mut(|heap| {
-        if heap.native_allocation_due() || heap.nursery_collection_due() {
-            None
-        } else {
-            Some(heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr())
+    // count-based cadence in that case. Publishing the safepoint (in the slow
+    // path) is only needed when a collection can actually run.
+    //
+    // Nothing is called here except in tail position, and both callees are
+    // `extern "C"`, which cannot unwind into this function. The collecting path
+    // used to be this function's own body, and its frame (eight saved
+    // registers, 296 bytes of locals, an unwind-state store) was set up and torn
+    // down around every allocation that never collected.
+    if let Some(heap) = current_heap_ptr() {
+        // SAFETY: `HeapScope` keeps the registered heap valid on this thread.
+        let due = {
+            let heap = unsafe { &mut *heap };
+            heap.native_allocation_due() || heap.nursery_collection_due()
+        };
+        if !due {
+            return unsafe { alloc_typed_instance(heap, type_rid, field_count) };
         }
-    });
-    if let Some(address) = fast {
-        return address;
     }
+    unsafe { zun_rt_alloc_collecting(type_rid, field_count, caller_sp, caller_fp) }
+}
 
+/// The allocation itself, as a call that cannot unwind into its caller.
+///
+/// # Safety
+/// `heap` must be a valid pointer to a live `Heap`.
+#[inline(never)]
+unsafe extern "C" fn alloc_typed_instance(
+    heap: *mut Heap,
+    type_rid: u32,
+    field_count: usize,
+) -> *mut u64 {
+    // SAFETY: the caller guarantees `heap` is a live Heap.
+    let heap = unsafe { &mut *heap };
+    heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr()
+}
+
+/// `zun_rt_alloc` once a collection is due (the cadence has already been
+/// advanced by the caller), or with no heap registered, which panics here.
+///
+/// # Safety
+/// As [`zun_rt_alloc`].
+#[cold]
+#[inline(never)]
+unsafe extern "C" fn zun_rt_alloc_collecting(
+    type_rid: u32,
+    field_count: usize,
+    caller_sp: usize,
+    caller_fp: usize,
+) -> *mut u64 {
     let has_activation = with_active_stack_map_registry(|registry| registry.is_some());
     if !has_activation {
         return with_current_heap_mut(|heap| heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr());
