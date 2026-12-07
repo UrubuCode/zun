@@ -1064,7 +1064,12 @@ fn non_overridden_virtual_call_is_jit_eligible() {
 /// is f64 arithmetic: no element-width wraparound, no integer division.
 #[test]
 fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
-    let cases: [(&str, f64); 10] = [
+    let cases: [(&str, f64); 15] = [
+        ("m.size / 2", 1.5),
+        ("xs.push(40, 50) / 2", 2.5),
+        ("xs.unshift(5, 6) / 2", 2.5),
+        ("Buffer.alloc(10).length / 4", 2.5),
+        ("xs.toSpliced(m.size - 2, 1).length", 2.0),
         ("u8.findIndex((v: any) => v > 999) / 2", -0.5),
         ("\"hello world\".indexOf(\"zz\") / 2", -0.5),
         ("\"hello world\".indexOf(\"zz\") * 1.5", -1.5),
@@ -1079,6 +1084,8 @@ fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
     for (expr, expected) in cases {
         let src = format!(
             "function main(): number {{ \
+               const m = new Map<number, number>(); m.set(1, 1); m.set(2, 2); m.set(3, 3); \
+               const xs = [10, 20, 30]; \
                const u8 = new Uint8Array(2); u8[0] = 200; u8[1] = 100; \
                const u32 = new Uint32Array(1); u32[0] = 4294967295; \
                const i8 = new Int8Array(1); i8[0] = -5; \

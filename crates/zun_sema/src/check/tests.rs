@@ -1238,3 +1238,30 @@ fn string_index_of_narrows_into_an_integer_slot() {
     let body = format!("{:?}", hir.functions[0].body);
     assert!(body.contains("Convert"), "{body}");
 }
+
+#[test]
+fn collection_size_and_array_push_are_numbers_in_arithmetic() {
+    check_ok("function f(m: Map<string, number>): number { return m.size / 2; }");
+    check_ok("function f(s: Set<number>): number { return s.size / 2; }");
+    check_ok("function f(xs: number[]): number { return xs.push(1) / 2; }");
+    check_ok("function f(xs: number[]): number { return xs.push(1, 2) / 2; }");
+    check_ok("function f(xs: number[]): number { return xs.unshift(1) / 2; }");
+    check_ok("function f(b: Buffer): number { return b.length / 4; }");
+}
+
+#[test]
+fn collection_size_narrows_into_an_integer_slot() {
+    let hir = check_ok("function f(m: Map<string, number>) { let k: u64 = m.size; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(!body.contains("Convert"), "narrowing must drop the widening: {body}");
+    let hir = check_ok("function f(m: Map<string, number>) { let k = m.size / 2; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(body.contains("Convert"), "{body}");
+}
+
+#[test]
+fn array_to_spliced_accepts_a_number_bound() {
+    check_ok("function f(xs: number[], n: number): number[] { return xs.toSpliced(n, 1); }");
+    check_ok("function f(xs: number[], n: number): number[] { return xs.toSpliced(1, n); }");
+    check_ok("function f(xs: number[]): number[] { return xs.toSpliced(1, 1); }");
+}

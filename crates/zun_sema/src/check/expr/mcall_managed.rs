@@ -474,12 +474,13 @@ impl Checker<'_> {
 /// Whether the native `native_name` yields a JS `number` although its ABI
 /// return type is a sized integer (PLAN.md section 2.1). An explicit allow-list
 /// keyed on the native name: `Str.indexOf`/`lastIndexOf` (I32) and the array
-/// `findIndex`/`findLastIndex` natives. Length-like and code-unit results are
-/// deliberately absent; they belong to later stages.
+/// `findIndex`/`findLastIndex` natives, `unshift`, and the `Map`/`Set` `size`
+/// natives. String and array `length` and code-unit results are deliberately
+/// absent; they belong to later stages.
 fn returns_js_number(receiver_is_string: bool, native_name: &str) -> bool {
     match native_name {
         "indexOf" | "lastIndexOf" => receiver_is_string,
-        "arrayFindIndex" | "arrayFindLastIndex" => true,
+        "arrayFindIndex" | "arrayFindLastIndex" | "arrayUnshift" | "mapSize" | "setSize" => true,
         _ => false,
     }
 }

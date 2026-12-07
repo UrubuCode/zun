@@ -140,7 +140,7 @@ impl Checker<'_> {
                     span,
                 };
             }
-            return Ok(hir::Expr {
+            return Ok(widen_js_number(hir::Expr {
                 kind: hir::ExprKind::Sequence {
                     effect: Box::new(hir::Expr {
                         kind: hir::ExprKind::Assign {
@@ -154,7 +154,7 @@ impl Checker<'_> {
                 },
                 ty: Ty::Int(IntKind::U64),
                 span,
-            });
+            }));
         }
         // `slice(...args)`: a runtime argument list.
         if receiver.ty == Ty::Array
@@ -337,7 +337,7 @@ impl Checker<'_> {
                         span,
                     };
                 }
-                return Ok(hir::Expr {
+                return Ok(widen_js_number(hir::Expr {
                     kind: hir::ExprKind::Sequence {
                         effect: Box::new(hir::Expr {
                             kind: hir::ExprKind::Assign {
@@ -351,21 +351,21 @@ impl Checker<'_> {
                     },
                     ty: Ty::Int(IntKind::U64),
                     span,
-                });
+                }));
             }
             if args.len() != 1 {
                 self.error(span, "Array.push expects one argument");
                 return Ok(self.poison(span));
             }
             let value = self.check_expr(cx, &args[0]);
-            return Ok(hir::Expr {
+            return Ok(widen_js_number(hir::Expr {
                 kind: hir::ExprKind::ArrayPush {
                     object: Box::new(receiver),
                     value: Box::new(value),
                 },
                 ty: Ty::Int(IntKind::U64),
                 span,
-            });
+            }));
         }
         Err(receiver)
     }
@@ -580,7 +580,24 @@ impl Checker<'_> {
             // `toSpliced(start, deleteCount, ...items)`: a copy with the
             // splice applied, mirroring `splice`'s index resolution but
             // leaving the receiver untouched.
-            if args.len() < 2 || args.iter().any(|a| matches!(a, ast::Expr::Spread { .. })) {
+            // Statically integer bounds take the fixed-arity native; anything
+            // else (`number`, dynamic, missing, spread) takes the runtime
+            // argument list, exactly as `splice` does.
+            let mut bounds: Option<(hir::Expr, hir::Expr)> = None;
+            if args.len() >= 2 && !args.iter().any(|a| matches!(a, ast::Expr::Spread { .. })) {
+                let mut start = self.check_expr(cx, &args[0]);
+                coerce_numeric_literal(&mut start, Ty::Int(IntKind::U64));
+                let mut delete_count = self.check_expr(cx, &args[1]);
+                coerce_numeric_literal(&mut delete_count, Ty::Int(IntKind::U64));
+                let static_ints = (start.ty.is_error()
+                    || self.is_assignable(start.ty, Ty::Int(IntKind::U64)))
+                    && (delete_count.ty.is_error()
+                        || self.is_assignable(delete_count.ty, Ty::Int(IntKind::U64)));
+                if static_ints {
+                    bounds = Some((start, delete_count));
+                }
+            }
+            let Some((start, delete_count)) = bounds else {
                 // A runtime argument list: splice a copy with JS clamping.
                 let elements = args
                     .iter()
@@ -650,22 +667,7 @@ impl Checker<'_> {
                     ty: Ty::Array,
                     span,
                 });
-            }
-            let mut start = self.check_expr(cx, &args[0]);
-            coerce_numeric_literal(&mut start, Ty::Int(IntKind::U64));
-            if !start.ty.is_error() && !self.is_assignable(start.ty, Ty::Int(IntKind::U64)) {
-                self.error(start.span, "`Array.toSpliced` start must be an integer");
-            }
-            let mut delete_count = self.check_expr(cx, &args[1]);
-            coerce_numeric_literal(&mut delete_count, Ty::Int(IntKind::U64));
-            if !delete_count.ty.is_error()
-                && !self.is_assignable(delete_count.ty, Ty::Int(IntKind::U64))
-            {
-                self.error(
-                    delete_count.span,
-                    "`Array.toSpliced` deleteCount must be an integer",
-                );
-            }
+            };
             let items: Vec<Option<hir::Expr>> = args[2..]
                 .iter()
                 .map(|item| Some(self.check_expr(cx, item)))

@@ -767,14 +767,14 @@ impl Checker<'_> {
             if fname == "length" {
                 if let Some((native, ret, _)) = crate::typed_arrays::method(kind, "length") {
                     if let Some((id, _)) = zun_natives::resolve("buffer", native) {
-                        return Ok(hir::Expr {
+                        return Ok(widen_js_number(hir::Expr {
                             kind: hir::ExprKind::CallBuiltin {
                                 id,
                                 args: vec![object],
                             },
                             ty: ret,
                             span,
-                        });
+                        }));
                     }
                 }
             }
@@ -796,14 +796,14 @@ impl Checker<'_> {
                     self.error(span, format!("missing intrinsic `{native}`"));
                     return Ok(self.poison(span));
                 };
-                return Ok(hir::Expr {
+                return Ok(widen_js_number(hir::Expr {
                     kind: hir::ExprKind::CallBuiltin {
                         id,
                         args: vec![object],
                     },
                     ty: Ty::Int(IntKind::U64),
                     span,
-                });
+                }));
             }
         }
         Err(object)
