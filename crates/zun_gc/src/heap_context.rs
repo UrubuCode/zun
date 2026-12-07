@@ -56,13 +56,35 @@ pub fn static_table_cell_addr() -> u64 {
     CURRENT_STATICS.with(|cell| cell.as_ptr() as u64)
 }
 
+
+/// Run `f` on the thread's current heap.
+///
+/// Inlined unconditionally. Without this the compiler leaves one out-of-line
+/// instance per closure type -- 877 of them in the shipped binary -- and each
+/// one costs a second call, a five-register frame, and the arguments spilled
+/// and reloaded through memory on top of the work the thunk came to do. That
+/// wrapper is about 1.0-1.7 ns of every reference store. The body is three
+/// instructions once the panic is out of line, so inlining it leaves less code
+/// at the call site than the call sequence it replaces.
+#[inline(always)]
 pub fn with_current_heap_mut<R>(f: impl FnOnce(&mut Heap) -> R) -> R {
     let ptr = CURRENT_HEAP.with(|cell| cell.get());
-    assert!(!ptr.is_null(), "no current heap registered");
+    if ptr.is_null() {
+        no_current_heap();
+    }
     // SAFETY: HeapScope keeps the pointer valid for this thread.
     f(unsafe { &mut *ptr })
 }
 
+/// Kept out of line so that inlining the accessors above does not copy the
+/// panic into every one of their call sites.
+#[cold]
+#[inline(never)]
+fn no_current_heap() -> ! {
+    panic!("no current heap registered");
+}
+
+#[inline(always)]
 pub fn with_current_heap<R>(f: impl FnOnce(&Heap) -> R) -> R {
     with_current_heap_mut(|heap| f(heap))
 }
