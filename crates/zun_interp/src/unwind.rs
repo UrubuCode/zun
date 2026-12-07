@@ -1,5 +1,6 @@
 //! Exception-region routing for the Tier 0 interpreter.
 
+use super::stack::push;
 use super::Interp;
 use crate::value::Value;
 
@@ -47,7 +48,7 @@ pub(crate) fn route_exception(
         return false;
     };
     stack.clear();
-    stack.push(exception.clone());
+    push(stack, exception.clone());
     *pc = handler.handler_start as usize;
     true
 }

@@ -110,7 +110,7 @@ pub use runner::{
 };
 use stack::{
     bin_float, bin_int, bin_int_minmax, bin_int_pow, bin_int_shift, bin_int_signed_aware, cmp,
-    compare, convert, js_max, js_min, js_round, js_sign, pop, pop_n, un_float, un_int_bits,
+    compare, convert, js_max, js_min, js_round, js_sign, pop, pop_n, push, un_float, un_int_bits,
     underflow, Ordering, ShiftOp,
 };
 use state::{ExecutionFrame, ExecutionOutcome, Interp, RootLink};
@@ -670,7 +670,7 @@ impl Interp<'_> {
                     })
                     .or_else(|| self.static_inherited_read(owner, field))
                     .unwrap_or(Value::Void);
-                    stack.push(value);
+                    push(stack, value);
                 }
                 Opcode::StoreStatic => {
                     let (owner, field) = self.static_field_key(operand_token(&instr.operand))?;
@@ -683,9 +683,9 @@ impl Interp<'_> {
                             heap.static_set(owner, field, any);
                         }
                     });
-                    stack.push(value);
+                    push(stack, value);
                 }
-                Opcode::ConstF64 => stack.push(Value::Float(
+                Opcode::ConstF64 => push(stack, Value::Float(
                     operand_f64(&instr.operand),
                     zun_il::NumKind::F64,
                 )),
@@ -696,10 +696,10 @@ impl Interp<'_> {
                         .strings
                         .get(zun_metadata::StringIndex(idx))
                         .into();
-                    stack.push(Value::Str(s));
+                    push(stack, Value::Str(s));
                 }
-                Opcode::ConstTrue => stack.push(Value::Bool(true)),
-                Opcode::ConstFalse => stack.push(Value::Bool(false)),
+                Opcode::ConstTrue => push(stack, Value::Bool(true)),
+                Opcode::ConstFalse => push(stack, Value::Bool(false)),
                 Opcode::LoadFunction => {
                     let token = match instr.operand {
                         Operand::Token(token)
@@ -720,7 +720,7 @@ impl Interp<'_> {
                     {
                         return Err(RunError::BadToken);
                     }
-                    stack.push(Value::Function(zun_core::FunctionHandle::new(rid, None)));
+                    push(stack, Value::Function(zun_core::FunctionHandle::new(rid, None)));
                 }
                 Opcode::MakeClosure => {
                     let token = match instr.operand {
@@ -746,7 +746,7 @@ impl Interp<'_> {
                     let Value::Object(environment) = environment else {
                         return Err(RunError::BadToken);
                     };
-                    stack.push(Value::Function(zun_core::FunctionHandle::new(
+                    push(stack, Value::Function(zun_core::FunctionHandle::new(
                         rid,
                         Some(environment.addr() as usize),
                     )));
@@ -757,11 +757,11 @@ impl Interp<'_> {
                     // function value (a null-sentinel default check, for one,
                     // only needs to see that it is not null).
                     if matches!(value, Value::Function(_)) {
-                        stack.push(value);
+                        push(stack, value);
                     } else {
                         let any = zun_gc::with_current_heap_mut(|heap| value.box_any(heap))
                             .ok_or(RunError::BadToken)?;
-                        stack.push(Value::Any(any));
+                        push(stack, Value::Any(any));
                     }
                 }
                 Opcode::UnboxAny => {
@@ -770,12 +770,12 @@ impl Interp<'_> {
                         let value =
                             zun_gc::with_current_heap(|heap| value::Value::unbox_any(any, heap))
                                 .ok_or(RunError::BadToken)?;
-                        stack.push(value);
+                        push(stack, value);
                     } else {
                         // Array slots retain the tagged runtime value directly;
                         // an explicit numeric cast must accept that representation
                         // as well as a heap-backed `Any` box.
-                        stack.push(value);
+                        push(stack, value);
                     }
                 }
                 Opcode::CastClass => {
@@ -786,11 +786,11 @@ impl Interp<'_> {
                 }
                 Opcode::NewDynamic => {
                     let object = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
-                    stack.push(Value::Object(object));
+                    push(stack, Value::Object(object));
                 }
                 Opcode::RealmGlobal => {
                     let object = zun_gc::with_current_heap_mut(|heap| heap.global_object());
-                    stack.push(Value::Object(object));
+                    push(stack, Value::Object(object));
                 }
                 Opcode::LoadDynamic
                 | Opcode::StoreDynamic
@@ -848,14 +848,14 @@ impl Interp<'_> {
                     }
                     let array =
                         zun_gc::with_current_heap_mut(|heap| heap.alloc_array(length as usize));
-                    stack.push(Value::Object(array));
+                    push(stack, Value::Object(array));
                 }
                 Opcode::LoadArray => {
                     let index = pop(stack)?.as_int();
                     let array = pop(stack)?.as_object();
                     if index < 0 {
                         // A negative index reads `undefined`, as in JS.
-                        stack.push(Value::Void);
+                        push(stack, Value::Void);
                         continue;
                     }
                     // Reading past the end answers `undefined`, as in JS.
@@ -864,7 +864,7 @@ impl Interp<'_> {
                             .is_some_and(|len| (index as usize) >= len)
                     });
                     if past_end {
-                        stack.push(Value::Void);
+                        push(stack, Value::Void);
                         continue;
                     }
                     let value = zun_gc::with_current_heap(|heap| {
@@ -872,7 +872,7 @@ impl Interp<'_> {
                             .and_then(|any| value::Value::unbox_any(any, heap))
                     })
                     .ok_or(RunError::BadToken)?;
-                    stack.push(value);
+                    push(stack, value);
                 }
                 Opcode::StoreArray => {
                     let value = pop(stack)?;
@@ -912,7 +912,7 @@ impl Interp<'_> {
                         heap.array_set(array, index as usize, any)
                     })
                     .ok_or(RunError::BadToken)?;
-                    stack.push(value);
+                    push(stack, value);
                 }
                 Opcode::ArrayLength => {
                     let array = pop(stack)?.as_object();
@@ -924,13 +924,13 @@ impl Interp<'_> {
                             .or_else(|| heap.array_len(array))
                     })
                     .ok_or(RunError::BadToken)?;
-                    stack.push(Value::Int(length as i64, zun_il::NumKind::U64));
+                    push(stack, Value::Int(length as i64, zun_il::NumKind::U64));
                 }
                 Opcode::ArrayPop => {
                     let array = pop(stack)?.as_object();
                     // `pop()` on an empty array answers `undefined`.
                     if zun_gc::with_current_heap(|heap| heap.array_len(array)) == Some(0) {
-                        stack.push(Value::Void);
+                        push(stack, Value::Void);
                         continue;
                     }
                     if zun_gc::with_current_heap(|heap| heap.array_len(array)) != Some(0) {
@@ -945,7 +945,7 @@ impl Interp<'_> {
                             .and_then(|any| value::Value::unbox_any(any, heap))
                     })
                     .ok_or(RunError::BadToken)?;
-                    stack.push(value);
+                    push(stack, value);
                 }
                 Opcode::ArrayPush => {
                     let value = pop(stack)?;
@@ -966,9 +966,9 @@ impl Interp<'_> {
                     .ok_or(RunError::BadToken)?;
                     let length = zun_gc::with_current_heap_mut(|heap| heap.array_push(array, any))
                         .ok_or(RunError::BadToken)?;
-                    stack.push(Value::Int(length as i64, zun_il::NumKind::U64));
+                    push(stack, Value::Int(length as i64, zun_il::NumKind::U64));
                 }
-                Opcode::LoadLocal => stack.push(locals[operand_local(&instr.operand)].clone()),
+                Opcode::LoadLocal => push(stack, locals[operand_local(&instr.operand)].clone()),
                 Opcode::StoreLocal => {
                     let v = pop(stack)?;
                     locals[operand_local(&instr.operand)] = v;
@@ -978,7 +978,7 @@ impl Interp<'_> {
                 }
                 Opcode::Dup => {
                     let top = stack.last().cloned().ok_or_else(underflow)?;
-                    stack.push(top);
+                    push(stack, top);
                 }
                 // `+` concatenates when either operand is a string, even in a
                 // slot the compiler typed `number`: `(f as any)("7", 1)` must
@@ -999,7 +999,7 @@ impl Interp<'_> {
                                 other => other.display().into(),
                             }
                         };
-                        stack.push(Value::Str(text(&a).concat(&text(&b))));
+                        push(stack, Value::Str(text(&a).concat(&text(&b))));
                     } else {
                         bin_float(stack, |a, b| a + b)?;
                     }
@@ -1040,11 +1040,11 @@ impl Interp<'_> {
                 // comes from the operands (which sema guarantees match) and the
                 // value wraps to that width. A future typed-stack JIT will
                 // specialize these by stack type (PLAN.md §4.2).
-                Opcode::ConstI32 => stack.push(Value::Int(
+                Opcode::ConstI32 => push(stack, Value::Int(
                     operand_i32(&instr.operand) as i64,
                     zun_il::NumKind::I32,
                 )),
-                Opcode::ConstI64 => stack.push(Value::Int(
+                Opcode::ConstI64 => push(stack, Value::Int(
                     operand_i64(&instr.operand),
                     zun_il::NumKind::I64,
                 )),
@@ -1056,7 +1056,7 @@ impl Interp<'_> {
                 Opcode::NegI32 => {
                     let v = pop(stack)?;
                     let k = v.int_kind();
-                    stack.push(Value::Int(value::wrap_int(v.as_int().wrapping_neg(), k), k));
+                    push(stack, Value::Int(value::wrap_int(v.as_int().wrapping_neg(), k), k));
                 }
                 // Integer bitwise, shift, and exponent machine ops, width- and
                 // signedness-generic from the operand kind.
@@ -1066,18 +1066,18 @@ impl Interp<'_> {
                 Opcode::NotI32 => {
                     let v = pop(stack)?;
                     let k = v.int_kind();
-                    stack.push(Value::Int(value::wrap_int(!v.as_int(), k), k));
+                    push(stack, Value::Int(value::wrap_int(!v.as_int(), k), k));
                 }
                 Opcode::ShlI32 => bin_int_shift(stack, ShiftOp::Left)?,
                 Opcode::ShrI32 => bin_int_shift(stack, ShiftOp::Right)?,
                 Opcode::UShrI32 => bin_int_shift(stack, ShiftOp::UnsignedRight)?,
                 Opcode::PowI32 => bin_int_pow(stack)?,
-                Opcode::ConstUndef => stack.push(Value::Void),
+                Opcode::ConstUndef => push(stack, Value::Void),
                 Opcode::Conv => {
                     let target = zun_il::NumKind::from_imm(operand_i32(&instr.operand))
                         .ok_or_else(|| RunError::Malformed("bad conv kind".into()))?;
                     let v = pop(stack)?;
-                    stack.push(convert(&v, target)?);
+                    push(stack, convert(&v, target)?);
                 }
                 Opcode::Concat => {
                     let b = pop(stack)?;
@@ -1104,7 +1104,7 @@ impl Interp<'_> {
                             other => other.display().into(),
                         }
                     };
-                    stack.push(Value::Str(text(&a).concat(&text(&b))));
+                    push(stack, Value::Str(text(&a).concat(&text(&b))));
                 }
                 Opcode::CmpEq => {
                     self.unify_constructor_operands(stack);
@@ -1254,7 +1254,7 @@ impl Interp<'_> {
                                     &stack[start..],
                                 ) {
                                     stack.truncate(start);
-                                    stack.push(result?);
+                                    push(stack, result?);
                                     continue;
                                 }
                             }
@@ -1290,7 +1290,7 @@ impl Interp<'_> {
                             }
                             Err(error) => return Err(error),
                         };
-                        stack.push(result);
+                        push(stack, result);
                         continue;
                     }
                     if token.table() != Some(TableKind::MethodDef) {
@@ -1330,7 +1330,7 @@ impl Interp<'_> {
                             ));
                         }
                     };
-                    stack.push(result);
+                    push(stack, result);
                 }
                 Opcode::CallRest => {
                     match self.op_call_rest(
@@ -1436,7 +1436,7 @@ impl Interp<'_> {
                             );
                             match outcome {
                                 Ok(result) => {
-                                    stack.push(result);
+                                    push(stack, result);
                                     continue;
                                 }
                                 Err(RunError::Thrown(exception)) => {
@@ -1475,7 +1475,7 @@ impl Interp<'_> {
                         if self.is_function_constructor(&function) {
                             match self.function_from_strings(args) {
                                 Ok(built) => {
-                                    stack.push(Value::Function(built));
+                                    push(stack, Value::Function(built));
                                     continue;
                                 }
                                 Err(RunError::Thrown(exception)) => {
@@ -1536,7 +1536,7 @@ impl Interp<'_> {
                     };
                     if handle.generator_method().is_some() {
                         let result = self.invoke_function_value(handle, args)?;
-                        stack.push(result);
+                        push(stack, result);
                         continue;
                     }
                     if handle.builtin_method().is_some_and(|kind| kind >= 16) {
@@ -1550,7 +1550,7 @@ impl Interp<'_> {
                         let _native_link = self.publish_native_link(&link);
                         match self.invoke_builtin_with_this(handle, Value::Void, args) {
                             Ok(result) => {
-                                stack.push(result);
+                                push(stack, result);
                                 continue;
                             }
                             Err(RunError::Native(message)) => {
@@ -1577,7 +1577,7 @@ impl Interp<'_> {
                         // A `Promise.withResolvers` settler: settle natively and
                         // push its `undefined` result (no method body to run).
                         let result = self.invoke_promise_settler(promise, mode, args)?;
-                        stack.push(result);
+                        push(stack, result);
                         continue;
                     }
                     // A plain call of a receiver-taking closure value (`const f =
@@ -1607,7 +1607,7 @@ impl Interp<'_> {
                             let _native_link = self.publish_native_link(&link);
                             match self.invoke_function_value(inner, chain_args) {
                                 Ok(result) => {
-                                    stack.push(result);
+                                    push(stack, result);
                                     continue;
                                 }
                                 Err(RunError::Native(message)) => {
@@ -1660,7 +1660,7 @@ impl Interp<'_> {
                                 ));
                             }
                         };
-                        stack.push(result);
+                        push(stack, result);
                         continue;
                     }
                     if !dynamic
@@ -1719,7 +1719,7 @@ impl Interp<'_> {
                         // unrooted and are left stale when the heap moves.
                         let _native_link = self.publish_native_link(&link);
                         let generator = self.create_generator(handle.method_rid(), &call_args)?;
-                        stack.push(generator);
+                        push(stack, generator);
                         continue;
                     }
                     let result =
@@ -1739,7 +1739,7 @@ impl Interp<'_> {
                                 ));
                             }
                         };
-                    stack.push(result);
+                    push(stack, result);
                 }
                 Opcode::CallIndirectRest => {
                     match self.op_call_indirect_rest(
@@ -1832,7 +1832,7 @@ impl Interp<'_> {
                         }
                         obj
                     });
-                    stack.push(Value::Object(obj));
+                    push(stack, Value::Object(obj));
                 }
                 Opcode::LoadField => {
                     let token = operand_token(&instr.operand);
@@ -1912,7 +1912,7 @@ impl Interp<'_> {
                             }
                         },
                     };
-                    stack.push(v);
+                    push(stack, v);
                 }
                 Opcode::StoreField => {
                     let token = operand_token(&instr.operand);
@@ -1975,7 +1975,7 @@ impl Interp<'_> {
                             })
                         }
                     }
-                    stack.push(value);
+                    push(stack, value);
                 }
                 Opcode::CallVirt => {
                     let token = operand_token(&instr.operand);
@@ -2042,7 +2042,7 @@ impl Interp<'_> {
                             ));
                         }
                     };
-                    stack.push(result);
+                    push(stack, result);
                 }
                 Opcode::CallVirtRest => {
                     match self.op_call_virt_rest(
@@ -2111,7 +2111,7 @@ impl Interp<'_> {
                             ));
                         }
                     };
-                    stack.push(result);
+                    push(stack, result);
                 }
                 Opcode::Await => {
                     let promise = pop(stack)?.as_object();
@@ -2120,7 +2120,7 @@ impl Interp<'_> {
                     // already-settled fast path below.
                     self.notice_promise(promise);
                     match settled_await_value(promise) {
-                        Ok(Some(value)) => stack.push(value),
+                        Ok(Some(value)) => push(stack, value),
                         Ok(None) => {
                             let await_pc = (*pc).saturating_sub(size);
                             let mut suspended = ExecutionFrame::new(method_rid, locals.to_vec());
@@ -2160,7 +2160,7 @@ impl Interp<'_> {
                 // an `any` with the `Null` tag. `undefined` is `const.undef`
                 // above and stays a distinct value (`Value::Void`).
                 Opcode::ConstNull => {
-                    stack.push(Value::Null);
+                    push(stack, Value::Null);
                 }
             }
         }

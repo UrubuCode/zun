@@ -75,7 +75,7 @@ pub(crate) fn compare(stack: &mut Vec<Value>, op: Ordering) -> Result<(), RunErr
             )))
         }
     };
-    stack.push(Value::Bool(result));
+    push(stack, Value::Bool(result));
     Ok(())
 }
 
@@ -185,16 +185,54 @@ pub(crate) fn cmp(stack: &mut Vec<Value>, want_equal: bool) -> Result<(), RunErr
         }
         _ => false,
     };
-    stack.push(Value::Bool(equal == want_equal));
+    push(stack, Value::Bool(equal == want_equal));
     Ok(())
 }
 
+/// Kept out of line: it allocates its message, and that allocation is what
+/// would otherwise sit in every `pop` call site.
+#[cold]
+#[inline(never)]
 pub(crate) fn underflow() -> RunError {
     RunError::Malformed("stack underflow".to_string())
 }
 
+#[inline(always)]
 pub(crate) fn pop(stack: &mut Vec<Value>) -> Result<Value, RunError> {
-    stack.pop().ok_or_else(underflow)
+    match stack.pop() {
+        Some(value) => Ok(value),
+        None => Err(underflow()),
+    }
+}
+
+/// Push onto the operand stack.
+///
+/// `Vec::push` is not inlined into the dispatch loop: the compiler leaves one
+/// shared out-of-line copy, and because growing may unwind while the value
+/// still needs dropping, that copy sets up a frame, stores an unwind state and
+/// spills the value through memory before it writes it. That is 4-6% of an
+/// interpreted workload's time for a three-instruction store. Here the write
+/// is inline and only the growth is a call.
+#[inline(always)]
+pub(crate) fn push(stack: &mut Vec<Value>, value: Value) {
+    if stack.len() == stack.capacity() {
+        grow(stack);
+    }
+    let len = stack.len();
+    // SAFETY: `len < capacity` (the check above grew the vector otherwise), so
+    // the slot is allocated and unoccupied; it is initialised before `set_len`
+    // makes it part of the vector.
+    unsafe {
+        std::ptr::write(stack.as_mut_ptr().add(len), value);
+        stack.set_len(len + 1);
+    }
+}
+
+/// Make room for one more value. Out of line so `push` stays a store.
+#[cold]
+#[inline(never)]
+fn grow(stack: &mut Vec<Value>) {
+    stack.reserve(1);
 }
 
 pub(crate) fn pop_n(stack: &mut Vec<Value>, n: usize) -> Result<Vec<Value>, RunError> {
@@ -213,7 +251,7 @@ pub(crate) fn bin_float(
     let kind = a.float_kind();
     let result = value::round_float(to_number(&a), kind);
     let result = value::round_float(f(result, to_number(&b)), kind);
-    stack.push(Value::Float(result, kind));
+    push(stack, Value::Float(result, kind));
     Ok(())
 }
 
@@ -241,7 +279,7 @@ pub(crate) fn un_float(stack: &mut Vec<Value>, f: impl Fn(f64) -> f64) -> Result
     let a = pop(stack)?;
     let kind = a.float_kind();
     let result = value::round_float(f(a.as_number()), kind);
-    stack.push(Value::Float(result, kind));
+    push(stack, Value::Float(result, kind));
     Ok(())
 }
 
@@ -332,7 +370,7 @@ pub(crate) fn bin_int_minmax(stack: &mut Vec<Value>, is_min: bool) -> Result<(),
         }
     };
     let result = if take_left { x } else { y };
-    stack.push(Value::Int(value::wrap_int(result, kind), kind));
+    push(stack, Value::Int(value::wrap_int(result, kind), kind));
     Ok(())
 }
 
@@ -356,7 +394,7 @@ pub(crate) fn un_int_bits(
     };
     let masked = (a.as_int() as u64) & mask;
     let result = f(masked, bits) as i64;
-    stack.push(Value::Int(value::wrap_int(result, kind), kind));
+    push(stack, Value::Int(value::wrap_int(result, kind), kind));
     Ok(())
 }
 
@@ -396,7 +434,7 @@ pub(crate) fn bin_int_shift(stack: &mut Vec<Value>, op: ShiftOp) -> Result<(), R
         // negative value's high bits do not leak in from the i64 container.
         ShiftOp::Right | ShiftOp::UnsignedRight => (((value as u64) & mask) >> amount) as i64,
     };
-    stack.push(Value::Int(value::wrap_int(result, kind), kind));
+    push(stack, Value::Int(value::wrap_int(result, kind), kind));
     Ok(())
 }
 
@@ -436,7 +474,7 @@ pub(crate) fn bin_int_pow(stack: &mut Vec<Value>) -> Result<(), RunError> {
             base = base.wrapping_mul(base);
         }
     }
-    stack.push(Value::Int(value::wrap_int(result, kind), kind));
+    push(stack, Value::Int(value::wrap_int(result, kind), kind));
     Ok(())
 }
 
@@ -444,7 +482,7 @@ pub(crate) fn bin_int(stack: &mut Vec<Value>, f: impl Fn(i64, i64) -> i64) -> Re
     let b = pop(stack)?;
     let a = pop(stack)?;
     let kind = a.int_kind();
-    stack.push(Value::Int(
+    push(stack, Value::Int(
         value::wrap_int(f(a.as_int(), b.as_int()), kind),
         kind,
     ));
@@ -472,7 +510,7 @@ pub(crate) fn bin_int_signed_aware(stack: &mut Vec<Value>, is_div: bool) -> Resu
         let unsigned_result = if is_div { ux / uy } else { ux % uy };
         unsigned_result as i64
     };
-    stack.push(Value::Int(value::wrap_int(result, kind), kind));
+    push(stack, Value::Int(value::wrap_int(result, kind), kind));
     Ok(())
 }
 

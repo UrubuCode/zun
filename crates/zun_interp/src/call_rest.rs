@@ -76,7 +76,7 @@ impl Interp<'_> {
                 ));
             }
         };
-        stack.push(result);
+        push(stack, result);
         Ok(ArmFlow::Next)
     }
 
@@ -139,7 +139,7 @@ impl Interp<'_> {
                 ));
             }
         };
-        stack.push(result);
+        push(stack, result);
         Ok(ArmFlow::Next)
     }
 
@@ -202,7 +202,7 @@ impl Interp<'_> {
                 ));
             }
         };
-        stack.push(result);
+        push(stack, result);
         Ok(ArmFlow::Next)
     }
 
@@ -288,7 +288,7 @@ impl Interp<'_> {
                 ));
             }
         };
-        stack.push(result);
+        push(stack, result);
         Ok(ArmFlow::Next)
     }
 
@@ -377,7 +377,7 @@ impl Interp<'_> {
                 ));
             }
         };
-        stack.push(result);
+        push(stack, result);
         Ok(ArmFlow::Next)
     }
 }

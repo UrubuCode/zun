@@ -36,7 +36,7 @@ impl Interp<'_> {
             .min_by_key(|handler| handler.try_end - handler.try_start);
         if let Some(handler) = handler {
             stack.clear();
-            stack.push(exception);
+            push(stack, exception);
             *pc = handler.handler_start as usize;
         } else {
             return Err(RunError::Thrown(exception));
@@ -84,9 +84,9 @@ impl Interp<'_> {
             value
         };
         match value {
-            Value::Null => stack.push(Value::Null),
+            Value::Null => push(stack, Value::Null),
             Value::Object(object) if self.types.is_assignable(object.typedef_rid(), token.rid()) => {
-                stack.push(Value::Object(object));
+                push(stack, Value::Object(object));
             }
             // A receiver of the wrong class (a private-brand
             // mismatch, or a bad downcast) is a catchable TypeError.
@@ -106,7 +106,7 @@ impl Interp<'_> {
             Value::Str(specifier) => specifier,
             _ => return Err(RunError::BadToken),
         };
-        stack.push(namespace::zun_dynamic_import(self.loader, &specifier)?);
+        push(stack, namespace::zun_dynamic_import(self.loader, &specifier)?);
         Ok(ArmFlow::Next)
     }
 }

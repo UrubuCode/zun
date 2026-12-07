@@ -40,18 +40,18 @@ impl Interp<'_> {
                     if let Some(value) =
                         zun_gc::with_current_heap(|heap| Value::unbox_any(own, heap))
                     {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                 }
                 if let Some(meta) = self.function_meta(handle, &name) {
-                    stack.push(meta);
+                    push(stack, meta);
                     return Ok(ArmFlow::Continue);
                 }
                 // An anonymous closure has no name metadata: the same `""` / `0`
                 // the compile-time fold used to answer for a dynamic function.
                 if handle.builtin_method().is_none() && handle.generator_method().is_none() {
-                    stack.push(if name == "name" {
+                    push(stack, if name == "name" {
                         Value::Str("".into())
                     } else {
                         Value::Float(0.0, zun_il::NumKind::F64)
@@ -78,7 +78,7 @@ impl Interp<'_> {
             // the coercion function sema lowers them to, not as a class
             // descriptor, so the static tables are reached through that name.
             if let Some(member) = self.coerce_ctor_static_value(handle, &name) {
-                stack.push(member);
+                push(stack, member);
                 return Ok(ArmFlow::Continue);
             }
         }
@@ -121,7 +121,7 @@ impl Interp<'_> {
                     })
                 })
             {
-                stack.push(found);
+                push(stack, found);
                 return Ok(ArmFlow::Continue);
             }
         }
@@ -157,7 +157,7 @@ impl Interp<'_> {
             if zun_gc::with_current_heap(|heap| heap.proxy_target(*obj).is_some()) {
                 match self.proxy_dynamic_get(*obj, &name) {
                     Ok(result) => {
-                        stack.push(result);
+                        push(stack, result);
                         return Ok(ArmFlow::Continue);
                     }
                     Err(RunError::Thrown(exception)) => {
@@ -175,7 +175,7 @@ impl Interp<'_> {
         if let Some(index) = crate::collections::iterator_helpers::iter_helper_index(&name) {
             if let Value::Object(obj) = &concrete {
                 if crate::collections::iterator_helpers::is_builtin_iterator_object(*obj) {
-                    stack.push(Value::Function(zun_core::FunctionHandle::new_builtin_method(
+                    push(stack, Value::Function(zun_core::FunctionHandle::new_builtin_method(
                         crate::collections::iterator_helpers::BUILTIN_ITER_HELPER_BASE + index,
                     )));
                     return Ok(ArmFlow::Continue);
@@ -215,7 +215,7 @@ impl Interp<'_> {
                         "return" => 1,
                         _ => 2,
                     };
-                    stack.push(Value::Function(
+                    push(stack, Value::Function(
                         zun_core::FunctionHandle::new_generator_method(kind, obj.addr() as usize),
                     ));
                     return Ok(ArmFlow::Continue);
@@ -236,7 +236,7 @@ impl Interp<'_> {
                     let description = zun_gc::with_current_heap(|heap| {
                         heap.symbol_description(id).filter(|_| present).map(|text| text.to_string())
                     });
-                    stack.push(match description {
+                    push(stack, match description {
                         Some(text) => Value::Str(text.into()),
                         None => Value::Void,
                     });
@@ -258,7 +258,7 @@ impl Interp<'_> {
             };
             if let Some(class_name) = wrapper {
                 let record = Self::builtin_constructor_record(class_name);
-                stack.push(Value::Object(record));
+                push(stack, Value::Object(record));
                 return Ok(ArmFlow::Continue);
             }
         }
@@ -267,7 +267,7 @@ impl Interp<'_> {
         if name == "constructor" {
             if let Value::Object(obj) = &concrete {
                 if let Some(found) = Self::native_chain_constructor(*obj) {
-                    stack.push(Value::Any(found));
+                    push(stack, Value::Any(found));
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -288,7 +288,7 @@ impl Interp<'_> {
                 });
                 if let Some(class_name) = class_name {
                     let record = Self::builtin_constructor_record(class_name);
-                    stack.push(Value::Object(record));
+                    push(stack, Value::Object(record));
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -300,7 +300,7 @@ impl Interp<'_> {
             if let Value::Object(obj) = &concrete {
                 match self.explicit_constructor(*obj) {
                     Ok(Some(found)) => {
-                        stack.push(found);
+                        push(stack, found);
                         return Ok(ArmFlow::Continue);
                     }
                     Ok(None) => {}
@@ -317,7 +317,7 @@ impl Interp<'_> {
         if name == "constructor" {
             if let Value::Object(obj) = &concrete {
                 if let Some(record) = self.constructor_record(*obj) {
-                    stack.push(Value::Object(record));
+                    push(stack, Value::Object(record));
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -332,7 +332,7 @@ impl Interp<'_> {
             };
             if let Some(class_name) = wrapper {
                 let record = Self::builtin_constructor_record(class_name);
-                stack.push(Value::Object(record));
+                push(stack, Value::Object(record));
                 return Ok(ArmFlow::Continue);
             }
         }
@@ -340,7 +340,7 @@ impl Interp<'_> {
         if let Value::Object(view) = &concrete {
             if let Some(found) = self.typed_view_get(*view, &name) {
                 let boxed = zun_gc::with_current_heap_mut(|heap| found.box_any(heap));
-                stack.push(match boxed {
+                push(stack, match boxed {
                     Some(any) => Value::Any(any),
                     None => found,
                 });
@@ -350,7 +350,7 @@ impl Interp<'_> {
         if name == "length" {
             match &concrete {
                 Value::Str(text) => {
-                    stack.push(Value::Float(
+                    push(stack, Value::Float(
                         text.len16() as f64,
                         zun_il::NumKind::F64,
                     ));
@@ -363,11 +363,11 @@ impl Interp<'_> {
                     if let Some(len) =
                         zun_gc::with_current_heap(|heap| heap.array_arguments_length(*obj))
                     {
-                        stack.push(Value::Float(len as f64, zun_il::NumKind::F64));
+                        push(stack, Value::Float(len as f64, zun_il::NumKind::F64));
                         return Ok(ArmFlow::Continue);
                     }
                     if let Some(len) = zun_gc::with_current_heap(|heap| heap.array_len(*obj)) {
-                        stack.push(Value::Float(len as f64, zun_il::NumKind::F64));
+                        push(stack, Value::Float(len as f64, zun_il::NumKind::F64));
                         return Ok(ArmFlow::Continue);
                     }
                 }
@@ -390,7 +390,7 @@ impl Interp<'_> {
                 })
                 .filter(|_| !shadowed)
                 {
-                    stack.push(Value::Float(size as f64, zun_il::NumKind::F64));
+                    push(stack, Value::Float(size as f64, zun_il::NumKind::F64));
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -421,7 +421,7 @@ impl Interp<'_> {
                 Value::Str(_) | Value::Int(..) | Value::Float(..) | Value::Bool(_)
             )
         {
-            stack.push(Value::Void);
+            push(stack, Value::Void);
             return Ok(ArmFlow::Continue);
         }
         // A RegExp object read through `any`: the flag accessors
@@ -455,7 +455,7 @@ impl Interp<'_> {
                     _ => None,
                 };
                 if let Some(answer) = answer {
-                    stack.push(answer);
+                    push(stack, answer);
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -477,7 +477,7 @@ impl Interp<'_> {
                     if let Some(value) =
                         Self::class_expando_read_own(token, &Value::Str(name.as_str().into()))
                     {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                 }
@@ -485,7 +485,7 @@ impl Interp<'_> {
                     let rid = token & !zun_natives::USER_CLASS_FLAG;
                     match self.class_static_read(rid, &name) {
                         Ok(Some(value)) => {
-                            stack.push(value);
+                            push(stack, value);
                             return Ok(ArmFlow::Continue);
                         }
                         Ok(None) => {}
@@ -502,33 +502,33 @@ impl Interp<'_> {
                     if let Some(value) =
                         self.class_expando_read(token, &Value::Str(name.as_str().into()))
                     {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                 }
                 if name == "BYTES_PER_ELEMENT" && !user_class {
                     if let Some(kind) = self.typed_ctor_kind(token) {
-                        stack.push(Value::Float(kind.size() as f64, zun_il::NumKind::F64));
+                        push(stack, Value::Float(kind.size() as f64, zun_il::NumKind::F64));
                         return Ok(ArmFlow::Continue);
                     }
                 }
                 if !user_class && (name == "length" || name == "name") {
                     if let Some(value) = self.builtin_ctor_own_value(token, &name) {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                 }
                 if !user_class {
                     if let Some(value) = self.builtin_constant(token, &name) {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                     if let Some(kind) = self.builtin_static_kind(token, &name) {
-                        stack.push(Value::Function(zun_core::FunctionHandle::new_builtin_method(kind)));
+                        push(stack, Value::Function(zun_core::FunctionHandle::new_builtin_method(kind)));
                         return Ok(ArmFlow::Continue);
                     }
                 }
-                stack.push(if name == "prototype" && user_class {
+                push(stack, if name == "prototype" && user_class {
                     let proto = self.class_prototype_object(token & !zun_natives::USER_CLASS_FLAG);
                     Value::Any(zun_core::Any::object(proto.addr() as usize))
                 } else if name == "prototype" && !self.builtin_ctor_has_prototype(token) {
@@ -555,7 +555,7 @@ impl Interp<'_> {
                 Value::Bool(_) | Value::Int(..) | Value::Float(..) | Value::Void | Value::Null
             )
         {
-            stack.push(Value::Void);
+            push(stack, Value::Void);
             return Ok(ArmFlow::Continue);
         }
         let object = primitive_proto.unwrap_or_else(|| concrete.as_object());
@@ -686,7 +686,7 @@ impl Interp<'_> {
         } else {
             value
         };
-        stack.push(value);
+        push(stack, value);
         Ok(ArmFlow::Next)
     }
 
@@ -763,7 +763,7 @@ impl Interp<'_> {
                         )
                     });
                     stack.pop();
-                    stack.push(value);
+                    push(stack, value);
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -780,7 +780,7 @@ impl Interp<'_> {
                 match self.class_static_store(rid, &name, &value) {
                     Ok(true) => {
                         stack.pop();
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                     Ok(false) => {}
@@ -809,7 +809,7 @@ impl Interp<'_> {
                 stack.pop();
                 match self.proxy_dynamic_set(proxy, &name, value.clone()) {
                     Ok(()) => {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                     Err(RunError::Thrown(exception)) => {
@@ -830,7 +830,7 @@ impl Interp<'_> {
             // never accessors, so no accessor lookup happens here.
             let Some(object) = store_receiver(pop(stack)?) else {
                 // A primitive receiver keeps no own property.
-                stack.push(Value::Function(handle));
+                push(stack, Value::Function(handle));
                 return Ok(ArmFlow::Next);
             };
             // A receiver with no property table yet gets one on its first
@@ -859,7 +859,7 @@ impl Interp<'_> {
                 }
                 heap.dynamic_set_function(object, name, handle);
             });
-            stack.push(Value::Function(handle));
+            push(stack, Value::Function(handle));
         } else {
             // Any non-function value boxes into `Any` for the slot
             // (a primitive assigned to an `any`-typed local reaches
@@ -870,7 +870,7 @@ impl Interp<'_> {
             let function_receiver = matches!(receiver, Value::Function(_));
             let Some(object) = store_receiver(receiver) else {
                 // A primitive receiver keeps no own property.
-                stack.push(value);
+                push(stack, value);
                 return Ok(ArmFlow::Next);
             };
             // A function's `name` and `length` are read-only, and a typed
@@ -883,7 +883,7 @@ impl Interp<'_> {
                     }))
                 || self.string_wrapper_owns(object, &name);
             if read_only {
-                stack.push(value);
+                push(stack, value);
                 return Ok(ArmFlow::Next);
             }
             // `re.lastIndex = n` on a RegExp reached through `any` writes the
@@ -897,7 +897,7 @@ impl Interp<'_> {
                 }) {
                     throw_native_arm!(self, body, stack, pc, next - size, error.to_string());
                 }
-                stack.push(value);
+                push(stack, value);
                 return Ok(ArmFlow::Continue);
             }
             // `arr.length = n` on an array reached through `any`.
@@ -945,7 +945,7 @@ impl Interp<'_> {
                             });
                         }
                     }
-                    stack.push(value);
+                    push(stack, value);
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -1049,7 +1049,7 @@ impl Interp<'_> {
                     });
                 }
             }
-            stack.push(value);
+            push(stack, value);
         }
         Ok(ArmFlow::Next)
     }
@@ -1137,7 +1137,7 @@ impl Interp<'_> {
             {
                 if let Some(index) = Self::well_known_symbol_index(name) {
                     let id = zun_core::SymbolId::from_raw(index);
-                    stack.push(Value::Any(zun_core::Any::symbol(id)));
+                    push(stack, Value::Any(zun_core::Any::symbol(id)));
                     return Ok(ArmFlow::Continue);
                 }
             }
@@ -1149,7 +1149,7 @@ impl Interp<'_> {
             };
             if let Some(Value::Function(handle)) = callee {
                 if let Some(member) = self.coerce_ctor_static_value(handle, name) {
-                    stack.push(member);
+                    push(stack, member);
                     return Ok(ArmFlow::Continue);
                 }
                 // `fn["prototype"]` reads the same lazily created prototype
@@ -1175,12 +1175,12 @@ impl Interp<'_> {
                     if user_class {
                         let proto =
                             self.class_prototype_object(token & !zun_natives::USER_CLASS_FLAG);
-                        stack.push(Value::Any(zun_core::Any::object(proto.addr() as usize)));
+                        push(stack, Value::Any(zun_core::Any::object(proto.addr() as usize)));
                         return Ok(ArmFlow::Continue);
                     }
                     if self.builtin_ctor_has_prototype(token) {
                         let proto = self.builtin_prototype_object(token);
-                        stack.push(Value::Any(zun_core::Any::object(proto.addr() as usize)));
+                        push(stack, Value::Any(zun_core::Any::object(proto.addr() as usize)));
                         return Ok(ArmFlow::Continue);
                     }
                 }
@@ -1222,7 +1222,7 @@ impl Interp<'_> {
             };
             if let Value::Object(view) = &concrete {
                 if let Some(answer) = self.typed_view_index_get(*view, &key) {
-                    stack.push(match zun_gc::with_current_heap_mut(|heap| answer.box_any(heap)) {
+                    push(stack, match zun_gc::with_current_heap_mut(|heap| answer.box_any(heap)) {
                         Some(any) => Value::Any(any),
                         None => answer,
                     });
@@ -1263,7 +1263,7 @@ impl Interp<'_> {
                         .map(|u| Value::Str(zun_core::wtf16::from_units(&[u]).into())),
                     _ => None,
                 };
-                stack.push(answer.unwrap_or(Value::Void));
+                push(stack, answer.unwrap_or(Value::Void));
                 return Ok(ArmFlow::Continue);
             }
         }
@@ -1272,7 +1272,7 @@ impl Interp<'_> {
             Value::Int(..) | Value::Float(..) | Value::Bool(_)
         ) || matches!(&object_raw, Value::Any(a) if matches!(zun_gc::with_current_heap(|heap| Value::unbox_any(*a, heap)), Some(Value::Int(..) | Value::Float(..) | Value::Bool(_))))
         {
-            stack.push(Value::Void);
+            push(stack, Value::Void);
             return Ok(ArmFlow::Continue);
         }
         // `Class[Symbol.species]`: the class's static species getter, else
@@ -1316,7 +1316,7 @@ impl Interp<'_> {
                     });
                 match handle {
                     Some(handle) => match self.invoke_function_value(handle, Vec::new()) {
-                        Ok(value) => stack.push(value),
+                        Ok(value) => push(stack, value),
                         Err(RunError::Thrown(exception)) => {
                             if self.route_exception(body, stack, pc, next - size, &exception) {
                                 return Ok(ArmFlow::Continue);
@@ -1325,7 +1325,7 @@ impl Interp<'_> {
                         }
                         Err(error) => return Err(error),
                     },
-                    None => stack.push(Value::Any(*descriptor)),
+                    None => push(stack, Value::Any(*descriptor)),
                 }
                 return Ok(ArmFlow::Continue);
             }
@@ -1338,7 +1338,7 @@ impl Interp<'_> {
                 // a declared static method of the same name.
                 if self.user_class_rid(token).is_some() && matches!(key, Value::Str(_)) {
                     if let Some(value) = Self::class_expando_read_own(token, &key) {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
                 }
@@ -1346,7 +1346,7 @@ impl Interp<'_> {
                 if let (Some(rid), Value::Str(name)) = (self.user_class_rid(token), &key) {
                     match self.class_static_read(rid, name) {
                         Ok(Some(value)) => {
-                            stack.push(value);
+                            push(stack, value);
                             return Ok(ArmFlow::Continue);
                         }
                         Ok(None) => {}
@@ -1360,14 +1360,14 @@ impl Interp<'_> {
                     }
                 }
                 if let Some(value) = self.class_expando_read(token, &key) {
-                    stack.push(value);
+                    push(stack, value);
                     return Ok(ArmFlow::Continue);
                 }
                 let kind = match &key {
                     Value::Str(name) => self.builtin_static_kind(token, name),
                     _ => None,
                 };
-                stack.push(match kind {
+                push(stack, match kind {
                     Some(kind) => {
                         Value::Function(zun_core::FunctionHandle::new_builtin_method(kind))
                     }
@@ -1391,7 +1391,7 @@ impl Interp<'_> {
         if let Value::Str(name) = &key {
             if let Some(index) = crate::collections::iterator_helpers::iter_helper_index(name) {
                 if crate::collections::iterator_helpers::is_builtin_iterator_object(object) {
-                    stack.push(Value::Function(zun_core::FunctionHandle::new_builtin_method(
+                    push(stack, Value::Function(zun_core::FunctionHandle::new_builtin_method(
                         crate::collections::iterator_helpers::BUILTIN_ITER_HELPER_BASE + index,
                     )));
                     return Ok(ArmFlow::Continue);
@@ -1408,7 +1408,7 @@ impl Interp<'_> {
                     "return" => 1,
                     _ => 2,
                 };
-                stack.push(Value::Function(
+                push(stack, Value::Function(
                     zun_core::FunctionHandle::new_generator_method(kind, object.addr() as usize),
                 ));
                 return Ok(ArmFlow::Continue);
@@ -1424,7 +1424,7 @@ impl Interp<'_> {
                     heap.proxy_target(object).is_some() && heap.proxy_trap(object, "get").is_some()
                 }) {
                     let read = self.proxy_dynamic_get_symbol(object, symbol)?;
-                    stack.push(read.unwrap_or(Value::Void));
+                    push(stack, read.unwrap_or(Value::Void));
                     return Ok(ArmFlow::Continue);
                 }
                 if let Some(getter) =
@@ -1768,7 +1768,7 @@ impl Interp<'_> {
         } else {
             return Err(RunError::BadToken);
         };
-        stack.push(value);
+        push(stack, value);
         Ok(ArmFlow::Next)
     }
 
@@ -1837,7 +1837,7 @@ impl Interp<'_> {
             {
                 match self.class_static_store(rid, name, &value) {
                     Ok(true) => {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Next);
                     }
                     Ok(false) => {}
@@ -1855,7 +1855,7 @@ impl Interp<'_> {
         // write is ignored, as on the primitive.
         if let Some(wrapper) = store_receiver(receiver.clone()) {
             if self.string_wrapper_owns_key(wrapper, &key) {
-                stack.push(value);
+                push(stack, value);
                 return Ok(ArmFlow::Next);
             }
         }
@@ -1870,7 +1870,7 @@ impl Interp<'_> {
                 Value::Void => "undefined",
                 _ => {
                     // A primitive receiver keeps no own property.
-                    stack.push(value);
+                    push(stack, value);
                     return Ok(ArmFlow::Next);
                 }
             };
@@ -1888,7 +1888,7 @@ impl Interp<'_> {
             match self.typed_view_index_set(object, &key, &value) {
                 Ok(true) => {
                     // The assignment expression evaluates to the stored value.
-                    stack.push(value);
+                    push(stack, value);
                     return Ok(ArmFlow::Next);
                 }
                 Ok(false) => {}
@@ -1979,7 +1979,7 @@ impl Interp<'_> {
                 let call_args = self.with_this_arg(setter, object, vec![value.clone()]);
                 match self.invoke_function_value(setter, call_args) {
                     Ok(_) => {
-                        stack.push(value);
+                        push(stack, value);
                         return Ok(ArmFlow::Next);
                     }
                     Err(RunError::Thrown(exception)) => {
@@ -2002,7 +2002,7 @@ impl Interp<'_> {
                     .proxy_symbol_trap(object, symbol, "set", Some(value.clone()))?
                     .is_some()
                 {
-                    stack.push(value);
+                    push(stack, value);
                     return Ok(ArmFlow::Next);
                 }
                 zun_gc::with_current_heap_mut(|heap| {
@@ -2136,7 +2136,7 @@ impl Interp<'_> {
             }
             _ => return Err(RunError::BadToken),
         }
-        stack.push(value);
+        push(stack, value);
         Ok(ArmFlow::Next)
     }
 }

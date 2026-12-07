@@ -11,7 +11,7 @@
 
 use super::collections::{Probes, TypedProbe};
 use super::native::{from_native_value, to_native_arg};
-use super::stack::pop_n;
+use super::stack::{pop_n, push};
 use super::{Interp, RunError, Value};
 
 /// What one managed builtin id resolves to.
@@ -121,11 +121,11 @@ pub(super) fn call_builtin(
                 let call_args =
                     interp.with_this_value(handle, args[0].clone(), args[1..].to_vec());
                 let result = interp.invoke_function_value(handle, call_args)?;
-                stack.push(result);
+                push(stack, result);
                 return Ok(());
             }
         }
-        stack.push(interp.call_managed_routed(name, route.probes, &args)?);
+        push(stack, interp.call_managed_routed(name, route.probes, &args)?);
         return Ok(());
     }
     // `Boolean(x)` needs the heap to see through a boxed string (the native
@@ -136,7 +136,7 @@ pub(super) fn call_builtin(
         .get_or_init(|| zun_natives::resolve_name("booleanCoerce").map(|(id, _)| id));
     if boolean_coerce_id == Some(id) {
         let flag = zun_gc::with_current_heap(|heap| crate::collections::is_truthy(&args[0], heap));
-        stack.push(Value::Bool(flag));
+        push(stack, Value::Bool(flag));
         return Ok(());
     }
     // `zun:string` `length` and `concat` work on the string value itself: a
@@ -179,18 +179,18 @@ pub(super) fn call_builtin(
                         .unwrap_or_default(),
                 )
             };
-            stack.push(from_native_value(native, id));
+            push(stack, from_native_value(native, id));
             return Ok(());
         }
         [Value::Str(text)] if string_length_id == Some(id) => {
-            stack.push(from_native_value(
+            push(stack, from_native_value(
                 zun_natives::NativeValue::Int(text.len16() as i64),
                 id,
             ));
             return Ok(());
         }
         [Value::Str(left), Value::Str(right)] if string_concat_id == Some(id) => {
-            stack.push(Value::Str(left.concat(right)));
+            push(stack, Value::Str(left.concat(right)));
             return Ok(());
         }
         _ => {}
@@ -198,7 +198,7 @@ pub(super) fn call_builtin(
     let native_args: Vec<zun_natives::NativeArg> = args.iter().map(to_native_arg).collect();
     let result = zun_natives::dispatch(id, &native_args, interp.output)
         .map_err(|e| native_error_to_run_error(interp, e.0))?;
-    stack.push(from_native_value(result, id));
+    push(stack, from_native_value(result, id));
     Ok(())
 }
 
