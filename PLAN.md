@@ -32,6 +32,9 @@ English.
 - VM↔GC and VM↔codegen are narrow traits (ICorJitInfo-style). JIT entry points are
   redirectable (atomic patch) from day one — tiering/OSR need no redesign.
 - All code, identifiers, comments and commit messages are in **English**.
+- **An expression whose TypeScript type is `number` has static type `f64`** (§2.1).
+  A sized int type is reachable only where the source asked for one. The storage
+  width of a JS-surface value is an internal representation, never its static type.
 - **Process discipline:** never claim "faster/better" without a worktree benchmark
   (ns/op). If an item stalls on a detail, leave its correct fallback and skip to the
   next unblocked item — only mark the goal blocked if *everything* remaining depends
@@ -44,7 +47,7 @@ interpreter → Tier 1 Cranelift, method-by-method behind an `ICorJitInfo`-style
 trait. AOT is the *same* Cranelift at build time (`cranelift-object` → ELF/COFF/
 Mach-O → linker), not a different backend.
 
-**Object & values (docs 03, 04, 05; details in §4).** Unified object model: header
+**Object & values (docs 03, 04, 05; numeric rule in §2.1, nucleus split in §3).** Unified object model: header
 `[shape/class ptr][hash/flags]` + a flat slot array. A **typed class** is a shape
 *frozen at compile time* → `load [slots+offset]`, no guard. A **dynamic object** gets
 a **runtime shape** (hidden class) → same indexed access behind a cheap `shape == S`
@@ -102,6 +105,57 @@ backend for max-opt release AOT. Benchmarked 2026-10: Cranelift vs hand-dynasm o
 fixed loop ≈ parity execution (1.12x); dynasm ~5.4x faster *compile* (irrelevant with
 background compilation).
 
+### 2.1 Numeric types — the JS `number` surface vs Zun's sized ints
+
+Zun has a **typed numeric lattice** (`i8..i64`, `u8..u64`, `f32`, `f64`; see §3.2)
+and that lattice is part of the value of typed TS: native-width arithmetic with no
+boxing. TypeScript, however, has exactly **one** numeric type, `number`, which is
+f64. The two facts meet at every builtin, and the rule is:
+
+- **An expression whose TypeScript type is `number` has static type `f64`.** This
+  governs the JS-spelled surface without exception: a typed-array or Buffer element
+  read, `.length`, `.size`, `indexOf`/`lastIndexOf`/`charCodeAt`/`codePointAt`/
+  `findIndex`, `search`, `localeCompare`, the result of `push`/`unshift`, DataView's
+  8/16/32-bit getters. The storage width of such a value is an **internal
+  representation**, never its static type.
+- **A sized int type is reachable only where the source asked for one**: an explicit
+  annotation or `as` cast, a `zun:core` sized-int API, a user-declared `extern`
+  signature, or a Zun-named extension that TypeScript does not have (`Str.toInt`, the
+  `s.length()` / `map.size()` method forms, `BigInt.compare`, `Promise.state`).
+- **`i64`/`u64` are not in this rule.** They do not fit exactly in f64, and
+  TypeScript types the APIs that produce them (`BigInt64Array` elements,
+  `DataView.getBigInt64`) as `bigint`, not `number`. Rejecting `number + bigintElem`
+  is correct.
+
+**Widening is at the producer, and narrowing is free.** A JS-surface integer is
+widened to f64 by a `Convert` node where it enters the expression, so the IL is
+`call.builtin N; conv 9` and the native int ABI is untouched. It then **re-narrows**
+wherever an integer is genuinely demanded — an expected int type, an `as` cast, or
+unification with an int-typed operand — which is what keeps `let right: u64 =
+this.length - 1` in `zun_prelude/builtin/*.zun` compiling to the same IL as before.
+Bitwise users get *faster*, not slower: `zun_ilgen`'s `emit_to_int32_for` peels a
+`Convert`-to-f64 of an int of at most 32 bits, so `h ^ u8[i]` narrows directly
+instead of paying ToInt32's fmod.
+
+**Why not widen at the operator instead.** Because it cannot work. In
+`u8[0] + u8[1]`, `s.length / 2` and `(b[0] << 8) | b[1]` both operands are the same
+int kind — nothing is "mixed", so an operator rule has no reason to act, and the
+result is computed in integer arithmetic. Deciding those at the operator would
+require knowing each operand's *provenance* (JS surface vs a user-declared int),
+which is producer typing under another name. The dialect rule that mixed explicit
+`int`/`float` arithmetic needs an explicit conversion is **kept**, and is pinned by
+`zun_sema/src/check/tests.rs`.
+
+**What this rule exists to prevent.** Before it, the sized type leaked into ordinary
+JS and the arithmetic silently wrapped, truncated or underflowed — measured against
+node: `u8[0] + u8[1]` (200, 100) gave 44 instead of 300; `-u8[0]` gave 56 instead of
+-200; `(b[0] << 8) | b[1]` (250, 10) gave 250 instead of 64010;
+`"hello world".length / 4` gave 2 instead of 2.75; and `xs.length - 1 < 0` on an
+empty array gave `false` instead of `true`. None of it was caught by the conformance
+suite, because no fixture happened to combine a JS-surface integer with arithmetic —
+which is a coverage lesson as much as a typing rule: **a fixture that only checks a
+value's identity never checks its type's arithmetic.**
+
 ## 3. The nucleus boundary (core vs. module)
 
 **The ZIL is the leverage: "fast" ≠ "must be in the Rust core."** A lib written in
@@ -143,25 +197,24 @@ Zun **declares its own base types** there, not by name-magic. Consequences:
   fast. `globalThis` itself is a per-realm/isolate singleton `DynamicObject` (host
   bindings like `process`/`window` attach from modules); *using* it is the dynamic
   (costly, opt-in) path, consistent with §2.
-- **Semeadura declarativa via inicializador de módulo (feito).** As diretivas
-  `global.set("<BaseType>", <BaseType>, true)` de `builtin/realm.zun` são emitidas
-  pelo compilador num **inicializador de módulo** sintético — o análogo Zun ao
-  `.cctor` do tipo `<Module>` do CLR (doc 02, área 10): um único método estático,
-  sem argumentos e `void`, registado no cabeçalho do `.zm` (slot do token logo a
-  seguir ao *entry point*) e executado **uma vez antes do *entry point***. O
-  interpretador corre-o na mesma *heap* antes de `main`; no AOT, o arranque que
-  corre antes de `main` (o *launcher* interpretado / *fallback*) corre-o primeiro,
-  enquanto o *launcher* nativo rápido só serve *entry points* comprovadamente
-  independentes do *realm* (escalares, elegíveis para AOT). O `main` **não** é
-  tocado, por isso mantém a sua elegibilidade JIT/AOT. **Extensão futura:** um
-  atributo `@module_init` visível ao utilizador reutilizaria este mesmo *seam*,
-  acrescentando instruções do utilizador ao corpo do inicializador (ordenação
-  multi-módulo continua fora de âmbito; um inicializador por módulo, *eager*).
+- **Declarative seeding via a module initializer (done).** The
+  `global.set("<BaseType>", <BaseType>, true)` directives in `builtin/realm.zun` are
+  emitted by the compiler into a synthetic **module initializer** — Zun's analogue of
+  the CLR's `<Module>` type `.cctor` (doc 02, area 10): a single static, argument-less
+  `void` method, recorded in the `.zm` header (the token slot right after the *entry
+  point*) and run **once before the entry point**. The interpreter runs it on the same
+  heap before `main`; under AOT, the startup that runs before `main` (the interpreted
+  launcher / fallback) runs it first, while the fast native launcher only serves entry
+  points provably independent of the realm (scalars, AOT-eligible). `main` itself is
+  **not** touched, so it keeps its JIT/AOT eligibility. **Future extension:** a
+  user-visible `@module_init` attribute would reuse this same seam, appending user
+  statements to the initializer body (multi-module ordering stays out of scope; one
+  initializer per module, eager).
 
 **JS `prototype` & legacy callers — dynamic-only, over shape+IC (never dict-walk).**
 Runtime prototype semantics (`String.prototype.toVs = fn`, constructor functions +
 `.prototype` + `new`, `__proto__`) are supported **only in the dynamic (`any`/JS-compat)
-subsystem**, modeled as a **shaped object behind inline caches** (§4.5) — never as a
+subsystem**, modeled as a **shaped object behind inline caches** (§2) — never as a
 per-call object/dictionary walk. This is the exact mistake to avoid: modeling the
 prototype as a near-plain object walked on every call is why that path was slow in rts;
 Zun already has the IC + shape machinery that fixes it (first lookup walks the chain,
@@ -634,185 +687,78 @@ parked-frame tables). Intervals re-arm themselves until cleared.
 - **Deferred:** true OSR (mid-frame), SharedArrayBuffer/Atomics + multi-thread STW GC,
   RegExp engine, full trimming/R2R, LLVM second backend.
 
-## 7. Implementation ledger (2026-10-23)
+## 7. Implementation state
 
-On `main`, implemented and test-covered: format/metadata/verifier; interpreter with
-precise roots; mark-sweep GC + moving compaction + forwarding map + remembered-set
-start; generational GC (nursery bump allocation, budget-triggered evacuating minor
-collections, old-to-young barriers, cyclic WeakMap/ephemeron stress coverage across
-major and evacuating minor collections, and native
-stack-map root rewriting); Cranelift Tier 1 (typed stack, virtual-slot dispatch,
-heap/object/array/string
-+ Map/Set lowering, type-aware String conversion lowering, eager-JIT-for-loops); closures; exceptions (unwind + rethrow
-routing); iteration; async/await; generators; BigInt; Group 2 syntax; DataView/typed
-arrays; static/private/accessors; Map/Set/WeakMap (ordered O(1) + ephemeron tracing);
-`Any`/`DynamicObject`; cached prelude plus the `zun:std` cached-module boundary;
-relocatable per-realm global singleton with `globalThis`/`global` bindings;
-versioned native extension ABI with owned `namespace`/`module().func` lookup;
-scalar + string FFI with declared ownership contracts; multi-module loader/manifest;
-SHA-256 content-addressed cache with deterministic lockfiles, Ed25519 signatures,
-and capability declarations; deterministic registry index metadata with verified
-loader integration; signed registry-index envelopes with HTTP decoding and
-tamper coverage; lock capability declarations reject values outside the
-documented `fs`/`net`/`screen`/`native` vocabulary before signing or loading;
-release-pinned key checks now gate signed-index loading and `.zmlib` verification;
-anchored and self-declared signed-index fixtures are covered;
-HTTP index fetching accepts the rotated `TrustedKeySet` path;
-sequence-point PC-to-source metadata in `.zm`;
-native OXC JavaScript/TypeScript parse boundary with isolated diagnostics and a
-source-span-preserving literal/identifier/binary/logical/unary/call/member-call
-AST adapter with identifier parameters, local declarations, conditionals, while,
-for, for-of, do-while, loop-control, throw, identifier-assignment, named/default
-imports, constructor calls, templates, conditional/null expressions, and named
-classes with identifier heritage, fields, simple methods, getter/setter kinds,
-optional members, computed member reads, member assignments, private members,
-optional method calls, exported and named default function/class declarations,
-namespace imports with compile-time native/source-module member resolution,
-optional computed members and optional indirect calls through null-safe Tier 0
-branches, and initialized class fields lowered into declaration-order constructor
-arguments without changing frozen layouts,
-unchanged local export lists, spread arguments,
-await/yield expressions, `this` member access, parentheses,
-TypeScript casts, satisfies/non-null assertions, default parameters, rest parameters,
-and supported statement sequences; the compiler now accepts that OXC-adapted
-Program directly through semantic checking and IL lowering, with named
-TypeScript parameter and return annotations preserved with source spans;
-typed rest-parameter annotations are preserved as well;
-`.js` and `.mjs` CLI inputs select the native OXC frontend automatically;
-`.mts` and `.tsx` select its TypeScript mode while legacy `.ts` remains on the
-Zun parser; `.cjs` and `.jsx` select the JavaScript mode;
-typed OXC entrypoints are covered through full compiler semantic checking and
-IL generation; named TypeScript class-field annotations are preserved with
-source spans; local and `for`-initializer TypeScript annotations are preserved
-through the adapter, compiler, and native CLI path;
-initialized identifier bindings inside conditional and loop blocks now use the
-same typed annotation and source-span preservation rules;
-`else if` chains are lowered into nested typed `Stmt::If` blocks;
-single-statement return, expression, and throw branches are wrapped in typed
-blocks using the same source spans;
-single-statement initialized `var` branches are lowered to typed local blocks;
-single-statement `break` and `continue` branches preserve labels and spans;
-single-statement `while` branches reuse the existing loop lowering;
-single-statement `do while` branches reuse the existing loop lowering;
-single-statement `for` branches reuse the existing loop lowering;
-single-statement `for...of` branches reuse the existing loop lowering;
-loops nested inside block branches reuse the same loop lowering;
-class-method loop statements reuse the same loop lowering;
-class-method locals and conditionals reuse typed function-body lowering;
-class-method loop-control and throw statements preserve their source spans;
-OXC BigInt literals lower to the existing managed BigInt expression;
-empty OXC statements preserve branch spans without emitting runtime statements;
-OXC `debugger` statements are accepted as span-preserving no-ops;
-OXC try/catch/finally statements lower to typed exception HIR with identifier catches;
-unannotated OXC catches use an explicit zero-width marker resolved as `Any`;
-catch-all exception handlers now serialize distinctly from finally handlers and route all thrown values;
-primitive throws are covered through the native OXC-to-interpreter catch-all path;
-verifier fixtures cover valid catch-all regions alongside typed catches;
-minimal `std` surfaces; static `String` rebinding with frozen-floor extension
-methods; checked typed invocation for registered native extension descriptors;
-VM extension loading now exposes that checked invocation boundary.
-Structured method-name/source-span frame resolution is also available to
-diagnostic consumers; interpreter operational faults now carry the nearest
-source frame through the public runner boundary, including recursive failures.
-Remaining gates:
-dynamic-import completeness and true OSR. Explicit preserve-root reachability, trimming APIs, and the CLI
-preserve-root manifest path—including AOT builds—are now implemented. The signed
-ineligible AOT entrypoints now preserve the embedded-IL fallback without failing
-the build.
- AOT builds now emit the same dynamic/reflection fallback site warnings even when
- trimming is disabled.
-`.zmlib` package envelope is now implemented, including optional per-module type
-declaration payloads authenticated by `<module>.d.ts` lock entries; debug information
-remains embedded in each `.zm` module. Declaration lock entries are excluded from
-executable `.zm` cache verification. The former
-Metadata-only lock entries are also excluded from module fetch/loading.
-`zun_napi` Node embedding crate has been removed (out of scope).
-The loader now offers a cache-backed fetch path that verifies a module's content
-identity before persisting and registering it, enabling verified offline reuse.
-Lockfile and registry-index bulk loading now expose the same verified cache path.
-Signed registry-index loading exposes anchored cache variants, so envelope trust
-is established before any selected module is persisted or registered.
-Signed lock loading now exposes the same external-key and retained-key paths,
-including cache-backed variants, closing the trust gate at lock registration.
-Signed registry indexes support authenticated version-2 key additions and
-revocations, canonical public signing bytes, malformed-transition rejection, and
-atomic direct/cached loader installation of the successor trusted set; version-1
-indexes remain readable.
-Content-addressed cache writes now repair an existing entry whose bytes no longer
-match its content identity, with regression coverage for tampered cache files.
-Verified cache replacements are written to a temporary sibling and renamed into
-place, avoiding partially written final cache entries.
-The temporary file is flushed with sync_all before publication so a successful
-cache store has a durable payload boundary.
-Directory and HTTP registry transports now reject parent, absolute, backslash,
-query, fragment, percent-encoded, colon, and control-character module paths before
-filesystem or URL interpolation; logical lock/index identities remain unchanged.
-HTTP registry base URLs likewise reject query, fragment, backslash, and control
-characters before endpoint construction.
-An end-to-end local HTTP registry fixture now serves a signed index and module,
-proving the loader verifies the external trust anchor before fetching and
-registering the selected content.
-The AOT launcher now resolves an explicit `ZUN_LLD` override, an LLD executable on
-`PATH`, or the active toolchain's target-specific `rustlib` linker directory
-(`rust-lld`/`lld-link`), and passes it to the external final
-link step when available.
-The codegen layer also exposes target-specific Cranelift object emission via
-`compile_object_for_target`; the existing host-target wrapper remains unchanged,
-the workspace enables Cranelift AArch64 object support. Cross-target runtime
-artifacts are selected by target-qualified environment/package names; producing
-those artifacts and provisioning platform-specific linker inputs are explicitly
-deferred toolchain provisioning, outside the host-target Phase 6 deliverable.
-Metadata objects now have the same target selection path, emitting target-matched
-ELF/COFF/Mach-O format and x86-64/AArch64 architecture where supported.
-`ZUN_TARGET` now selects that target from the CLI through object emission,
-metadata emission, Rust launcher compilation, and target-specific LLD discovery;
-the default remains the host triple and cross-target runtime provisioning stays
-explicit.
-Runtime discovery accepts `ZUN_RUNTIME_LIB_<TARGET>` and packaged
-`zun_vm-<target>.lib`/`libzun_vm-<target>.a` artifacts, while host-only generic
-runtime names are never reused for a cross-target link.
-Cross-target AOT now fails before emission when that matching runtime artifact is
-absent, rather than deferring the inevitable failure to the linker.
-Cross-target linker overrides likewise use `ZUN_LLD_<TARGET>`; generic
-`ZUN_LLD` is retained for host builds only.
-The AOT build also emits a relocatable metadata object containing the serialized
-`.zm` payload under the `zun_embedded_module` symbol and supplies it to the link.
-It also exports `zun_embedded_module_len` for runtime initialization.
-Manifest v4 records the metadata object's and runtime-library paths while retaining reads of older
-manifest versions; the generated launcher references the symbol so the embedded
-payload is retained by the final link.
-`zun_vm` now emits both its normal `rlib` and a Cargo `staticlib` suitable for
-the AOT runtime-library input. The CLI accepts `ZUN_RUNTIME_LIB` and supplies
-that matching static library to the external AOT link when provisioned.
-Packaged CLIs also discover `zun_vm.lib` or `libzun_vm.a` beside the executable
-when no override is set, and record adjacent libraries by portable filename in
-the manifest.
-The runtime static library exports `zun_rt_init`/`zun_rt_shutdown`, and the
-generated launcher calls those hooks around the native entry point when the
-library is linked.
-The runtime static library also exports a scalar embedded-IL interpreter hook for
-the forthcoming ineligible-entry AOT launcher fallback.
-When a matching runtime library is provisioned, the CLI now links that hook and
-the embedded metadata object into a runnable fallback executable for ineligible
-scalar entrypoints; without the library it retains the portable `.zm` fallback.
-The fallback linker supplies the Windows cryptography system libraries required
-by the runtime static library, and leaves non-scalar managed returns on `.zm` only.
-The CLI has an integration fixture that provisions `zun_vm.lib` when available,
-builds an ineligible scalar entrypoint, and executes the resulting fallback binary.
-Signed and unsigned scalar fallback ABIs are both covered, including the generated
-launcher’s `u64` path; boolean fallback output preserves native `true`/`false` text.
-Floating fallback now uses an out-parameter ABI and is covered for `f64` output.
-Fallback AOT manifests now record the emitted metadata object and runtime library,
-while leaving `native_object` unset.
-The runtime also exposes a generic display-result fallback for managed, dynamic,
-and other non-scalar entrypoints, allowing a provisioned runtime library to link
-an interpreter-backed executable for every entry return shape.
-The CLI also routes modules whose object emission succeeds but whose entry return
-shape is not native-launcher-compatible through that fallback, clears the native
-object manifest field, and covers string execution end to end.
-If no runtime library is provisioned, the same path now exits successfully with
-the `.zm` interpreter fallback and a manifest that does not advertise a native
-object; this is covered by the no-runtime AOT fixture.
+**This section records what is load-bearing or known-broken, not what exists.**
+It used to be a cumulative prose inventory of everything implemented, re-dated at
+each pass. That rots: it duplicated `git log`, it went two months without the GC
+work that replaced half of what it described, and a reader could not tell which
+sentences were still true. The enumeration lives in the history and in the test
+suites; what cannot be recovered from those is *why* a thing is the way it is, and
+what is currently a trap. So only those go here, each dated.
+
+Phase status is in §6. Design decisions belong in §1-§5 next to the thing they
+govern, not here — §2.1 was written that way after the numeric rule was found
+missing.
+
+### 7.1 Known-broken and traps (2026-12-07)
+
+- **`any ?? <number>` miscompiles.** Typed `f64` without unboxing the left arm, so
+  `1 + (o.a ?? 0)` with `o: any` yields `NaN` at module top level, while the same
+  code inside a function with an `any` parameter happens to work.
+- **Wrapper objects have no method dispatch.** `new String(..)` and `new Number(..)`
+  resolve only `.length` and `typeof`; `indexOf`, `charCodeAt`, `slice`,
+  `toFixed` all fail. A sema resolution gap for the `builtin/string_object.zun` /
+  `number_object.zun` classes (unwrap the primitive, then dispatch), not a natives
+  or interpreter gap.
+- **Optional chaining rejects a `DynamicObject` receiver.** `{ a: number } | null`
+  and even a plain `const m = obj` resolve to it, so `maybe?.a` errors; interface-
+  and class-typed receivers work, and `check_optional_index` already accepts it.
+  The fix is to box the receiver to `any` rather than error.
+- **An arrow passed to a function-typed parameter gets no contextual parameter
+  type.** `run: (n: number) => number` called with `(n) => ...` leaves `n` as `any`,
+  which keeps the body in Tier 0. The `closure_param_hint` mechanism exists and is
+  used for managed-method callbacks only. This is the single biggest gate on
+  benchmarking real JS: a measured loop reports JIT eligibility instead of the
+  operation it names.
+- **A rope-node string test fails under `ZUN_GC_STRESS=1`**
+  (`string_sweep_tests::a_rope_node_is_accounted_at_its_own_size_until_it_is_flattened`),
+  pre-existing and unexplained. Every other `zun_gc` test passes plain, under
+  `ZUN_GC_VERIFY=1` and under `ZUN_GC_FAST_BARRIER=0`.
+- **`zun_vm --lib jit_` passes only in release.** In debug it is 7 passed / 61
+  failed, on a Cranelift debug assertion reached from `translate_body` with a
+  stack-map variable typed `INVALID`. A codegen defect, not GC.
+- **`bench/*.zm` are gitignored local artifacts.** Some embed an older prelude and
+  fail verification. Rebuild from the `.ts`; conclude nothing from a `.zm` you did
+  not build. `bench/run.ps1` rebuilds the workloads it uses.
+
+### 7.2 Measurement discipline (2026-12-07, learned the hard way)
+
+Each of these overturned a conclusion that had already been drawn:
+
+- **Only same-session interleaved A/B counts.** A sequential before/after on
+  `bench/run.ps1` reported four workloads slower for a change that, interleaved on
+  the same two binaries, made all four faster. Sequential measures machine state.
+- **Compare fixture *lists*, never pass counts.** Two runs can agree on 150 and
+  disagree on which 150.
+- **Ablation and substitution answer different questions.** Ablation asks what if
+  this work did not exist; substitution asks what if it were cheaper. For a term
+  that cannot be deleted, only substitution is a forecast.
+- **A probe count is not a cost**, and verifying that a change is *correct* is not
+  evidence that it is *effective*. A fast path that was provably sound ran in 0.7%
+  of stores; only a counter revealed that.
+- **Never improve a number by measuring a configuration the engine never runs.**
+  A thin-LTO probe that inlined the barrier compared it against a *called* CoreCLR
+  helper and overstated the gain by 3x.
+- **Some fixtures are not instruments.** `bench/errors.ts` swings ~25% on the
+  alignment of one scan loop in `Module::source_span_at`; `churn_fn` varies
+  1.8-6.5 s run to run in both arms.
+- **The symbol count in a PDB has false negatives** — it sees only symbols that
+  kept external linkage. Use a linker `/MAP` for out-of-line instance counts.
+
+### 7.3 Dated design notes
+
+Kept because each records a decision and its reason, which the history does not.
 
 **Math machine ops (§3 criterion (d)) — landed 2026-10-23.** Fifteen opcodes at
 `0x96-0xA4`: float `sqrt/abs/neg/floor/ceil/trunc/min/max/round/sign` and integer
