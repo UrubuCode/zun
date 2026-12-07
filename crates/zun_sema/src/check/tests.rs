@@ -1207,6 +1207,8 @@ fn typed_array_element_is_a_number_in_arithmetic() {
     check_ok("function f(u8: Uint8Array, i: number) { let a = 0; a += u8[i]; }");
     check_ok("function f(u8: Uint8Array, i: number) { let h: u32 = 5; let x = h ^ u8[i]; }");
     check_ok("function f(u8: Uint8Array): boolean { return u8[0] > 249.5; }");
+    // `findIndex` returns an index, which is a `number` like any other.
+    check_ok("function f(u8: Uint8Array): number { return u8.findIndex(v => v > 99) * 1.5; }");
 }
 
 #[test]
@@ -1216,6 +1218,23 @@ fn typed_array_element_narrows_into_an_integer_slot() {
     assert!(!body.contains("Convert"), "narrowing must drop the widening: {body}");
     // The same read in an arithmetic position keeps its widening.
     let hir = check_ok("function f(u8: Uint8Array) { let b = u8[0] + 1; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(body.contains("Convert"), "{body}");
+}
+
+#[test]
+fn string_index_of_is_a_number_in_arithmetic() {
+    check_ok("function f(s: string, x: string): number { return s.indexOf(x) * 1.5; }");
+    check_ok("function f(s: string, x: string): number { return s.lastIndexOf(x) / 2; }");
+    check_ok("function f(s: string): number { return s.search(/a/) / 2; }");
+}
+
+#[test]
+fn string_index_of_narrows_into_an_integer_slot() {
+    let hir = check_ok("function f(s: string, x: string) { let i: i32 = s.indexOf(x); }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(!body.contains("Convert"), "narrowing must drop the widening: {body}");
+    let hir = check_ok("function f(s: string, x: string) { let i = s.indexOf(x) / 2; }");
     let body = format!("{:?}", hir.functions[0].body);
     assert!(body.contains("Convert"), "{body}");
 }

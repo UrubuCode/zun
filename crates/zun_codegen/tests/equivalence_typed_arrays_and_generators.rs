@@ -1064,7 +1064,12 @@ fn non_overridden_virtual_call_is_jit_eligible() {
 /// is f64 arithmetic: no element-width wraparound, no integer division.
 #[test]
 fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
-    let cases: [(&str, f64); 5] = [
+    let cases: [(&str, f64); 10] = [
+        ("u8.findIndex((v: any) => v > 999) / 2", -0.5),
+        ("\"hello world\".indexOf(\"zz\") / 2", -0.5),
+        ("\"hello world\".indexOf(\"zz\") * 1.5", -1.5),
+        ("\"hello world\".lastIndexOf(\"zz\") / 2", -0.5),
+        ("[10, 20, 30].findIndex((v: any) => v > 99) / 2", -0.5),
         ("u8[0] + u8[1]", 300.0),
         ("(u8[0] << 8) | u8[1]", 51300.0),
         ("-u8[0]", -200.0),

@@ -301,11 +301,13 @@ impl Checker<'_> {
             } else {
                 Ty::String
             };
-            return Ok(hir::Expr {
+            let call = hir::Expr {
                 kind: hir::ExprKind::CallBuiltin { id, args: all },
                 ty,
                 span,
-            });
+            };
+            // `localeCompare` is a JS `number` (PLAN.md section 2.1).
+            return Ok(widen_js_number(call));
         }
         // `number.valueOf()` / `string.valueOf()` — identity, returning
         // the primitive itself. No native needed: the checked receiver

@@ -451,13 +451,35 @@ impl Checker<'_> {
             );
             return Ok(self.poison(span));
         };
-        Ok(hir::Expr {
+        let call = hir::Expr {
             kind: hir::ExprKind::CallBuiltin {
                 id,
                 args: call_args,
             },
             ty: return_ty,
             span,
+        };
+        // PLAN.md section 2.1: these natives return a sized integer on the ABI,
+        // but TypeScript types their result `number`. Keyed on the native name
+        // (the Str rows are `indexOf`/`lastIndexOf`; the array and buffer ones
+        // have their own native names), so nothing is widened twice.
+        Ok(if returns_js_number(receiver_is_string, native_name) {
+            widen_js_number(call)
+        } else {
+            call
         })
+    }
+}
+
+/// Whether the native `native_name` yields a JS `number` although its ABI
+/// return type is a sized integer (PLAN.md section 2.1). An explicit allow-list
+/// keyed on the native name: `Str.indexOf`/`lastIndexOf` (I32) and the array
+/// `findIndex`/`findLastIndex` natives. Length-like and code-unit results are
+/// deliberately absent; they belong to later stages.
+fn returns_js_number(receiver_is_string: bool, native_name: &str) -> bool {
+    match native_name {
+        "indexOf" | "lastIndexOf" => receiver_is_string,
+        "arrayFindIndex" | "arrayFindLastIndex" => true,
+        _ => false,
     }
 }

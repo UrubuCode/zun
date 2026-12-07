@@ -249,13 +249,17 @@ impl Checker<'_> {
                 }
                 None => self.poison(span),
             },
+            // The index is a JS `number` (PLAN.md section 2.1). The native's
+            // ABI return is `i64`, which an index can never exceed the exact
+            // f64 range of, so the widening loses nothing. `indexOf` and
+            // `lastIndexOf` above already reach the caller as `number`.
             "findIndex" => match check_callback(self, cx) {
-                Some(callback) => call(
+                Some(callback) => widen_js_number(call(
                     self,
                     "typedArrayFindIndex",
                     vec![receiver, callback],
                     i64_ty,
-                ),
+                )),
                 None => self.poison(span),
             },
             "some" => match check_callback(self, cx) {

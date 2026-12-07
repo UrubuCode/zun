@@ -659,14 +659,17 @@ impl Checker<'_> {
                         );
                         return Ok(self.poison(span));
                     };
-                    return Ok(hir::Expr {
+                    let call = hir::Expr {
                         kind: hir::ExprKind::CallBuiltin {
                             id,
                             args: call_args,
                         },
                         ty: return_ty,
                         span,
-                    });
+                    };
+                    // `search` is a JS `number` (PLAN.md section 2.1); `match`
+                    // returns an array, which `widen_js_number` leaves alone.
+                    return Ok(widen_js_number(call));
                 }
             }
         }
