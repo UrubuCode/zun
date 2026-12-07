@@ -93,6 +93,11 @@ pub fn with_current_heap<R>(f: impl FnOnce(&Heap) -> R) -> R {
 ///
 /// The pointer is valid only while the corresponding [`HeapScope`] remains
 /// alive. Callers must not retain it beyond that scope.
+///
+/// Inlined unconditionally, like the closure forms above: it is one
+/// thread-local load, and it is the form to use where the caller cannot afford
+/// the panic those carry (an `extern "C"` thunk's fast path).
+#[inline(always)]
 pub fn current_heap_ptr() -> Option<*mut Heap> {
     let ptr = CURRENT_HEAP.with(|cell| cell.get());
     (!ptr.is_null()).then_some(ptr)

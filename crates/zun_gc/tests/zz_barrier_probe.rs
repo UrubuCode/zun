@@ -394,8 +394,72 @@ extern "C" fn thunk_tls_direct(address: i64, slot: i64, value: i64) -> i32 {
     1
 }
 
+/// `zun_jit_store_ref` as it is written now: the cases the two addresses
+/// settle, with nothing called except in tail position, so the fast path needs
+/// no frame, no unwind state and no saved registers. `thunk_production` above
+/// is the form it replaced and is what its general continuation still runs.
+#[inline(never)]
+extern "C" fn thunk_call_free(address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let Some(heap) = zun_gc::current_heap_ptr() else {
+        return thunk_general(address, slot, value);
+    };
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    match unsafe { &*heap }.barrier_need(owner, value as u64) {
+        zun_gc::BarrierNeed::Nothing => {
+            owner.set_field(slot as usize, value as u64);
+            1
+        }
+        zun_gc::BarrierNeed::RememberOwner => {
+            owner.set_field(slot as usize, value as u64);
+            thunk_remember(heap, address)
+        }
+        zun_gc::BarrierNeed::Unknown => thunk_general(address, slot, value),
+    }
+}
+
+/// The call-free thunk with the barrier taken out: the thread-local read and
+/// the store, nothing else. What is left between this row and
+/// `thunk_call_free` is the gate and the two address tests, which is the most
+/// a cheaper gate could still save; between this row and `thunk_plain` is the
+/// thread-local read, which only a heap pointer in a register would remove.
+#[inline(never)]
+extern "C" fn thunk_call_free_no_barrier(address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let Some(heap) = zun_gc::current_heap_ptr() else {
+        return thunk_general(address, slot, value);
+    };
+    black_box(heap);
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    owner.set_field(slot as usize, value as u64);
+    1
+}
+
+#[inline(never)]
+extern "C" fn thunk_remember(heap: *mut zun_gc::Heap, address: i64) -> i32 {
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    unsafe { &mut *heap }.remember_old_owner(owner);
+    1
+}
+
+#[cold]
+#[inline(never)]
+extern "C" fn thunk_general(address: i64, slot: i64, value: i64) -> i32 {
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    zun_gc::with_current_heap_mut(|heap| {
+        heap.store_field(owner, slot as usize, value as u64, true);
+        1
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
+    CallFree,
+    CallFreeNoBarrier,
     InlineStore,
     InlineBarrier,
     Plain,
@@ -463,9 +527,16 @@ fn through(case: Case, shape: Shape) -> Duration {
                 thunk(heap_ptr, black_box(address), 0, values[i & 1] as i64);
             }
         }
-        Shape::Plain | Shape::TlsNumber | Shape::Production | Shape::TlsDirect => {
+        Shape::Plain
+        | Shape::TlsNumber
+        | Shape::Production
+        | Shape::TlsDirect
+        | Shape::CallFree
+        | Shape::CallFreeNoBarrier => {
             let thunk: Thunk = black_box(match shape {
                 Shape::Plain => thunk_plain,
+                Shape::CallFree => thunk_call_free,
+                Shape::CallFreeNoBarrier => thunk_call_free_no_barrier,
                 Shape::TlsNumber => thunk_tls_number,
                 Shape::TlsDirect => thunk_tls_direct,
                 _ => thunk_production,
@@ -479,7 +550,11 @@ fn through(case: Case, shape: Shape) -> Duration {
     drop(scope);
     let barriered = matches!(
         shape,
-        Shape::InlineBarrier | Shape::Production | Shape::TlsDirect | Shape::HeapArg
+        Shape::InlineBarrier
+            | Shape::Production
+            | Shape::TlsDirect
+            | Shape::HeapArg
+            | Shape::CallFree
     );
     let expected = usize::from(barriered && case == Case::OldOwnerYoungChild);
     assert_eq!(heap.remembered_set_len(), expected, "the case is not what its name says");
@@ -521,7 +596,7 @@ fn what_a_reference_store_costs_through_the_thunk() {
         (Case::OldOwnerYoungChild, "old owner, young child (remembered)"),
     ];
     for (case, name) in cases {
-        let mut totals = [Duration::ZERO; 10];
+        let mut totals = [Duration::ZERO; 12];
         for round in 0..ROUNDS {
             for k in 0..totals.len() {
                 let i = (k + round) % totals.len();
@@ -535,7 +610,9 @@ fn what_a_reference_store_costs_through_the_thunk() {
                     6 => model(case, plain_store),
                     7 => model(case, byte_region),
                     8 => model(case, bit_region),
-                    _ => through(case, Shape::TlsDirect),
+                    9 => through(case, Shape::TlsDirect),
+                    10 => through(case, Shape::CallFree),
+                    _ => through(case, Shape::CallFreeNoBarrier),
                 };
             }
         }
@@ -546,7 +623,15 @@ fn what_a_reference_store_costs_through_the_thunk() {
         println!("   inline store + barrier (probe shape) {:.2} ns", t[1]);
         println!("   thunk: store                         {:.2} ns", t[2]);
         println!("   thunk: TLS + store                   {:.2} ns", t[3]);
-        println!("   thunk: TLS + store + barrier (PROD)  {:.2} ns", t[4]);
+        println!("   thunk: TLS + store + barrier (closure form, PROD until the call-free thunk) {:.2} ns", t[4]);
+        println!("   thunk: call-free fast path (PROD)    {:.2} ns", t[10]);
+        println!("   thunk: call-free, TLS + store only   {:.2} ns", t[11]);
+        println!(
+            "   => left in PROD over a bare call+store {:.2}: TLS read {:.2}, gate and address tests {:.2}",
+            t[10] - t[2],
+            t[11] - t[2],
+            t[10] - t[11],
+        );
         println!("   thunk: TLS read inline + store+barrier {:.2} ns", t[9]);
         println!("   thunk: heap argument + store+barrier {:.2} ns", t[5]);
         println!("   CoreCLR helper: store                {:.2} ns", t[6]);

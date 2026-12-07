@@ -1643,6 +1643,42 @@ impl Heap {
         self.write_barrier_by_record(owner, value);
     }
 
+    /// What a reference store of `value` into `owner` needs from the barrier,
+    /// answered from the two addresses alone and without calling anything.
+    ///
+    /// This is [`Heap::write_barrier`]'s address path with its two outcomes
+    /// named instead of acted on, for a caller that must keep its own fast path
+    /// free of calls: the store thunk compiled code reaches is an `extern "C"`
+    /// function, and one call in it that may unwind costs every store a frame
+    /// pointer, an unwind-state store and six saved registers, whether or not
+    /// the call is ever made. [`BarrierNeed::Unknown`] is every case the
+    /// address test cannot answer; the caller then runs `write_barrier` itself.
+    #[inline(always)]
+    pub fn barrier_need(&self, owner: Obj, value: u64) -> BarrierNeed {
+        if !(self.address_barrier_sound() && nursery::fast_barrier_known_enabled()) {
+            return BarrierNeed::Unknown;
+        }
+        let (base, span) = self.nursery_chunks.bounds();
+        // A young owner needs nothing, and is the common case.
+        if (owner.addr() as usize).wrapping_sub(base) < span {
+            return BarrierNeed::Nothing;
+        }
+        // The owner is old. Only a young child needs remembering.
+        if (value as usize).wrapping_sub(base) >= span {
+            return BarrierNeed::Nothing;
+        }
+        BarrierNeed::RememberOwner
+    }
+
+    /// Finish a store that [`Heap::barrier_need`] answered with
+    /// [`BarrierNeed::RememberOwner`]: the address test has already found
+    /// `owner` old and its new child young, so this goes straight to the
+    /// remembered set, exactly as [`Heap::write_barrier`] does from there.
+    #[inline]
+    pub fn remember_old_owner(&mut self, owner: Obj) {
+        self.remember_owner(owner);
+    }
+
     /// The record-based barrier: sound whatever the heap's shape.
     #[inline(never)]
     fn write_barrier_by_record(&mut self, owner: Obj, value: u64) {
@@ -1742,6 +1778,18 @@ impl Heap {
             little_endian,
         ))
     }
+}
+
+/// The answer of [`Heap::barrier_need`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierNeed {
+    /// The store needs no barrier work: the owner is young, or the child is not.
+    Nothing,
+    /// An old owner received a young child: [`Heap::remember_old_owner`] it.
+    RememberOwner,
+    /// The address test does not apply to this heap right now (or its switch
+    /// has not been read yet): run [`Heap::write_barrier`].
+    Unknown,
 }
 
 #[cfg(test)]

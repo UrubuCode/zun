@@ -54,6 +54,28 @@ fn cases() -> Vec<Case> {
             read: |_, owner| Some(owner.field(0) as usize),
         },
         Case {
+            // The compiled reference store: `zun_jit_store_ref` asks the
+            // address test first and only falls back to `store_field`.
+            name: "field slot (barrier_need, as the compiled store does)",
+            make: |heap| heap.alloc(7, crate::RuntimeKind::TypedInstance, 1),
+            store: |heap, owner, child| {
+                // `barrier_need` never reads the switch itself; read it here so
+                // this case exercises the address answer, not only `Unknown`.
+                let _ = crate::fast_barrier_enabled();
+                match heap.barrier_need(owner, child.addr() as u64) {
+                    BarrierNeed::Nothing => owner.set_field(0, child.addr() as u64),
+                    BarrierNeed::RememberOwner => {
+                        owner.set_field(0, child.addr() as u64);
+                        heap.remember_old_owner(owner);
+                    }
+                    BarrierNeed::Unknown => {
+                        heap.store_field(owner, 0, child.addr() as u64, true)
+                    }
+                }
+            },
+            read: |_, owner| Some(owner.field(0) as usize),
+        },
+        Case {
             name: "any-typed field (store_any_field)",
             make: |heap| heap.alloc(1, crate::RuntimeKind::TypedInstance, 1),
             store: |heap, owner, child| heap.store_any_field(owner, 0, object_any(child)),

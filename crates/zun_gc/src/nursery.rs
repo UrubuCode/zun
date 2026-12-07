@@ -229,19 +229,32 @@ impl NurseryChunks {
 /// once.
 #[inline]
 pub fn fast_barrier_enabled() -> bool {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static STATE: AtomicU8 = AtomicU8::new(0);
+    use std::sync::atomic::Ordering;
     #[cold]
     fn read() -> bool {
         let off = std::env::var_os("ZUN_GC_FAST_BARRIER").is_some_and(|value| value == "0");
-        STATE.store(if off { 2 } else { 1 }, Ordering::Relaxed);
+        FAST_BARRIER_STATE.store(if off { 2 } else { 1 }, Ordering::Relaxed);
         !off
     }
-    match STATE.load(Ordering::Relaxed) {
+    match FAST_BARRIER_STATE.load(Ordering::Relaxed) {
         1 => true,
         2 => false,
         _ => read(),
     }
+}
+
+/// The switch as last read: 0 not read yet, 1 fast path, 2 record path.
+static FAST_BARRIER_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the switch has been read and selects the fast path.
+///
+/// Unlike [`fast_barrier_enabled`] this never reads the environment, so it
+/// contains no call at all: a switch nobody has read yet answers `false`, and
+/// the caller falls back to a path that does read it. That is what lets a
+/// caller keep its own fast path free of anything that could unwind.
+#[inline(always)]
+pub(crate) fn fast_barrier_known_enabled() -> bool {
+    FAST_BARRIER_STATE.load(std::sync::atomic::Ordering::Relaxed) == 1
 }
 
 #[cfg(test)]

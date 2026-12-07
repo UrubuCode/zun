@@ -221,11 +221,55 @@ pub extern "C" fn zun_jit_array_store_object(address: i64, index: i64, value: i6
 }
 
 /// Store a managed object field and run the generational write barrier.
+///
+/// The body is only the cases the two addresses settle, and it calls nothing
+/// except in tail position. That is deliberate and load-bearing: this is an
+/// `extern "C"` function, so a single call in it that may unwind makes the
+/// compiler guard the whole function (a frame pointer, an unwind-state store
+/// and six saved registers on every store, taken or not), and a call that is
+/// not a tail call keeps those registers saved for its sake. Both out-of-line
+/// continuations are therefore `extern "C"` themselves (such a call cannot
+/// unwind into its caller) and are reached by a jump.
 #[inline]
 pub extern "C" fn zun_jit_store_ref(address: i64, slot: i64, value: i64) -> i32 {
     if slot < 0 {
         return 0;
     }
+    let Some(heap) = zun_gc::current_heap_ptr() else {
+        return store_ref_general(address, slot, value);
+    };
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    // SAFETY: `HeapScope` keeps the registered heap valid on this thread. The
+    // shared borrow ends on this line, before an arm below takes `&mut` from
+    // the same pointer.
+    let need = unsafe { &*heap }.barrier_need(owner, value as u64);
+    match need {
+        zun_gc::BarrierNeed::Nothing => {
+            owner.set_field(slot as usize, value as u64);
+            1
+        }
+        zun_gc::BarrierNeed::RememberOwner => {
+            owner.set_field(slot as usize, value as u64);
+            store_ref_remember(heap, address)
+        }
+        zun_gc::BarrierNeed::Unknown => store_ref_general(address, slot, value),
+    }
+}
+
+/// An old owner just received a young child: remember the owner.
+#[inline(never)]
+extern "C" fn store_ref_remember(heap: *mut zun_gc::Heap, address: i64) -> i32 {
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    // SAFETY: the caller read `heap` from the live `HeapScope` of this thread.
+    unsafe { &mut *heap }.remember_old_owner(owner);
+    1
+}
+
+/// The store whatever the heap's shape: no heap registered (which panics, as
+/// it always has), the record barrier, or a barrier switch not read yet.
+#[cold]
+#[inline(never)]
+extern "C" fn store_ref_general(address: i64, slot: i64, value: i64) -> i32 {
     let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
     zun_gc::with_current_heap_mut(|heap| {
         heap.store_field(owner, slot as usize, value as u64, true);
