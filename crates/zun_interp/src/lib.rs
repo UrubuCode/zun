@@ -1039,7 +1039,7 @@ impl Interp<'_> {
                 // Integer arithmetic is width-generic here: the result kind
                 // comes from the operands (which sema guarantees match) and the
                 // value wraps to that width. A future typed-stack JIT will
-                // specialize these by stack type (PLAN.md §4.2).
+                // specialize these by stack type (PLAN.md §2.1).
                 Opcode::ConstI32 => push(stack, Value::Int(
                     operand_i32(&instr.operand) as i64,
                     zun_il::NumKind::I32,

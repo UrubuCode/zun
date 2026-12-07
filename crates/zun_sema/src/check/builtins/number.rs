@@ -8,7 +8,9 @@ impl Checker<'_> {
     /// Coerce a computed array index to an integer. An integer passes through;
     /// a `number`/`any` index is converted (JS `ToInteger` on the index) rather
     /// than rejected, so `arr[someNumber]` works.
-    pub(in crate::check) fn coerce_array_index(&mut self, index: hir::Expr) -> hir::Expr {
+    pub(in crate::check) fn coerce_array_index(&mut self, mut index: hir::Expr) -> hir::Expr {
+        // A widened integer (a typed-array element read) narrows back for free.
+        narrow_js_number(&mut index, Ty::Int(IntKind::U64));
         if index.ty.is_int() || index.ty.is_error() {
             return index;
         }

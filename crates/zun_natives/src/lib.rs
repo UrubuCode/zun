@@ -1,7 +1,7 @@
 //! Native modules — the runtime-implemented part of the standard library
 //! (the `io`, `time`, … namespaces of `zun:core`), the analogue of .NET
 //! InternalCall bodies and Rust's `std::sys`. Distinct from FFI/P-Invoke, which
-//! calls *external* native libraries (PLAN.md §4.4).
+//! calls *external* native libraries (PLAN.md §3.4).
 //!
 //! Each module lives in its own directory and is **self-contained**: its
 //! signatures *and* implementations sit together, as a list of [`NativeFn`]s.

@@ -306,6 +306,9 @@ impl Checker<'_> {
                         span,
                     };
                 }
+                // A widened integer element read stored into an integer element
+                // narrows directly (flat: never through arithmetic).
+                narrow_js_number(&mut value, elem_ty);
                 coerce_numeric_literal(&mut value, elem_ty);
                 // A JS `number` stored into an integer element is
                 // converted (NaN -> 0, truncation) like a typed-array set.

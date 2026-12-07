@@ -69,7 +69,9 @@ use ast_scan::*;
 use builtins::typed_array::data_view_accessor;
 use class_layout::PrivateUse;
 use decorators::decorator_context_entry;
-use numeric_literals::{coerce_numeric_literal, unify_numeric_literal};
+use numeric_literals::{
+    coerce_numeric_literal, narrow_js_number, unify_numeric_literal, widen_js_number,
+};
 #[path = "../types.rs"]
 mod types;
 

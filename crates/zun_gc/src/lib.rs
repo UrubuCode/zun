@@ -1,7 +1,7 @@
 //! The Zun runtime heap.
 //!
 //! An object allocator shared, by design, between the interpreter and
-//! the JIT (PLAN.md §4.3, step 2). An object is a contiguous run of 8-byte
+//! the JIT (PLAN.md §2, the shared object model). An object is a contiguous run of 8-byte
 //! slots: slot 0 holds the type RID, slot 1 holds the identity hash, and slots
 //! `2..=field_count + 1` hold the fields.
 //! Field slots are **raw** — a number's bits, an integer, a boolean, a nested

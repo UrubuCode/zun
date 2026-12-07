@@ -1201,3 +1201,21 @@ fn annotated_class_instance_keeps_its_type_on_the_cell_path() {
         Ty::Instance(_)
     ));
 }
+
+#[test]
+fn typed_array_element_is_a_number_in_arithmetic() {
+    check_ok("function f(u8: Uint8Array, i: number) { let a = 0; a += u8[i]; }");
+    check_ok("function f(u8: Uint8Array, i: number) { let h: u32 = 5; let x = h ^ u8[i]; }");
+    check_ok("function f(u8: Uint8Array): boolean { return u8[0] > 249.5; }");
+}
+
+#[test]
+fn typed_array_element_narrows_into_an_integer_slot() {
+    let hir = check_ok("function f(u8: Uint8Array, i: number) { let b: u8 = u8[0]; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(!body.contains("Convert"), "narrowing must drop the widening: {body}");
+    // The same read in an arithmetic position keeps its widening.
+    let hir = check_ok("function f(u8: Uint8Array) { let b = u8[0] + 1; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(body.contains("Convert"), "{body}");
+}

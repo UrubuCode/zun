@@ -401,15 +401,27 @@ impl Checker<'_> {
                         ty: ret,
                         span,
                     };
-                    // An element read is a JS `number`: a `Float32Array`
-                    // element widens (exactly) to f64 at the boundary.
-                    if ret == Ty::F32 {
-                        return hir::Expr {
-                            kind: hir::ExprKind::Convert {
-                                value: Box::new(read),
-                            },
-                            ty: Ty::F64,
-                            span,
+                    // An element read is a JS `number` (f64) in TypeScript, so a
+                    // `Float32Array` element and every integer element of at most
+                    // 32 bits widen (exactly) to f64 at the boundary; a slot that
+                    // demands an integer narrows it back for free. 64-bit elements
+                    // are `bigint` in TypeScript and keep their integer type.
+                    let widens = match ret {
+                        Ty::F32 => true,
+                        Ty::Int(k) => k.bits <= 32,
+                        _ => false,
+                    };
+                    if widens {
+                        return if ret == Ty::F32 {
+                            hir::Expr {
+                                kind: hir::ExprKind::Convert {
+                                    value: Box::new(read),
+                                },
+                                ty: Ty::F64,
+                                span,
+                            }
+                        } else {
+                            widen_js_number(read)
                         };
                     }
                     return read;

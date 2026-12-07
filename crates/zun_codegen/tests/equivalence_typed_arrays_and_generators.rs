@@ -1059,3 +1059,40 @@ fn non_overridden_virtual_call_is_jit_eligible() {
     assert!(matches!((jit_result, interp_result),
         (RetVal::Int(a), Value::Int(b, _)) if a == b && a == 7));
 }
+
+/// A typed-array element read is a JS `number`, so arithmetic over elements
+/// is f64 arithmetic: no element-width wraparound, no integer division.
+#[test]
+fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
+    let cases: [(&str, f64); 5] = [
+        ("u8[0] + u8[1]", 300.0),
+        ("(u8[0] << 8) | u8[1]", 51300.0),
+        ("-u8[0]", -200.0),
+        ("u32[0] | 0", -1.0),
+        ("i8[0] / 2", -2.5),
+    ];
+    for (expr, expected) in cases {
+        let src = format!(
+            "function main(): number {{ \
+               const u8 = new Uint8Array(2); u8[0] = 200; u8[1] = 100; \
+               const u32 = new Uint32Array(1); u32[0] = 4294967295; \
+               const i8 = new Int8Array(1); i8[0] = -5; \
+               return {expr}; }}"
+        );
+        let module = compile(&src);
+        let entry = module.entry_point.expect("entry point").rid();
+        match interp_entry(&module) {
+            Value::Float(n, _) => assert_eq!(n, expected, "interpreter: {expr}"),
+            Value::Int(n, _) => assert_eq!(n as f64, expected, "interpreter: {expr}"),
+            other => panic!("{expr}: unexpected {other:?}"),
+        }
+        let jit = zun_codegen::Jit::compile(&module).expect("jit compiles");
+        if jit.is_compiled(entry) {
+            match jit.call_entry(entry).expect("jit call") {
+                RetVal::Float(n) => assert_eq!(n, expected, "jit: {expr}"),
+                RetVal::Int(n) => assert_eq!(n as f64, expected, "jit: {expr}"),
+                other => panic!("{expr}: unexpected jit {other:?}"),
+            }
+        }
+    }
+}

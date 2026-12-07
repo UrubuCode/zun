@@ -13,9 +13,10 @@ impl Checker<'_> {
         if lhs.ty.is_error() || rhs.ty.is_error() {
             return Ty::Error;
         }
-        // Both numeric operands must be the same numeric type (no implicit
-        // int/float mixing; conversions are explicit — PLAN.md §4.2).
-        // Both operands must be the same numeric type, exact width included.
+        // Both numeric operands must be the same numeric type, exact width
+        // included: there is no implicit int/float mixing here. A `number`
+        // producer is `f64` and narrowing to an int is explicit at the slot
+        // (PLAN.md §2.1).
         let same_numeric = |a: Ty, b: Ty| {
             matches!((a, b),
             (Ty::Int(x), Ty::Int(y)) if x == y)

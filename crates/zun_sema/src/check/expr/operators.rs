@@ -119,7 +119,18 @@ impl Checker<'_> {
         }
         // Let an integral number literal take on an Int sibling's type
         // so `x + 1` type-checks when `x: int` (and vice versa).
-        unify_numeric_literal(&mut lhs, &mut rhs);
+        let comparison = matches!(
+            *op,
+            ast::BinaryOp::Lt
+                | ast::BinaryOp::Le
+                | ast::BinaryOp::Gt
+                | ast::BinaryOp::Ge
+                | ast::BinaryOp::Eq
+                | ast::BinaryOp::Ne
+                | ast::BinaryOp::LooseEq
+                | ast::BinaryOp::LooseNe
+        );
+        unify_numeric_literal(&mut lhs, &mut rhs, comparison);
         // A JS `number` (f64) meeting a fixed-width integer (e.g. a
         // string `.length`) widens the integer to `number`.
         if matches!(
@@ -682,8 +693,10 @@ impl Checker<'_> {
         let ast::Expr::Cast { expr, ty, .. } = expr else {
             unreachable!()
         };
-        let value = self.check_expr(cx, expr);
+        let mut value = self.check_expr(cx, expr);
         let target = self.resolve_annotation(ty);
+        // `(u8Elem) as u32`: the widened element narrows straight back.
+        narrow_js_number(&mut value, target);
         // `x as any` is a widening assertion: box a concrete value into
         // the dynamic carrier (a value already `any` passes through).
         if target == Ty::Any {
