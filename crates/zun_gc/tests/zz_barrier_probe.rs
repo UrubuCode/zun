@@ -298,3 +298,379 @@ fn what_a_remembered_barrier_costs_by_owner_count() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The production shape.
+//
+// The rows above call `Heap::store_field` with the heap in hand, so the Zun
+// barrier is INLINED into the loop while the CoreCLR models are called: that is
+// not what compiled code does. A compiled reference store is a call to
+// `zun_jit_store_ref` (`zun_codegen/src/thunks/misc.rs`), which finds the heap
+// through a thread-local (`with_current_heap_mut`) and then runs `store_field`.
+// The thunks below are that function's body, term by term, and every one is
+// called through an opaque `extern "C"` pointer, as generated code calls an
+// imported symbol. Each difference substitutes one term for another that does
+// real work; none deletes one:
+//
+//   call            = thunk_plain      - the same store inline
+//   barrier         = thunk_heap_arg   - thunk_plain
+//   TLS read        = thunk_tls_direct - thunk_heap_arg
+//   closure wrapper = thunk_production - thunk_tls_direct
+//
+// The last term exists because `with_current_heap_mut` is not inlined into the
+// thunk in the shipped binary (read from its disassembly: 877 out-of-line
+// instances, one per thunk). `thunk_tls_number` shows the same wrapper when
+// nothing waits on the heap pointer, which is why the terms are measured by
+// substitution and not summed from separate rows.
+//
+// What this cannot see is the caller's side of the call in generated code
+// (caller-saved values spilled around it), which is on top of every row.
+
+type Thunk = extern "C" fn(i64, i64, i64) -> i32;
+
+/// The call and the store, nothing else.
+#[inline(never)]
+extern "C" fn thunk_plain(address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    owner.set_field(slot as usize, value as u64);
+    1
+}
+
+/// The thunk with the thread-local lookup but a non-reference store.
+#[inline(never)]
+extern "C" fn thunk_tls_number(address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    zun_gc::with_current_heap_mut(|heap| {
+        heap.store_field(owner, slot as usize, value as u64, false);
+        1
+    })
+}
+
+/// `zun_jit_store_ref`, verbatim.
+#[inline(never)]
+extern "C" fn thunk_production(address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    zun_gc::with_current_heap_mut(|heap| {
+        heap.store_field(owner, slot as usize, value as u64, true);
+        1
+    })
+}
+
+/// The same store with the heap passed in, as a context register would.
+#[inline(never)]
+extern "C" fn thunk_heap_arg(heap: *mut zun_gc::Heap, address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    unsafe { &mut *heap }.store_field(owner, slot as usize, value as u64, true);
+    1
+}
+
+/// The production store with the thread-local read written out, instead of a
+/// closure handed to `with_current_heap_mut`. In the shipped binary that
+/// generic is NOT inlined into the thunk (a second call, the three arguments
+/// passed through the stack, five registers saved): this row is what the same
+/// thread-local costs without that wrapper.
+#[inline(never)]
+extern "C" fn thunk_tls_direct(address: i64, slot: i64, value: i64) -> i32 {
+    if slot < 0 {
+        return 0;
+    }
+    let owner = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    let Some(heap) = zun_gc::current_heap_ptr() else {
+        return 0;
+    };
+    unsafe { &mut *heap }.store_field(owner, slot as usize, value as u64, true);
+    1
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    InlineStore,
+    InlineBarrier,
+    Plain,
+    TlsNumber,
+    Production,
+    TlsDirect,
+    HeapArg,
+}
+
+fn setup(case: Case, chunks: usize) -> (Box<zun_gc::Heap>, zun_gc::Obj, [u64; 2]) {
+    let mut heap = Box::new(zun_gc::Heap::new());
+    let (owner, a, b) = match case {
+        Case::YoungOwner => {
+            fill(&mut heap, chunks);
+            let owner = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+            let a = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+            let b = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+            (owner, a, b)
+        }
+        Case::OldOwnerOldChild => {
+            let mut roots = vec![
+                heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1),
+                heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1),
+                heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1),
+            ];
+            unsafe { heap.collect_young_evacuating(&mut roots, &no_refs, &mut |_| {}) };
+            fill(&mut heap, chunks);
+            (roots[0], roots[1], roots[2])
+        }
+        Case::OldOwnerYoungChild => {
+            let mut roots = vec![heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1)];
+            unsafe { heap.collect_young_evacuating(&mut roots, &no_refs, &mut |_| {}) };
+            fill(&mut heap, chunks);
+            let a = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+            let b = heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, 1);
+            (roots[0], a, b)
+        }
+    };
+    (heap, owner, [a.addr() as u64, b.addr() as u64])
+}
+
+fn through(case: Case, shape: Shape) -> Duration {
+    let (mut heap, owner, values) = setup(case, 8);
+    let heap_ptr: *mut zun_gc::Heap = &mut *heap;
+    let scope = unsafe { zun_gc::HeapScope::enter(heap_ptr) };
+    let address = owner.addr() as i64;
+    let start = Instant::now();
+    match shape {
+        Shape::InlineStore => {
+            for i in 0..N {
+                black_box(owner).set_field(0, values[i & 1]);
+            }
+        }
+        Shape::InlineBarrier => {
+            let heap = unsafe { &mut *heap_ptr };
+            for i in 0..N {
+                heap.store_field(black_box(owner), 0, values[i & 1], true);
+            }
+        }
+        Shape::HeapArg => {
+            let thunk = black_box(
+                thunk_heap_arg as extern "C" fn(*mut zun_gc::Heap, i64, i64, i64) -> i32,
+            );
+            for i in 0..N {
+                thunk(heap_ptr, black_box(address), 0, values[i & 1] as i64);
+            }
+        }
+        Shape::Plain | Shape::TlsNumber | Shape::Production | Shape::TlsDirect => {
+            let thunk: Thunk = black_box(match shape {
+                Shape::Plain => thunk_plain,
+                Shape::TlsNumber => thunk_tls_number,
+                Shape::TlsDirect => thunk_tls_direct,
+                _ => thunk_production,
+            });
+            for i in 0..N {
+                thunk(black_box(address), 0, values[i & 1] as i64);
+            }
+        }
+    }
+    let elapsed = start.elapsed();
+    drop(scope);
+    let barriered = matches!(
+        shape,
+        Shape::InlineBarrier | Shape::Production | Shape::TlsDirect | Shape::HeapArg
+    );
+    let expected = usize::from(barriered && case == Case::OldOwnerYoungChild);
+    assert_eq!(heap.remembered_set_len(), expected, "the case is not what its name says");
+    elapsed
+}
+
+#[inline(never)]
+unsafe fn bit_region(p: &Patched, slot: *mut u64, value: u64) {
+    unsafe {
+        *slot = value;
+        let owner_generation = *p.region_generation.wrapping_add(slot as usize >> 22);
+        if owner_generation == 0 {
+            return;
+        }
+        if value < p.lo || value >= p.hi {
+            return;
+        }
+        let child_generation = *p.region_generation.wrapping_add(value as usize >> 22);
+        if child_generation >= owner_generation {
+            return;
+        }
+        // One card BIT per 256 bytes, set with a locked `or` only when clear
+        // (`JIT_WriteBarrier_Bit_Region64`, lines 301-314).
+        let card = p.cards.wrapping_add(slot as usize >> 11);
+        let bit = 1u8 << ((slot as usize >> 8) & 7);
+        if *card & bit == 0 {
+            (*card.cast::<std::sync::atomic::AtomicU8>())
+                .fetch_or(bit, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+#[ignore = "measurement, not a gate"]
+fn what_a_reference_store_costs_through_the_thunk() {
+    let cases = [
+        (Case::YoungOwner, "young owner"),
+        (Case::OldOwnerOldChild, "old owner, old child"),
+        (Case::OldOwnerYoungChild, "old owner, young child (remembered)"),
+    ];
+    for (case, name) in cases {
+        let mut totals = [Duration::ZERO; 10];
+        for round in 0..ROUNDS {
+            for k in 0..totals.len() {
+                let i = (k + round) % totals.len();
+                totals[i] += match i {
+                    0 => through(case, Shape::InlineStore),
+                    1 => through(case, Shape::InlineBarrier),
+                    2 => through(case, Shape::Plain),
+                    3 => through(case, Shape::TlsNumber),
+                    4 => through(case, Shape::Production),
+                    5 => through(case, Shape::HeapArg),
+                    6 => model(case, plain_store),
+                    7 => model(case, byte_region),
+                    8 => model(case, bit_region),
+                    _ => through(case, Shape::TlsDirect),
+                };
+            }
+        }
+        let t: Vec<f64> = totals.iter().map(|&d| ns(d)).collect();
+        let fast = zun_gc::fast_barrier_enabled();
+        println!("-- {name} (fast barrier {})", if fast { "ON" } else { "OFF (record path)" });
+        println!("   inline store                         {:.2} ns", t[0]);
+        println!("   inline store + barrier (probe shape) {:.2} ns", t[1]);
+        println!("   thunk: store                         {:.2} ns", t[2]);
+        println!("   thunk: TLS + store                   {:.2} ns", t[3]);
+        println!("   thunk: TLS + store + barrier (PROD)  {:.2} ns", t[4]);
+        println!("   thunk: TLS read inline + store+barrier {:.2} ns", t[9]);
+        println!("   thunk: heap argument + store+barrier {:.2} ns", t[5]);
+        println!("   CoreCLR helper: store                {:.2} ns", t[6]);
+        println!("   CoreCLR helper: Byte_Region64        {:.2} ns", t[7]);
+        println!("   CoreCLR helper: Bit_Region64         {:.2} ns", t[8]);
+        println!(
+            "   => call {:.2}   TLS read {:.2}   closure wrapper {:.2}   barrier in a thunk {:.2}   CoreCLR barrier {:.2}",
+            t[2] - t[0],
+            t[9] - t[5],
+            t[4] - t[9],
+            t[5] - t[2],
+            t[8] - t[6],
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The remembered case as the live set grows, against two structures that do
+// not hash: CoreCLR's card bit, and a remembered bit in the owner's own header
+// with a plain list beside it. The second needs no object enumeration by
+// address, because the list still names owners exactly; it is modelled here on
+// a flat arena of 4-slot objects whose word 0 is the header.
+
+const HEADER_OLD: u64 = 1 << 63;
+const HEADER_REMEMBERED: u64 = 1 << 62;
+
+#[inline(never)]
+unsafe fn header_bits(log: &mut Vec<usize>, owner: *mut u64, slot: usize, value: u64) {
+    unsafe {
+        *owner.add(2 + slot) = value;
+        let header = *owner;
+        // A young owner, or an old one already on the list: nothing to do.
+        if header & (HEADER_OLD | HEADER_REMEMBERED) != HEADER_OLD {
+            return;
+        }
+        if value == 0 || *(value as *const u64) & HEADER_OLD != 0 {
+            return;
+        }
+        *owner = header | HEADER_REMEMBERED;
+        log.push(owner as usize);
+    }
+}
+
+/// `owners` old 32-byte objects stored into round-robin, the child young.
+/// Returns (plain store, Bit_Region64, header bit + list).
+fn model_owners(owners: usize) -> [Duration; 3] {
+    const REGION: usize = 1 << 22;
+    assert!(owners * 32 <= REGION - 8192);
+    let mut arena = vec![0u64; 3 * REGION / 8];
+    let base = arena.as_mut_ptr() as usize;
+    let old = (base + REGION - 1) & !(REGION - 1);
+    let young = old + REGION;
+    let end = base + 3 * REGION;
+    let first_card = base >> 11;
+    let first_region = base >> 22;
+    let values = [(young + 8192) as u64, (young + 8256) as u64];
+    let mut out = [Duration::ZERO; 3];
+    for (which, slot_out) in out.iter_mut().enumerate() {
+        let mut cards = vec![0u8; (end >> 11) - first_card + 1];
+        let mut generations = vec![2u8; (end >> 22) - first_region + 1];
+        generations[(young >> 22) - first_region] = 0;
+        let patched = Patched {
+            lo: young as u64,
+            hi: (young + REGION) as u64,
+            cards: cards.as_mut_ptr().wrapping_sub(first_card),
+            region_generation: generations.as_mut_ptr().wrapping_sub(first_region),
+        };
+        for i in 0..owners {
+            unsafe { *((old + i * 32) as *mut u64) = HEADER_OLD | 1 };
+        }
+        let mut log: Vec<usize> = Vec::new();
+        let barrier: Barrier = black_box(if which == 0 { plain_store } else { bit_region });
+        let headers = black_box(
+            header_bits as unsafe fn(&mut Vec<usize>, *mut u64, usize, u64),
+        );
+        let start = Instant::now();
+        for i in 0..N {
+            let owner = old + black_box(i % owners) * 32;
+            if which == 2 {
+                unsafe { headers(&mut log, owner as *mut u64, 0, values[i & 1]) };
+            } else {
+                unsafe { barrier(&patched, (owner + 16) as *mut u64, values[i & 1]) };
+            }
+        }
+        *slot_out = start.elapsed();
+        if which == 2 {
+            assert_eq!(log.len(), owners, "every owner is listed exactly once");
+        }
+        black_box((&cards, &generations));
+    }
+    black_box(&arena);
+    out
+}
+
+#[test]
+#[ignore = "measurement, not a gate"]
+fn what_a_remembered_barrier_costs_as_the_live_set_grows() {
+    let counts = [1usize, 1024, 65_536];
+    let mut real = vec![[Duration::ZERO; 2]; counts.len()];
+    let mut models = vec![[Duration::ZERO; 3]; counts.len()];
+    for _ in 0..ROUNDS {
+        for (k, &owners) in counts.iter().enumerate() {
+            real[k][0] += real_owners(owners, false);
+            real[k][1] += real_owners(owners, true);
+            for (total, run) in models[k].iter_mut().zip(model_owners(owners)) {
+                *total += run;
+            }
+        }
+    }
+    let fast = zun_gc::fast_barrier_enabled();
+    println!(
+        "-- old owner, young child, N distinct owners round-robin (fast barrier {})",
+        if fast { "ON" } else { "OFF (record path)" }
+    );
+    for (k, &owners) in counts.iter().enumerate() {
+        let (store, both) = (ns(real[k][0]), ns(real[k][1]));
+        let m: Vec<f64> = models[k].iter().map(|&d| ns(d)).collect();
+        println!(
+            "   {owners:>6} owner(s): Zun HashSet (inline) {:.2}   Bit_Region64 (called) {:.2}   \
+             header bit + list (called) {:.2} ns   [stores: {store:.2} / {:.2}]",
+            both - store,
+            m[1] - m[0],
+            m[2] - m[0],
+            m[0]
+        );
+    }
+}

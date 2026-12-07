@@ -267,3 +267,81 @@ impl Heap {
             .is_some_and(|idx| self.records[idx].alive && self.records[idx].addr as usize == addr)
     }
 }
+
+impl Heap {
+    /// Every disagreement between where storage is and what the address-based
+    /// write barrier (`Heap::address_barrier_sound`) and the two free lists
+    /// assume about it.
+    ///
+    /// The remembered-set check above only notices a broken address test when a
+    /// program happens to store an old-to-young edge while it is broken. This
+    /// one checks the premise itself, on every heap a collection sees, whether
+    /// or not anything was stored:
+    ///
+    /// * while the address barrier is taken as sound, a live record is young
+    ///   exactly when its address is inside the nursery's reserved range;
+    /// * `free` names dead records whose block is tenured storage;
+    /// * `free_nursery` names dead records whose block is inside a current
+    ///   nursery chunk, and is non-empty only while `nursery_pinned` (the
+    ///   release of the nursery must have emptied it: a stale entry is a
+    ///   use-after-free on the next allocation of that size).
+    pub fn address_invariant_violations(&self) -> Vec<String> {
+        let mut violations = Vec::new();
+        let ranges = self.nursery_ranges();
+        let in_chunk = |addr: *mut u64| crate::collection::address_in(&ranges, addr);
+        if self.address_barrier_sound() {
+            for record in self.records.iter().filter(|record| record.alive) {
+                let in_range = self.nursery_chunks.in_range(record.addr as usize);
+                let young = record.generation == records::Generation::Young;
+                if in_range != young {
+                    violations.push(format!(
+                        "{:?} object {:#x} is {} the nursery range while the address barrier is on",
+                        record.generation,
+                        record.addr as usize,
+                        if in_range { "inside" } else { "outside" }
+                    ));
+                }
+            }
+        }
+        for &idx in self.free.values().flatten() {
+            let record = &self.records[idx];
+            if record.alive
+                || record.addr.is_null()
+                || self.nursery_chunks.in_range(record.addr as usize)
+                || in_chunk(record.addr)
+            {
+                violations.push(format!(
+                    "tenured free list names record {idx} at {:#x} (alive: {}), which is not a \
+                     dead tenured block",
+                    record.addr as usize, record.alive
+                ));
+            }
+        }
+        if !self.nursery_pinned && self.free_nursery.values().any(|list| !list.is_empty()) {
+            violations.push(
+                "nursery free list is not empty although the nursery was released".to_string(),
+            );
+        }
+        for &idx in self.free_nursery.values().flatten() {
+            let record = &self.records[idx];
+            if record.alive || record.addr.is_null() || !in_chunk(record.addr) {
+                violations.push(format!(
+                    "nursery free list names record {idx} at {:#x} (alive: {}), which is not a \
+                     dead block in a current nursery chunk",
+                    record.addr as usize, record.alive
+                ));
+            }
+        }
+        violations
+    }
+
+    /// Panic when storage placement disagrees with the address barrier's premise.
+    pub(crate) fn verify_address_invariant(&self) {
+        let violations = self.address_invariant_violations();
+        assert!(
+            violations.is_empty(),
+            "address-barrier invariant broken: {}",
+            violations.join("; ")
+        );
+    }
+}

@@ -91,32 +91,10 @@ impl Heap {
         };
         let identity_hash = self.allocate_identity_hash();
         self.allocations = self.allocations.saturating_add(1);
-        if let Some(idx) = self.free.get_mut(&body).and_then(Vec::pop) {
-            let addr = self.records[idx].addr;
-            unsafe {
-                std::ptr::write_bytes(addr, 0, zun_core::OBJECT_HEADER_SLOTS + body);
-                *addr = header;
-                *addr.add(1) = identity_hash;
+        if !self.free_nursery.is_empty() {
+            if let Some(idx) = self.free_nursery.get_mut(&body).and_then(Vec::pop) {
+                return self.reuse_nursery_slot(idx, header, identity_hash, field_count, payload_slots);
             }
-            // The bucket key is the TOTAL body size, so the block is exactly big
-            // enough, but its former occupant may have split it between fields
-            // and payload differently.
-            self.records[idx].field_count = field_count;
-            self.records[idx].payload_slots = payload_slots;
-            self.records[idx].alive = true;
-            self.records[idx].marked = false;
-            self.records[idx].generation = Generation::Young;
-            // A slot a full collection freed in tenured storage is young again
-            // at a tenured address: the barrier cannot use the address to say so.
-            if !self.nursery_chunks.in_range(addr as usize) {
-                self.young_outside_nursery = true;
-            }
-            self.addr_index.insert(addr as usize, idx);
-            self.nursery_records.push(idx);
-            self.nursery_bytes = self.nursery_bytes.saturating_add(
-                (zun_core::OBJECT_HEADER_SLOTS + body) * std::mem::size_of::<u64>(),
-            );
-            return Obj(addr);
         }
         let slots = zun_core::OBJECT_HEADER_SLOTS + body;
         assert!(slots <= CHUNK_SLOTS, "object larger than a heap chunk");
@@ -128,10 +106,9 @@ impl Heap {
                 self.nursery_active += 1;
             } else {
                 let position = self.nursery_chunks.len();
-                let (start, in_range) = self.nursery_chunks.push();
-                if !in_range {
-                    self.young_outside_nursery = true;
-                }
+                // A chunk outside the reserved range is noticed by the barrier's
+                // gate through `NurseryChunks::has_boxed`, not flagged here.
+                let start = self.nursery_chunks.push();
                 self.addr_index.register_chunk(position, start as usize);
                 self.nursery_active = self.nursery_chunks.len() - 1;
             }
@@ -186,6 +163,45 @@ impl Heap {
             .nursery_bytes
             .saturating_add(slots * std::mem::size_of::<u64>());
         Obj(base)
+    }
+
+    /// Hand the dead nursery-resident record `idx`'s block to a new young object.
+    /// The block is exactly `field_count + payload_slots` big (the list is keyed by
+    /// total body size) and still inside the nursery, so the address barrier's
+    /// premise holds.
+    #[cold]
+    #[inline(never)]
+    fn reuse_nursery_slot(
+        &mut self,
+        idx: usize,
+        header: u64,
+        identity_hash: u64,
+        field_count: usize,
+        payload_slots: usize,
+    ) -> Obj {
+        // The list is emptied by whatever releases the nursery, which is also the
+        // only thing that clears `nursery_pinned`: a slot popped while unpinned
+        // would be storage the bump allocator has been given back.
+        debug_assert!(self.nursery_pinned, "a nursery slot outlived the nursery release");
+        let body = field_count + payload_slots;
+        let addr = self.records[idx].addr;
+        unsafe {
+            std::ptr::write_bytes(addr, 0, zun_core::OBJECT_HEADER_SLOTS + body);
+            *addr = header;
+            *addr.add(1) = identity_hash;
+        }
+        let record = &mut self.records[idx];
+        record.field_count = field_count;
+        record.payload_slots = payload_slots;
+        record.alive = true;
+        record.marked = false;
+        record.generation = Generation::Young;
+        self.addr_index.insert(addr as usize, idx);
+        self.nursery_records.push(idx);
+        self.nursery_bytes = self.nursery_bytes.saturating_add(
+            (zun_core::OBJECT_HEADER_SLOTS + body) * std::mem::size_of::<u64>(),
+        );
+        Obj(addr)
     }
 
     /// The address ranges currently owned by nursery chunks, as
@@ -269,6 +285,18 @@ impl Heap {
     /// nursery. The caller copies the object payload and updates its record.
     pub(super) fn alloc_old_slots(&mut self, slots: usize) -> *mut u64 {
         assert!(slots <= CHUNK_SLOTS, "object larger than a heap chunk");
+        // The old generation's own free space first: a tenured slot a full
+        // collection freed, of exactly this size. The block belonged to a dead
+        // record, which gives it up (its index is reusable at a fresh address).
+        // `free` holds tenured storage only (nursery slots live in `free_nursery`).
+        let body = slots - zun_core::OBJECT_HEADER_SLOTS;
+        if let Some(idx) = self.free.get_mut(&body).and_then(Vec::pop) {
+            let addr = self.records[idx].addr;
+            debug_assert!(!self.records[idx].alive && !addr.is_null());
+            self.records[idx].addr = std::ptr::null_mut();
+            self.free_records.push(idx);
+            return addr;
+        }
         if self.chunks.is_empty() || self.cursor + slots > CHUNK_SLOTS {
             self.chunks.push(vec![0u64; CHUNK_SLOTS].into_boxed_slice());
             self.cursor = 0;

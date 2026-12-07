@@ -6,7 +6,7 @@ use super::*;
 /// collector uses it to tell nursery storage from tenured storage, which a
 /// record's generation alone does not answer: a non-moving full collection
 /// promotes survivors in place, leaving old objects in nursery chunks.
-fn address_in(ranges: &[(usize, usize)], address: *mut u64) -> bool {
+pub(crate) fn address_in(ranges: &[(usize, usize)], address: *mut u64) -> bool {
     let address = address as usize;
     // `ranges` is sorted by start (see `Heap::nursery_ranges`) and disjoint.
     let after = ranges.partition_point(|&(start, _)| start <= address);
@@ -161,6 +161,7 @@ impl Heap {
         // not after the readers migrate to it.
         if self.verify_barriers.0 {
             self.verify_runtime_kinds();
+            self.verify_address_invariant();
         }
         if young_only {
             if self.verify_barriers.0 {
@@ -333,11 +334,7 @@ impl Heap {
         // The nursery's address ranges, read once: the evacuate path consults
         // them both before moving survivors out and after sweeping, and the
         // chunk list is only released at the very end.
-        let nursery_ranges = if evacuate {
-            self.nursery_ranges()
-        } else {
-            Vec::new()
-        };
+        let nursery_ranges = self.nursery_ranges();
         // A non-moving collection since the last nursery release may have left
         // old objects, or recycled slots, in nursery storage. Then nothing
         // short of the whole record table says which references are about to
@@ -347,6 +344,16 @@ impl Heap {
         let mut moved: Vec<(usize, usize)> = Vec::new();
         let mut survived_bytes = 0usize;
         if evacuate {
+            // This collection releases the nursery: the nursery-resident dead slots
+            // a non-moving collection left give their storage up (their records
+            // keep only the index), before anything is promoted.
+            let stale: Vec<usize> = std::mem::take(&mut self.free_nursery)
+                .into_values()
+                .flatten()
+                .collect();
+            for idx in stale {
+                self.release_record_storage(idx);
+            }
             // This collection releases the nursery, so every object that is
             // still alive afterwards has to leave it. Marked young objects are
             // promoted, as before. An object that an earlier non-moving full
@@ -477,24 +484,7 @@ impl Heap {
             // the address-preserving free list: that would make the next
             // allocation a use-after-free. Release their storage instead, which
             // keeps the record index reusable at a fresh address.
-            let mut stale: Vec<usize> = released_dead;
-            if self.nursery_pinned {
-                // A non-moving collection may have put nursery-resident slots on
-                // the free list; they are scrubbed here, once, by the collection
-                // that releases the nursery.
-                let mut free = std::mem::take(&mut self.free);
-                for free_indices in free.values_mut() {
-                    free_indices.retain(|&idx| {
-                        if address_in(&nursery_ranges, self.records[idx].addr) {
-                            stale.push(idx);
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                }
-                self.free = free;
-            }
+            let stale: Vec<usize> = released_dead;
             for idx in stale {
                 self.release_record_storage(idx);
             }
@@ -522,6 +512,12 @@ impl Heap {
         self.young_outside_nursery = false;
         if young_only {
             self.nursery_bytes = 0;
+        }
+        if self.verify_barriers.0 {
+            // The collector must hand the mutator a heap the address barrier can
+            // trust: checked here as well as on entry, so a collection that
+            // leaves a stale free-list entry is caught before it is consumed.
+            self.verify_address_invariant();
         }
         freed
     }
@@ -587,8 +583,12 @@ impl Heap {
                 node_buffers, weak_ref_objects, promises, regexes, bigints, proxies
             );
         }
-        if evacuate && address_in(nursery_ranges, addr) {
+        let in_nursery = self.nursery_chunks.in_range(address)
+            || (self.nursery_chunks.has_boxed() && address_in(nursery_ranges, addr));
+        if in_nursery && evacuate {
             released_dead.push(idx);
+        } else if in_nursery {
+            self.free_nursery.entry(body).or_default().push(idx);
         } else {
             self.free.entry(body).or_default().push(idx);
         }

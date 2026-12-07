@@ -2229,11 +2229,23 @@ impl Interp<'_> {
                     }
                 },
             )
-        } else if full {
-            roots::collect(&self.types, stack, locals, parent, &extra_roots)
         } else {
+            // A nested frame cannot compact (see `collect_and_compact_current`), so
+            // its full collection is the non-moving one. That promotes the nursery
+            // survivors where they stand and leaves the nursery pinned: until it is
+            // released, old objects sit at nursery addresses and every write barrier
+            // answers from the record instead of from the address. The evacuation
+            // below releases it at once. It finds nothing young (the full collection
+            // has just promoted every survivor), so all it does is move those
+            // survivors out, which the next young collection would have done anyway,
+            // one whole epoch of record-path barriers later.
+            let reclaimed_full = if full {
+                roots::collect(&self.types, stack, locals, parent, &extra_roots)
+            } else {
+                0
+            };
             let hook = self.hook;
-            roots::collect_young_evacuating(
+            reclaimed_full + roots::collect_young_evacuating(
                 &self.types,
                 stack,
                 locals,

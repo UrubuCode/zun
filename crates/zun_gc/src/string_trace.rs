@@ -31,6 +31,7 @@ impl Heap {
             native_young_collections: _,
             promoted_since_compaction: _,
             free: _,
+            free_nursery: _,
             free_records: _,
             addr_index: _,
             next_identity_hash: _,

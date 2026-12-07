@@ -376,7 +376,17 @@ pub struct Heap {
     /// object with an inline payload an undersized block. A
     /// record reused from here keeps its address, so it may only be reused
     /// while that storage is still exclusively its own.
+    /// Tenured storage only. It feeds the old generation: a promotion takes a
+    /// block of exactly its size (`alloc_old_slots`). Young allocation never
+    /// touches it, so it cannot leave a young object at a tenured address.
     free: HashMap<usize, Vec<usize>>,
+    /// Dead slots in NURSERY storage left by a non-moving collection, same keying.
+    /// A nursery slot is young storage, so a young allocation reuses it in place
+    /// (this is what keeps a nested frame, which cannot evacuate, from growing the
+    /// nursery forever). Non-empty only while `nursery_pinned`; the evacuation that
+    /// releases the nursery gives every entry's storage up, and a compaction
+    /// clears it.
+    free_nursery: HashMap<usize, Vec<usize>>,
     /// Dead record indices whose storage has been released (their `addr` is
     /// null). A record reused from here is given a freshly bump-allocated
     /// address, which is what keeps `records` bounded by the peak live count
@@ -412,12 +422,11 @@ pub struct Heap {
     /// objects or free-list slots may sit in nursery storage and an evacuation
     /// cannot assume only young objects move.
     nursery_pinned: bool,
-    /// A young object may sit outside the nursery's reserved address range, so
-    /// the barrier cannot treat "not in the nursery" as "not young". It happens
-    /// when an allocation reuses a free-list slot left in tenured storage, when a
-    /// compaction leaves young records in tenured storage, and when a chunk could
-    /// not be carved from the range. Set by those, cleared when a collection ends
-    /// (every survivor is old afterwards).
+    /// A compaction left young records in tenured storage, so the barrier cannot
+    /// treat "not in the nursery" as "not young". This is the one cause that is
+    /// not about where a nursery chunk came from (that is `NurseryChunks::has_boxed`,
+    /// derived from the chunk storage). Set by compaction, cleared when a
+    /// collection ends (every survivor is old afterwards). Allocation never sets it.
     young_outside_nursery: bool,
     /// Check, before every young collection, that no old object holds an
     /// unremembered young reference. See `verify.rs`.
@@ -853,6 +862,7 @@ impl Heap {
         // records lose their address and become reusable at a fresh one; the
         // address-preserving free list cannot survive this.
         self.free.clear();
+        self.free_nursery.clear();
         for idx in dead {
             self.release_record_storage(idx);
         }
@@ -865,6 +875,9 @@ impl Heap {
         self.young_outside_nursery = !still_young.is_empty();
         self.nursery_records = still_young;
         self.tenured_live_bytes = live_bytes;
+        if self.verify_barriers.0 {
+            self.verify_address_invariant();
+        }
         CompactionResult {
             moved_objects,
             rewritten_references,
@@ -1584,6 +1597,28 @@ impl Heap {
             .and_then(|fields| fields.get(&slot).copied())
     }
 
+    /// Whether "inside the nursery's reserved range" means "young". Sound only
+    /// while nursery storage holds exactly the young objects: a reservation must
+    /// exist, no chunk may lie outside it (`has_boxed`, read from the storage),
+    /// no old object may sit in nursery chunks (`nursery_pinned`), and no young
+    /// record may sit in tenured storage (`young_outside_nursery`).
+    #[inline]
+    fn address_barrier_sound(&self) -> bool {
+        self.nursery_chunks.bounds().1 != 0
+            && !self.nursery_pinned
+            && !self.young_outside_nursery
+            && !self.nursery_chunks.has_boxed()
+    }
+
+    /// Whether the barrier will actually take the address path: the invariant
+    /// above, and the `ZUN_GC_FAST_BARRIER` switch that lets one binary measure
+    /// both. Kept apart from `address_barrier_sound` so that a test about the
+    /// invariant means the invariant, whichever path the switch selects.
+    #[inline]
+    fn address_barrier_taken(&self) -> bool {
+        self.address_barrier_sound() && nursery::fast_barrier_enabled()
+    }
+
     /// Apply the generational write barrier for a raw object reference.
     #[inline]
     pub fn write_barrier(&mut self, owner: Obj, value: u64) {
@@ -1593,11 +1628,7 @@ impl Heap {
         // objects sit in tenured storage) are the two ways that stops being
         // true, and `span == 0` means there is no reserved range to compare to.
         let (base, span) = self.nursery_chunks.bounds();
-        if span != 0
-            && !self.nursery_pinned
-            && !self.young_outside_nursery
-            && nursery::fast_barrier_enabled()
-        {
+        if self.address_barrier_taken() {
             // A young owner needs nothing, and is the common case.
             if (owner.addr() as usize).wrapping_sub(base) < span {
                 return;
@@ -1638,11 +1669,7 @@ impl Heap {
     /// the owner is conservatively treated as having received a young reference.
     pub fn remember_if_old(&mut self, owner: Obj) {
         let (base, span) = self.nursery_chunks.bounds();
-        if span != 0
-            && !self.nursery_pinned
-            && !self.young_outside_nursery
-            && nursery::fast_barrier_enabled()
-        {
+        if self.address_barrier_taken() {
             if (owner.addr() as usize).wrapping_sub(base) >= span {
                 self.remember_owner(owner);
             }

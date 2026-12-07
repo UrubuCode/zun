@@ -456,7 +456,7 @@ fn an_owner_promoted_in_place_still_remembers_a_young_child() {
 }
 
 #[test]
-fn a_young_child_in_a_reused_tenured_slot_is_still_remembered() {
+fn a_slot_freed_in_tenured_storage_never_makes_a_young_child_leave_the_nursery() {
     let mut heap = Heap::new();
     heap.set_verify_barriers(true);
     let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
@@ -466,24 +466,175 @@ fn a_young_child_in_a_reused_tenured_slot_is_still_remembered() {
     let owner = roots[0];
     // `spare` dies in a full collection: its tenured slot goes on the free list.
     unsafe { heap.collect(&[owner], &layout) };
-    // An evacuating collection releases the nursery and clears `nursery_pinned`,
-    // but leaves the tenured free slot alone.
     let mut roots = [owner];
     unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
     let owner = roots[0];
     assert!(!heap.nursery_pinned);
 
-    // Same body size as `spare`: the allocation takes the tenured slot.
+    // Same body size as `spare`: a young allocation does not take the tenured
+    // slot (that storage feeds the old generation), so the child is in the nursery
+    // and the address barrier stays on.
     let child = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 1);
     let (base, span) = heap.nursery_chunks.bounds();
-    assert!(
-        span == 0 || (child.addr() as usize).wrapping_sub(base) >= span,
-        "the young child must sit in tenured storage for this test to mean anything"
-    );
-    assert!(heap.young_outside_nursery);
+    assert!(span == 0 || (child.addr() as usize).wrapping_sub(base) < span);
+    // Whatever the platform reserves, the child is in a nursery chunk.
+    assert!(crate::collection::address_in(&heap.nursery_ranges(), child.addr()));
+    assert!(!heap.young_outside_nursery);
+    assert!(heap.address_barrier_sound() || span == 0);
     heap.store_field(owner, 0, child.addr() as u64, true);
     assert_eq!(heap.remembered_set_len(), 1);
     child_survives_a_young_evacuation(&mut heap, owner);
+}
+
+#[test]
+fn a_promotion_takes_a_dead_tenured_slot_of_its_size_instead_of_growing() {
+    let mut heap = Heap::new();
+    heap.set_verify_barriers(true);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
+    let dying = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 3);
+    let mut roots = [owner, dying];
+    unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
+    let owner = roots[0];
+    let dying_addr = roots[1].addr();
+    // `dying` becomes garbage; the full collection frees its tenured block.
+    unsafe { heap.collect(&[owner], &layout) };
+    let mut roots = [owner];
+    unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
+    let owner = roots[0];
+    assert_eq!(heap.free.get(&3).map_or(0, Vec::len), 1);
+    let cursor = heap.cursor;
+    let chunks = heap.chunks.len();
+
+    // A different body size must not match, and a matching one must.
+    let other = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 2);
+    let same = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 3);
+    let mut roots = [owner, other, same];
+    unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
+    assert_eq!(roots[2].addr(), dying_addr, "the promotion reused the dead slot");
+    assert_ne!(roots[1].addr(), dying_addr);
+    assert_eq!(heap.free.get(&3).map_or(0, Vec::len), 0);
+    // Only `other` grew the tenured heap.
+    assert_eq!(heap.chunks.len(), chunks);
+    assert_eq!(
+        heap.cursor,
+        cursor + zun_core::OBJECT_HEADER_SLOTS + 2,
+        "the reused slot did not advance the bump cursor"
+    );
+    assert!(heap.addr_index.contains(roots[2].addr() as usize));
+}
+
+#[test]
+fn a_retained_boxed_chunk_keeps_the_address_barrier_off() {
+    // Fault injection: the OS refuses to commit more of the reservation, so the
+    // nursery grows into a boxed chunk outside it. The release then retains that
+    // chunk, and the next epoch enters it WITHOUT `NurseryChunks::push`. The
+    // gate must still see it: it reads the chunk storage, not a flag set on the
+    // creating path.
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::nursery::FAIL_COMMIT.with(|fail| fail.set(false));
+        }
+    }
+    let mut heap = Heap::new();
+    heap.set_verify_barriers(true);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
+    let owner = tenure(&mut heap, owner);
+    let (base, span) = heap.nursery_chunks.bounds();
+    if span == 0 {
+        return; // no reservation on this platform: the record path is always taken
+    }
+    let _restore = Restore;
+    crate::nursery::FAIL_COMMIT.with(|fail| fail.set(true));
+    for _ in 0..(super::CHUNK_SLOTS / 4 + 8) {
+        heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
+    }
+    assert_eq!(heap.nursery_chunks.len(), 2);
+    assert!(heap.nursery_chunks.has_boxed());
+    assert!(!heap.address_barrier_sound());
+    // A budget of two chunks: the release keeps the boxed chunk.
+    heap.nursery_budget = 2 * crate::nursery::CHUNK_BYTES;
+    let mut roots = [owner];
+    unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
+    let owner = roots[0];
+    assert_eq!(heap.nursery_chunks.len(), 2, "the boxed chunk was retained");
+    assert!(!heap.nursery_pinned && !heap.young_outside_nursery);
+    assert!(!heap.address_barrier_sound(), "a retained boxed chunk still counts");
+
+    // The next epoch walks into the retained boxed chunk without a `push`.
+    let child = loop {
+        let object = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 2);
+        if (object.addr() as usize).wrapping_sub(base) >= span {
+            break object;
+        }
+    };
+    let index = heap.addr_index.get(child.addr() as usize).unwrap();
+    assert_eq!(heap.records[index].generation, records::Generation::Young);
+    heap.store_field(owner, 0, child.addr() as u64, true);
+    assert_eq!(
+        heap.remembered_set_len(),
+        1,
+        "old owner -> young child in a retained boxed chunk was not remembered"
+    );
+    child_survives_a_young_evacuation(&mut heap, owner);
+}
+
+#[test]
+fn releasing_the_nursery_empties_its_free_list() {
+    // A non-moving collection leaves a dead nursery slot on `free_nursery`. The
+    // evacuation that releases the nursery hands that storage out again from
+    // its start, so an entry that survived the release would give the next
+    // allocation of that size an address on top of a newer object. The
+    // verifier is off on purpose: this asserts the behaviour, not the check.
+    let mut heap = Heap::new();
+    heap.set_verify_barriers(false);
+    let dying = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 3);
+    let keeper = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
+    unsafe { heap.collect(&[keeper], &layout) };
+    assert_eq!(heap.free_nursery.get(&3).map_or(0, Vec::len), 1);
+    assert!(heap.nursery_pinned);
+
+    let mut roots = [keeper];
+    unsafe { heap.collect_young_evacuating(&mut roots, &layout, &mut |_| {}) };
+    assert!(!heap.nursery_pinned);
+    assert!(heap.free_nursery.values().all(Vec::is_empty), "a released slot stayed reusable");
+    assert!(heap.address_invariant_violations().is_empty());
+
+    // The bump allocator starts over at the address the dead slot had.
+    let first = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 5);
+    assert_eq!(first.addr(), dying.addr(), "the released storage is handed out again");
+    first.set_field(0, 0xABCD);
+    let second = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 3);
+    assert_ne!(second.addr(), first.addr(), "a stale slot was reused over a live object");
+    assert_eq!(first.type_rid(), CHILD);
+    assert_eq!(first.field(0), 0xABCD);
+}
+
+#[test]
+fn the_verifier_reports_storage_that_contradicts_the_address_barrier() {
+    let mut heap = Heap::new();
+    heap.set_verify_barriers(false);
+    let owner = heap.alloc(7, crate::RuntimeKind::TypedInstance, 1);
+    let owner = tenure(&mut heap, owner);
+    let young = heap.alloc(CHILD, crate::RuntimeKind::TypedInstance, 0);
+    if heap.nursery_chunks.bounds().1 == 0 {
+        return; // no reservation on this platform: the address barrier is never taken
+    }
+    assert!(heap.address_barrier_sound());
+    assert!(heap.address_invariant_violations().is_empty());
+
+    // An old record at a nursery address without `nursery_pinned`.
+    let index = heap.addr_index.get(young.addr() as usize).unwrap();
+    heap.records[index].generation = records::Generation::Old;
+    assert_eq!(heap.address_invariant_violations().len(), 1);
+    heap.records[index].generation = records::Generation::Young;
+
+    // A young record at a tenured address without `young_outside_nursery`.
+    let index = heap.addr_index.get(owner.addr() as usize).unwrap();
+    heap.records[index].generation = records::Generation::Young;
+    assert_eq!(heap.address_invariant_violations().len(), 1);
+    heap.records[index].generation = records::Generation::Old;
+    assert!(heap.address_invariant_violations().is_empty());
 }
 
 #[test]

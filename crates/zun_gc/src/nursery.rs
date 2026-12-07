@@ -10,9 +10,9 @@
 //! reference to one, a young collection would then miss that root, and it would
 //! free a still-referenced object. That is heap corruption, not a wrong answer,
 //! and no assertion fails. So a chunk that cannot be carved from the range
-//! (reservation failed, or the nursery outgrew it) is reported by `push`, and
-//! the heap then refuses the address-based barrier until the next collection;
-//! see `Heap::young_outside_nursery`.
+//! (reservation failed, or the nursery outgrew it) is a boxed chunk, and
+//! `has_boxed` makes the heap refuse the address-based barrier for as long as
+//! one exists; see `Heap::address_barrier_sound`.
 //!
 //! The range is reserved once at the budget ceiling and committed one chunk at
 //! a time. Committed pages are zero, which `Heap::alloc`'s bump path relies on
@@ -78,6 +78,10 @@ impl Arena {
     /// Commit chunk `index` (zeroed by the OS). `None` if the OS refuses.
     #[cfg(windows)]
     fn commit(&self, index: usize) -> Option<*mut u64> {
+        #[cfg(test)]
+        if FAIL_COMMIT.with(|fail| fail.get()) {
+            return None;
+        }
         let at = unsafe { self.base.add(index * CHUNK_BYTES) };
         let got = unsafe {
             sys::VirtualAlloc(at.cast(), CHUNK_BYTES, sys::MEM_COMMIT, sys::PAGE_READWRITE)
@@ -144,15 +148,25 @@ impl NurseryChunks {
         (self.base, self.span)
     }
 
+    /// Whether any chunk lives outside the reserved range (a boxed one). Exact by
+    /// construction: it reads the chunk storage, so no allocation path can forget
+    /// to report it, and it clears itself when `truncate` drops the last boxed
+    /// chunk. A boxed chunk is only ever created after every committed one, so
+    /// the boxed list is the complete set of chunks the address test cannot see.
+    #[inline]
+    pub(crate) fn has_boxed(&self) -> bool {
+        !self.boxed.is_empty()
+    }
+
     /// Whether `address` is inside the reserved range.
     #[inline]
     pub(crate) fn in_range(&self, address: usize) -> bool {
         address.wrapping_sub(self.base) < self.span
     }
 
-    /// Add one zeroed chunk. Returns its start and whether it lies inside the
-    /// reserved range.
-    pub(crate) fn push(&mut self) -> (*mut u64, bool) {
+    /// Add one zeroed chunk and return its start. Whether it lies inside the reserved
+    /// range is answered by `has_boxed`, from the storage itself.
+    pub(crate) fn push(&mut self) -> *mut u64 {
         if !self.tried {
             self.tried = true;
             if let Some(arena) = Arena::reserve() {
@@ -165,14 +179,14 @@ impl NurseryChunks {
             if let Some(arena) = &self.arena {
                 if let Some(start) = arena.commit(self.committed) {
                     self.committed += 1;
-                    return (start, true);
+                    return start;
                 }
             }
         }
         let mut chunk = vec![0u64; CHUNK_SLOTS].into_boxed_slice();
         let start = chunk.as_mut_ptr();
         self.boxed.push(chunk);
-        (start, false)
+        start
     }
 
     #[inline]
@@ -228,4 +242,12 @@ pub fn fast_barrier_enabled() -> bool {
         2 => false,
         _ => read(),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fault injection for tests: make `Arena::commit` report an OS refusal, so
+    /// the nursery grows into boxed chunks outside the reservation. Compiled out
+    /// of every non-test build.
+    pub(crate) static FAIL_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
