@@ -159,8 +159,21 @@ pub(super) fn collect_mutated_expr(
             }
         }
         ast::Expr::StaticField { .. } => {}
-        ast::Expr::Field { object, .. } | ast::Expr::Index { object, .. } => {
-            collect_mutated_expr(checker, object, names)
+        // `xs.length` and the read `xs[i]` are the only uses of an array local that
+        // cannot grow or retype its contents; every other mention of a name is
+        // recorded as an escape (`\u{2}name`), which blocks element-type inference
+        // for a local array literal (see `is_numeric_array_literal`).
+        ast::Expr::Field { object, field, .. } => {
+            let is_length = checker.text(field) == "length";
+            if !(is_length && matches!(**object, ast::Expr::Ident(_))) {
+                collect_mutated_expr(checker, object, names)
+            }
+        }
+        ast::Expr::Index { object, index, .. } => {
+            if !matches!(**object, ast::Expr::Ident(_)) {
+                collect_mutated_expr(checker, object, names);
+            }
+            collect_mutated_expr(checker, index, names);
         }
         ast::Expr::PrivateField { object, .. } => collect_mutated_expr(checker, object, names),
         ast::Expr::OptionalField { object, .. } => collect_mutated_expr(checker, object, names),
@@ -224,8 +237,10 @@ pub(super) fn collect_mutated_expr(
                 }
             }
         }
-        ast::Expr::Ident(_)
-        | ast::Expr::Number { .. }
+        ast::Expr::Ident(name) => {
+            names.insert(format!("\u{2}{}", checker.text(name)));
+        }
+        ast::Expr::Number { .. }
         | ast::Expr::BigInt { .. }
         | ast::Expr::String { .. }
         | ast::Expr::Template { .. }

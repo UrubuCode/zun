@@ -1064,7 +1064,7 @@ fn non_overridden_virtual_call_is_jit_eligible() {
 /// is f64 arithmetic: no element-width wraparound, no integer division.
 #[test]
 fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
-    let cases: [(&str, f64); 20] = [
+    let cases: [(&str, f64); 22] = [
         ("m.size / 2", 1.5),
         ("xs.push(40, 50) / 2", 2.5),
         ("xs.unshift(5, 6) / 2", 2.5),
@@ -1085,6 +1085,8 @@ fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
         ("xs.length / 8", 0.375),
         ("xs.length - 4", -1.0),
         ("xs.length - 4 < 0 ? 1 : 0", 1.0),
+        ("xs[0] / 4", 2.5),
+        ("xs[2] / 4", 7.5),
     ];
     for (expr, expected) in cases {
         let src = format!(
@@ -1112,4 +1114,30 @@ fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
             }
         }
     }
+}
+
+/// An unannotated, never-escaping numeric array literal behaves like a
+/// `number[]`: its element reads are JS numbers, so the loop below stays typed
+/// and the JIT compiles it, with the same f64 result as the interpreter.
+#[test]
+fn unannotated_numeric_array_literal_loop_is_jit_compiled_in_both_tiers() {
+    // 23 / 2 under f64 arithmetic; 11 under an integer division.
+    let src = "function main(): number { \
+                 const xs = [1, 2, 3, 4]; let a = 0; \
+                 for (let i = 0; i < 10; i++) a += xs[i & 3]; \
+                 return a / 2; }";
+    let module = compile(src);
+    let entry = module.entry_point.expect("entry point").rid();
+    match interp_entry(&module) {
+        Value::Float(n, _) => assert_eq!(n, 11.5, "interpreter"),
+        other => panic!("unexpected {other:?}"),
+    }
+    let jit = zun_codegen::Jit::compile(&module).expect("jit compiles");
+    assert!(jit.is_compiled(entry), "the loop must compile");
+    // The literal allocates, so the call runs inside a registered heap.
+    let mut heap = zun_gc::Heap::new();
+    let bits = jit
+        .call_packed_with_heap(entry, &[], &mut heap)
+        .expect("jit call");
+    assert_eq!(f64::from_bits(bits), 11.5, "jit");
 }

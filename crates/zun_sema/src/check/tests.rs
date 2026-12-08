@@ -1302,3 +1302,106 @@ fn length_minus_one_is_not_integer_wrapped() {
 fn length_still_indexes() {
     check_ok("function f(xs: number[]): number { return xs[xs.length - 1]; }");
 }
+
+/// The checked body of `function f(...)` as a debug string, for comparing how
+/// two spellings of the same program were typed.
+fn body_of(src: &str) -> String {
+    let text = format!("{:?}", check_ok(src).functions[0].body);
+    // Drop the source spans: two spellings of one program differ only there.
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("span: ") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 6..];
+        let end = tail.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn unannotated_numeric_array_literal_reads_as_number() {
+    let annotated = body_of("function f(): number { const xs: number[] = [1, 2, 3]; return xs[1] / 2; }");
+    for init in ["[1, 2, 3]", "[1.5, 2, 3]"] {
+        let src = format!("function f(): number {{ const xs = {init}; return xs[1] / 2; }}");
+        let inferred = body_of(&src);
+        assert_eq!(inferred.replace("1.5", "1.0"), annotated, "{init}");
+        assert!(inferred.contains("Convert"), "element read must be widened to f64: {inferred}");
+    }
+    // Numeric expressions infer too, not just literal constants.
+    let from_exprs = body_of("function f(i: number): number { const xs = [i, i + 1, i * 2]; return xs[1] / 2; }");
+    let annotated_exprs =
+        body_of("function f(i: number): number { const xs: number[] = [i, i + 1, i * 2]; return xs[1] / 2; }");
+    assert_eq!(from_exprs, annotated_exprs);
+}
+
+#[test]
+fn unannotated_non_numeric_array_literal_does_not_infer() {
+    let numeric = body_of("function f(): number { const xs = [1, 2]; return xs[0] / 2; }");
+    for init in ["[]", "[\"a\", \"b\"]", "[1, \"a\"]", "[{ v: 1 }]", "[(x: number) => x]", "[1, ...o]", "[...o]"] {
+        let src = format!(
+            "function f(o: any[]): any {{ const xs = {init}; return xs[0] / 2; }}"
+        );
+        let body = format!("{:?}", check_ok(&src).functions[0].body);
+        assert!(!body.contains("Convert"), "{init} must not infer: {body}");
+        assert_ne!(body, numeric, "{init}");
+    }
+}
+
+#[test]
+fn unannotated_array_literal_that_is_reassigned_does_not_infer() {
+    let body = body_of(
+        "function f(o: any[]): any { let xs = [1, 2]; xs = o; return xs[0] / 2; }",
+    );
+    assert!(!body.contains("Convert"), "a reassigned local must not infer: {body}");
+}
+
+#[test]
+fn unannotated_array_literal_that_escapes_or_is_mutated_does_not_infer() {
+    // Every row is valid JS where the array gains a non-number element (or
+    // could, through a callee), so an inferred `number[]` would be a lie.
+    let escapes = [
+        "xs.push(\"8\");",
+        "xs.push(true);",
+        "xs.fill(\"x\");",
+        "xs[1] = \"9\";",
+        "xs[0] = null;",
+        "xs[0] += \"a\";",
+        "use(xs);",
+        "const ys = xs;",
+        "const g = () => { xs.push(\"8\"); }; g();",
+        "const g = () => xs; g();",
+        "for (const v of xs) { use(v); }",
+        "xs.length = 0;",
+    ];
+    for stmt in escapes {
+        let src = format!(
+            "function use(a: any): any {{ return a; }} \
+             function f(): any {{ const xs = [1, 2, 3]; {stmt} return xs[0] / 2; }}"
+        );
+        let body = format!("{:?}", check_ok(&src).functions[1].body);
+        assert!(!body.contains("Convert { value: Expr { kind: ArrayGet"), "{stmt} must block inference: {body}");
+    }
+    let returned = format!(
+        "{:?}",
+        check_ok("function f(): any { const xs = [1, 2, 3]; return xs; }").functions[0].body
+    );
+    assert!(!returned.contains("Convert { value: Expr { kind: ArrayGet"), "{returned}");
+}
+
+#[test]
+fn unannotated_array_literal_with_read_only_uses_still_infers() {
+    let body = body_of(
+        "function f(n: number): number { const xs = [n, n, n, n]; let a = 0; \
+         for (let i = 0; i < xs.length; i++) a += xs[i & 3]; return a / 2; }",
+    );
+    assert!(body.contains("Convert { value: Expr { kind: ArrayGet"), "read-only uses must still infer: {body}");
+}
+
+#[test]
+fn module_level_array_literal_does_not_infer() {
+    let hir = check_ok("const xs = [1, 2, 3]; function f(): any { xs.push(\"8\"); return 0; } console.log(xs[3] / 2);");
+    let top = format!("{:?}", hir);
+    assert!(!top.contains("Convert(ArrayGet") && !top.contains("Convert { value: Expr { kind: ArrayGet"), "{top}");
+}

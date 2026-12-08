@@ -107,7 +107,19 @@ impl Checker<'_> {
         };
         let slot = cx.declare(&name_text, var_ty);
         if var_ty == Ty::Array
-            && ty.as_ref().is_some_and(|a| self.is_number_array_annotation(a))
+            && match ty.as_ref() {
+                Some(a) => self.is_number_array_annotation(a),
+                None => {
+                    // An inferred element type is only sound while nothing can
+                    // put a non-number into the array: the name must never
+                    // escape or be mutated through (`push`, `xs[i] = ..`,
+                    // passing it on, capturing it), and a module-level local
+                    // is reachable from every function, so never infers.
+                    !cx.is_module_scope
+                        && !cx.mutated_names.contains(&format!("\u{2}{name_text}"))
+                        && is_numeric_array_literal(&init)
+                }
+            }
             && !cx.mutated_names.contains(&name_text)
         {
             cx.number_arrays.insert(slot);
@@ -224,4 +236,23 @@ impl Checker<'_> {
             }),
         ])
     }
+}
+
+/// Whether an unannotated declaration's checked initializer is an array
+/// literal whose every element is statically numeric (`f64`, `f32` or an
+/// integer kind), so the local can be treated like a `: number[]` one
+/// (`FunctionCx::number_arrays`). A hole, a spread (lowered to
+/// `ArraySpreadLiteral`, so never matched here) and the empty literal give no
+/// evidence of the element type and do not qualify. Element reads still
+/// report `any` and are typed `number` by the operator, exactly as for an
+/// annotated array (PLAN.md section 2.1).
+fn is_numeric_array_literal(init: &hir::Expr) -> bool {
+    let hir::ExprKind::ArrayLiteral { elements } = &init.kind else {
+        return false;
+    };
+    !elements.is_empty()
+        && elements.iter().all(|e| {
+            e.as_ref()
+                .is_some_and(|e| matches!(e.ty, Ty::Float(_) | Ty::Int(_)))
+        })
 }
