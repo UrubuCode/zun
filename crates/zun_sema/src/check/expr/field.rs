@@ -734,13 +734,13 @@ impl Checker<'_> {
             });
         }
         if object.ty == Ty::Array && fname == "length" {
-            return Ok(hir::Expr {
+            return Ok(widen_js_number(hir::Expr {
                 kind: hir::ExprKind::ArrayLength {
                     object: Box::new(object),
                 },
                 ty: Ty::Int(IntKind::U64),
                 span,
-            });
+            }));
         }
         // `str.length` as a PROPERTY (the spec form), lowering to the
         // same `string.length` native the method form uses — intercepted
@@ -751,14 +751,14 @@ impl Checker<'_> {
                 self.error(span, "missing String intrinsic `length`");
                 return Ok(self.poison(span));
             };
-            return Ok(hir::Expr {
+            return Ok(widen_js_number(hir::Expr {
                 kind: hir::ExprKind::CallBuiltin {
                     id,
                     args: vec![object],
                 },
                 ty: Ty::Int(IntKind::U64),
                 span,
-            });
+            }));
         }
         // `view.length` as a property (Node `Buffer.length`, and the
         // typed arrays' element count). Lowers to the kind's `length`

@@ -1265,3 +1265,40 @@ fn array_to_spliced_accepts_a_number_bound() {
     check_ok("function f(xs: number[], n: number): number[] { return xs.toSpliced(1, n); }");
     check_ok("function f(xs: number[]): number[] { return xs.toSpliced(1, 1); }");
 }
+
+#[test]
+fn string_and_array_length_are_numbers_in_arithmetic() {
+    check_ok("function f(s: string): number { return s.length / 4; }");
+    check_ok("function f(xs: number[]): number { return xs.length / 8; }");
+    check_ok("function f(s: string): number { return s.length() / 4; }");
+    check_ok("function f(xs: number[]): number { return xs.push() / 8; }");
+    // A `number` meeting `.length` needs no operator-level coercion.
+    check_ok("function f(s: string, n: number): boolean { return n < s.length; }");
+}
+
+#[test]
+fn array_length_narrows_into_an_integer_slot() {
+    let hir = check_ok("function f(xs: number[]) { let n: u64 = xs.length; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(!body.contains("Convert"), "narrowing must drop the widening: {body}");
+    let hir = check_ok("function f(s: string) { let n: u64 = s.length; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(!body.contains("Convert"), "narrowing must drop the widening: {body}");
+    let hir = check_ok("function f(xs: number[]) { let k = xs.length / 8; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(body.contains("Convert"), "{body}");
+}
+
+#[test]
+fn length_minus_one_is_not_integer_wrapped() {
+    // `xs.length - 1 < 0` is `-1 < 0` in JS; as `u64` arithmetic it would wrap.
+    let hir = check_ok("function f(xs: number[]): boolean { return xs.length - 1 < 0; }");
+    let body = format!("{:?}", hir.functions[0].body);
+    assert!(body.contains("Convert"), "{body}");
+    assert!(!body.contains("U64"), "no u64 subtraction may remain: {body}");
+}
+
+#[test]
+fn length_still_indexes() {
+    check_ok("function f(xs: number[]): number { return xs[xs.length - 1]; }");
+}

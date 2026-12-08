@@ -1064,7 +1064,7 @@ fn non_overridden_virtual_call_is_jit_eligible() {
 /// is f64 arithmetic: no element-width wraparound, no integer division.
 #[test]
 fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
-    let cases: [(&str, f64); 15] = [
+    let cases: [(&str, f64); 20] = [
         ("m.size / 2", 1.5),
         ("xs.push(40, 50) / 2", 2.5),
         ("xs.unshift(5, 6) / 2", 2.5),
@@ -1080,6 +1080,11 @@ fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
         ("-u8[0]", -200.0),
         ("u32[0] | 0", -1.0),
         ("i8[0] / 2", -2.5),
+        ("\"hello world\".length / 4", 2.75),
+        ("xs.length / 2", 1.5),
+        ("xs.length / 8", 0.375),
+        ("xs.length - 4", -1.0),
+        ("xs.length - 4 < 0 ? 1 : 0", 1.0),
     ];
     for (expr, expected) in cases {
         let src = format!(

@@ -131,49 +131,6 @@ impl Checker<'_> {
                 | ast::BinaryOp::LooseNe
         );
         unify_numeric_literal(&mut lhs, &mut rhs, comparison);
-        // A JS `number` (f64) meeting a fixed-width integer (e.g. a
-        // string `.length`) widens the integer to `number`.
-        if matches!(
-            *op,
-            ast::BinaryOp::Add
-                | ast::BinaryOp::Sub
-                | ast::BinaryOp::Mul
-                | ast::BinaryOp::Div
-                | ast::BinaryOp::Rem
-                | ast::BinaryOp::Lt
-                | ast::BinaryOp::Le
-                | ast::BinaryOp::Gt
-                | ast::BinaryOp::Ge
-                | ast::BinaryOp::Eq
-                | ast::BinaryOp::Ne
-        ) {
-            let widen = |e: &mut hir::Expr| {
-                let span = e.span;
-                let inner = std::mem::replace(
-                    e,
-                    hir::Expr {
-                        kind: hir::ExprKind::Null,
-                        ty: Ty::Any,
-                        span,
-                    },
-                );
-                *e = hir::Expr {
-                    kind: hir::ExprKind::Convert {
-                        value: Box::new(inner),
-                    },
-                    ty: Ty::F64,
-                    span,
-                };
-            };
-            // Only the `u64` of `.length` widens implicitly; other
-            // fixed-width integers still require an explicit conversion.
-            let length_ty = Ty::Int(IntKind::U64);
-            if lhs.ty == Ty::F64 && rhs.ty == length_ty {
-                widen(&mut rhs);
-            } else if rhs.ty == Ty::F64 && lhs.ty == length_ty {
-                widen(&mut lhs);
-            }
-        }
         // JS loose equality (`==` / `!=` from the OXC front end).
         // Operands of one primitive type compare like `===`; anything
         // else (mixed types, `any`, objects) goes through the runtime

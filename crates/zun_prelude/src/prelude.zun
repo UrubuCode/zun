@@ -289,8 +289,8 @@ function decodeURI(value?: any): string {
     let i = 0;
     while (i < s.length) {
         if (s.charAt(i) == "%") {
-            const hi = i + 2 < s.length + 0 ? __hexValue(s.charCodeAt(i + 1)) : -1;
-            const lo = i + 2 < s.length + 0 ? __hexValue(s.charCodeAt(i + 2)) : -1;
+            const hi = i + 2 < s.length ? __hexValue(s.charCodeAt(i + 1)) : -1;
+            const lo = i + 2 < s.length ? __hexValue(s.charCodeAt(i + 2)) : -1;
             if (hi >= 0 && lo >= 0 && hi * 16 + lo < 128 && reserved.indexOf(String.fromCharCode(hi * 16 + lo)) >= 0) {
                 if (run.length > 0) {
                     out += decodeURIComponent(run);
@@ -351,7 +351,7 @@ function unescape(value?: any): string {
     while (i < s.length) {
         const ch = s.charAt(i);
         if (ch == "%") {
-            if (i + 5 < s.length + 0 && s.charAt(i + 1) == "u") {
+            if (i + 5 < s.length && s.charAt(i + 1) == "u") {
                 const a = __hexValue(s.charCodeAt(i + 2));
                 const b = __hexValue(s.charCodeAt(i + 3));
                 const c = __hexValue(s.charCodeAt(i + 4));

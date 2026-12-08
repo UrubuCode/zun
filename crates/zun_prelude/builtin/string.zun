@@ -98,7 +98,7 @@ class String {
         if (this.length() < 2) { return false; }
         let zeroIndex: u64 = 0;
         let first: u32 = this.charCodeAt(zeroIndex);
-        let last: u32 = this.charCodeAt(this.length() - 1);
+        let last: u32 = this.charCodeAt((this.length() - 1) as u64);
         if (first == 34) { return last == 34; }
         if (first == 39) { return last == 39; }
         return false;

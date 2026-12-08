@@ -91,13 +91,13 @@ impl Checker<'_> {
         }
         // `push()` / `unshift()` with no values only report the length.
         if receiver.ty == Ty::Array && matches!(mname, "push" | "unshift") && args.is_empty() {
-            return Ok(hir::Expr {
+            return Ok(widen_js_number(hir::Expr {
                 kind: hir::ExprKind::ArrayLength {
                     object: Box::new(receiver),
                 },
                 ty: Ty::Int(IntKind::U64),
                 span,
-            });
+            }));
         }
         // `unshift(a, b, c)` prepends each value from the last to the first so
         // the final order is `a, b, c`; the result is the final length.

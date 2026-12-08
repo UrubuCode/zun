@@ -127,7 +127,7 @@ fn string_is_consonant_keeps_interpreter_fallback() {
 #[test]
 fn string_is_quoted_keeps_interpreter_fallback() {
     let module = zun_compiler::compile(
-        "import { length, charCodeAt } from \"zun:core\"; class String { extern length(): u64; extern charCodeAt(index: u64): u32; isQuoted(): boolean { if (this.length() < 2) { return false; } let zeroIndex: u64 = 0; let first: u32 = this.charCodeAt(zeroIndex); let last: u32 = this.charCodeAt(this.length() - 1); if (first == 34) { return last == 34; } if (first == 39) { return last == 39; } return false; } } function main(): boolean { let value: string = \"\\\"zun\\\"\"; return value.isQuoted(); }",
+        "import { length, charCodeAt } from \"zun:core\"; class String { extern length(): u64; extern charCodeAt(index: u64): u32; isQuoted(): boolean { if (this.length() < 2) { return false; } let zeroIndex: u64 = 0; let first: u32 = this.charCodeAt(zeroIndex); let last: u32 = this.charCodeAt((this.length() - 1) as u64); if (first == 34) { return last == 34; } if (first == 39) { return last == 39; } return false; } } function main(): boolean { let value: string = \"\\\"zun\\\"\"; return value.isQuoted(); }",
     )
     .expect("compile String isQuoted");
     let entry = module.entry_point.expect("entry point").rid();
@@ -139,7 +139,7 @@ fn string_is_quoted_keeps_interpreter_fallback() {
 #[test]
 fn string_unquote_keeps_interpreter_fallback() {
     let module = zun_compiler::compile(
-        "import { length, charCodeAt, substring } from \"zun:core\"; class String { extern length(): u64; extern charCodeAt(index: u64): u32; extern substring(start: u64, end: u64): string; isQuoted(): boolean { if (this.length() < 2) { return false; } let zeroIndex: u64 = 0; let first: u32 = this.charCodeAt(zeroIndex); let last: u32 = this.charCodeAt(this.length() - 1); if (first == 34) { return last == 34; } if (first == 39) { return last == 39; } return false; } unquote(): string { if (!this.isQuoted()) { return this; } return this.substring(1, this.length() - 1); } } function main(): string { let value: string = \"\\\"zun\\\"\"; return value.unquote(); }",
+        "import { length, charCodeAt, substring } from \"zun:core\"; class String { extern length(): u64; extern charCodeAt(index: u64): u32; extern substring(start: u64, end: u64): string; isQuoted(): boolean { if (this.length() < 2) { return false; } let zeroIndex: u64 = 0; let first: u32 = this.charCodeAt(zeroIndex); let last: u32 = this.charCodeAt((this.length() - 1) as u64); if (first == 34) { return last == 34; } if (first == 39) { return last == 39; } return false; } unquote(): string { if (!this.isQuoted()) { return this; } return this.substring(1, this.length() - 1); } } function main(): string { let value: string = \"\\\"zun\\\"\"; return value.unquote(); }",
     )
     .expect("compile String unquote");
     let entry = module.entry_point.expect("entry point").rid();

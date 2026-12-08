@@ -309,7 +309,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     /// - a `Convert` to `f64` of an integer of at most 32 bits (what the
     ///   loop-counter promotion wraps every read in): that conversion is exact, so
     ///   the f64 round trip is the identity and the integer is narrowed directly.
-    ///   A 64-bit source is *not* peeled: past 2^53 the f64 rounds, so
+    ///   An array or string `length` (a `u64`, widened to `number` by sema) is
+    ///   peeled too: it is far below 2^53, so the round trip is the identity;
+    ///   any other 64-bit source is *not* peeled: past 2^53 the f64 rounds, so
     ///   `ToInt32(f64(v))` differs from the wrap of `v`;
     /// - a finite number literal, folded to its ToInt32 value at compile time.
     ///
@@ -323,7 +325,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         }
         match &e.kind {
             hir::ExprKind::Convert { value }
-                if e.ty == Ty::F64 && matches!(value.ty, Ty::Int(k) if k.bits <= 32) =>
+                if e.ty == Ty::F64 && (matches!(value.ty, Ty::Int(k) if k.bits <= 32) || is_element_count(value)) =>
             {
                 self.expr(value);
                 self.emit_narrow_int_to(value.ty, target);
@@ -416,5 +418,17 @@ pub(crate) fn null_kind_of(ty: Ty) -> NullKind {
     match ty {
         Ty::Instance(_) => NullKind::Reference,
         _ => NullKind::Any,
+    }
+}
+
+/// Whether `e` is the element count of an array or string: a `u64` read that
+/// is bounded far below 2^53, so converting it to `f64` is exact.
+fn is_element_count(e: &hir::Expr) -> bool {
+    match &e.kind {
+        hir::ExprKind::ArrayLength { .. } => true,
+        hir::ExprKind::CallBuiltin { id, .. } => {
+            zun_natives::resolve("string", "length").map(|(n, _)| n) == Some(*id)
+        }
+        _ => false,
     }
 }
