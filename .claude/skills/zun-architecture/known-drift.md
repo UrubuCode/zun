@@ -4,7 +4,18 @@ Audit snapshot: 2026-11-12, with a fix pass the same day. Line numbers move;
 re-locate with a search before acting. Mark an entry FIXED (with the commit)
 instead of deleting it.
 
-Conformance: **135/168 (80.4%)** fixtures exit 0 (at `2d417873`), and the same
+Revisited 2026-12-08 at `78abd232`: the Cranelift section had two entries that
+were no longer true, and this file's findings from that session are appended at
+the end under "Session 2026-12-08". Everything else in the lists below was
+re-checked and still holds.
+
+Conformance at `78abd232`: **150/182 (82.4%)** fixtures pass, with 20 Zun
+divergences and 12 Zun runtime errors. That list was byte-identical, fixture by
+fixture, across all six commits of the 2026-12-08 session - which is itself a
+finding about the suite, recorded at the end of this file.
+
+Conformance (2026-11-12 snapshot): **135/168 (80.4%)** fixtures exit 0 (at
+`2d417873`), and the same
 135 pass under `ZUN_GC_STRESS=1` with a byte-identical pass set. The 120 -> 135
 run of 2026-11-13..15 is summarised in the memory file `zun-conformance-push`;
 every commit in it carries a pass-set diff, a stdout diff against a binary
@@ -68,6 +79,20 @@ harness without one never finishes.
   (`opcode_supported`, `try_region_op_allowed`, nine `scalar_*_array_*` /
   `object_array_*` matchers, hard-coded string method names). GOAL.md says
   eligibility is centralized, not an allowlist.
+  Re-checked 2026-12-08: still open, and now measured. The `CallBuiltin`
+  allowlist is five hand-written `matches!` name lists (`opcode_supported`
+  :125-131, then `string_builtin` :343, `collection_builtin` :379,
+  `allocation_builtin` :465, `date_builtin` :478, `math_builtin` :499), keyed
+  on the native's **name string** rather than on its signature or purity. It is
+  the single largest reason compiled code falls back: `opcode not lowered:
+  CallBuiltin <name>` blocks about 95 loops of `../rts/bench/analytic.ts`,
+  across 62 distinct natives with 54 of them at exactly one loop each. The
+  generic builtin bridge planned in `ZUN_PLAN.MD` replaces the allowlist with
+  one opaque host call, so **that stage closes this entry** - it is an
+  invariant fix, not only a performance one. Note the bridge's own
+  prerequisite: the result has to be narrowed from `NativeFn.ret`, and
+  `NativeTy::Opaque` (384 uses across 16 files) does not say whether the value
+  is a boxed dynamic or a raw managed reference.
 - **OPEN - `call.builtin` carries a raw table index.** `CallBuiltin` takes an
   `Imm32` that indexes `zun_natives::MODULES` by position, so a `.zm` depends on
   the order of a Rust table. Mitigation in force: the table is append-only.
@@ -76,12 +101,20 @@ harness without one never finishes.
 
 - **OPEN - `CallConv::Tail` is not used** for managed functions (a comment in
   `zun_codegen/src/lib.rs` defers it).
-- **OPEN - `use_egraphs` and `enable_alias_analysis` are not set**; only
-  `opt_level=speed` and `preserve_frame_pointers`.
-- **OPEN - No cold blocks.** There are no `set_cold_block` calls.
-- **OPEN - No `FuncRef` cache.** About 50 `*_fref` helpers in
-  `translate/arrays.rs`, `translate/strings.rs` and neighbours each build a
-  signature and call `declare_func_in_func` on every use.
+- **NOT DRIFT (was: `use_egraphs` and `enable_alias_analysis` are not set).**
+  Re-checked 2026-12-08: neither flag can or should be set. `CLAUDE.md`'s
+  Cranelift section states that Cranelift 0.131 has **no** `use_egraphs` flag
+  (the e-graph mid-end is unconditional) and that `enable_alias_analysis`
+  already defaults to true. `opt_level=speed` is the setting that actually
+  matters, and it is set. This entry contradicted the project's own Cranelift
+  reference; it is kept only so an audit does not re-report it.
+- **FIXED - No cold blocks.** Re-checked 2026-12-08 at `78abd232`:
+  `set_cold_block` is called in five files under `crates/zun_codegen/src`, for
+  instance `translate/any.rs:418`, `:447` and `:501`. Slow paths are marked.
+- **OPEN - No `FuncRef` cache.** Re-counted 2026-12-08: **37** `*_fref` helpers
+  (was "about 50") in `translate/arrays.rs`, `translate/strings.rs` and
+  neighbours each build a signature and call `declare_func_in_func` on every
+  use, and a grep for any cache keyed on `FuncId` finds nothing. Still open.
 - HOLDS - saturating `fcvt_to_sint_sat`, `declare_value_needs_stack_map` for GC
   references.
 
@@ -2509,3 +2542,177 @@ that is the signature primitive itself.
 That one looks genuinely superseded. **The test to apply before deleting any
 caller-less subsystem is whether the plan names it, not whether grep finds
 callers.**
+
+## Session 2026-12-08: the numeric-typing series, and four new drift entries
+
+Six commits, `a8f09fe2` `19175445` `401e399e` `443d0dcf` `bfe8dc44`
+`78abd232`. They closed one defect **class**: sema's static type disagreeing
+with the value's runtime representation. 22 silently wrong answers and 3
+outright rejections of valid TypeScript. The rule is now `PLAN.md` section 2.1
+(an expression whose TS type is `number` has static type f64; sized ints are
+reachable only where the source asked for one; widening is at the producer,
+narrowing is free at an int-typed slot).
+
+What it removed, which is the architectural part: `expr/operators.rs` carried a
+special case reading "only the `u64` of `.length` widens implicitly; other
+fixed-width integers still require an explicit conversion" - a widening decided
+at the *operator*, which therefore could never see `u8[0] + u8[1]` (both
+operands the same int kind, so nothing is "mixed") nor `s.length / 2`. 43 lines
+deleted in `443d0dcf`, and deleting them was measured to cost **zero**
+additional compile errors once `.length` widened at the producer.
+
+### NEW OPEN - a second body of *parsing* knowledge, next to the opcode one
+
+`convert_type_annotation` (`crates/zun_syntax/src/oxc/types.rs:3-80`) does not
+read OXC's typed AST. It takes the raw **source text** of the annotation span
+and re-parses it with string operations: `strip_suffix("[]")` in a loop for
+array depth, `find('<')` to strip generics, a bracket-depth scan for a
+top-level union, and finally a character-class test
+
+```rust
+if type_text.is_empty()
+    || !type_text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+{ return Ok(None); }   // -> Ty::Any
+```
+
+so **any annotation that is not a bare identifier erases to `any`**. Its own
+comment says so: "a function type `(x) => y`, a union, a tuple, an object or
+literal type - erases to an untyped (`any`) binding". Meanwhile OXC has already
+produced the typed tree; `TSType::TSFunctionType` is variant 17 in the vendored
+`oxc_ast` 0.155 (`src/ast/ts.rs:269`), with parameters and return type as
+structured nodes.
+
+This is the same anti-pattern as the opcode allowlists, one layer over: a
+hand-rolled text re-parser sitting on top of a real TS parser. `ast::TypeAnnotation`
+(`crates/zun_syntax/src/ast.rs:374-387`) is `{ name, is_array, array_depth,
+nullable }` and has no representation for a function type at all.
+
+Measured consequences, by disassembly rather than reading:
+
+```
+; function run    declared `run(f: (n: number) => number): number`
+000C: call.indirect MethodDef[0]      <- rid 0, the dynamic form
+0011: unbox.any
+```
+
+`function_value_call_ok` (`eligible.rs:1018-1031`) requires `rid != 0`, so every
+such call is unJITtable and its result is typed `any`
+(`check/expr/call_indirect.rs:161-165`), which then seeds `addAny` and
+`numberCoerceStrict` in the surrounding loop. All 22 indirect-call loops in
+`analytic.ts` are dynamic *despite statically typed sources*. And
+`closure_param_hint` - the contextual-typing mechanism at `closures.rs:15`,
+documented correctly - is parked in only three places, none of them a user
+function with a function-typed parameter, because there is no parameter type to
+read.
+
+### NEW OPEN - `if jit.is_compiled(entry)` silently degrades two-tier tests
+
+The idiom throughout `crates/zun_codegen/tests/` guards the Tier 1 half of an
+equivalence test. When eligibility does not admit the program, the guard is
+false and the test quietly becomes interpreter-only while keeping a name that
+claims both tiers.
+
+Measured, not suspected: in `78abd232` I replaced the guard with
+`assert!(jit.is_compiled(entry))` in the new `??` test and **every row**
+reported `JIT SIDE SKIPPED`. The cause is the shape, not the fixture - an `any`
+sourced from a typed-array element instead of an object literal is refused too.
+The test was renamed to drop the "in both tiers" claim, with the measurement in
+its doc comment, and the guard left in place so it starts covering Tier 1 by
+itself once the builtin bridge lands.
+
+**Every test in those files using the guard is making an unverified claim about
+its own coverage.** Worth an audit of its own: turn the guard into an assertion
+across the suite once and record which tests actually reach Tier 1 today. That
+is also the honest baseline for scoring the bridge, which should convert some
+of those silent skips into real coverage.
+
+### NEW OPEN - a runtime tag mismatch is reported as corrupt IL
+
+`convert()` at `crates/zun_interp/src/stack.rs:525` turns any non-numeric
+`Value` (`Str`, `Bool`, `Null`) into
+`RunError::Malformed(format!("cannot convert {other:?}"))`, claiming the
+bytecode is corrupt for what is an ordinary runtime type mismatch on a program
+node answers normally. Mirrored in `crates/zun_codegen/src/translate/any.rs`
+(~:324-380) and `crates/zun_vm/src/jit_bridge.rs:348`. Still reachable through
+an annotated `number[]` fed an `any`. It should be a JS-level `NaN` or a
+`TypeError`, never `Malformed`.
+
+### NEW OPEN - a loop that allocates is refused outright
+
+Surfaced by `bfe8dc44`. `ZUN_JIT_TRACE` reports `loop allocates
+(NewObj/NewArray)`, so the commonest shape in the benchmark - a fresh literal
+or object per iteration - cannot be compiled at all, however well typed it is.
+This is also where the GC's per-object record costs live (`sweep_dead`
+17-26% of three workloads, `alloc_with_payload` 7-19%, `collect_generation`
+8-13%), so the two are one piece of work. Not yet sized.
+
+### Cleanups the series made available
+
+- `charCodeAtNum` (reached from `check/expr/mcall_string.rs:188-194`) exists
+  only to carry an `F64` return type for `charCodeAt` with an f64 index. With
+  `widen_js_number` available generally, the duplicate native is deletable.
+- `check/expr/optional.rs:491` and `:496` type `mapSize`/`setSize` as `u64` for
+  a `m?.size()` **method** form that cannot execute - Zun throws "size is not a
+  function" there, as node does, because `size` is a getter. Dead typing.
+- `check/stmt/declarations.rs`'s coercion arm looked redundant once `.length`
+  widened at the producer, and disabling it kept every gate green - but
+  `let c = s.length as u32; c = 1.5;` then stopped being rejected. Kept. **A
+  green gate is not proof a thing is dead.**
+
+### Ten pre-existing codegen integration failures, measured at HEAD
+
+Not introduced by this session; each confirmed at the parent commit by saving
+the diff and reverting, rather than assumed from the test names. Two families:
+
+- boolean-array JIT eligibility: `proven_bool_array_{unbox,store,pop_and_push}_*`
+  in `equivalence_typed_arrays_and_generators`, and
+  `bool_array_allocation_and_pop_are_jit_equivalent`,
+  `scalar_bool_array_allocation_and_access_are_jit_eligible` in
+  `equivalence_array_set_ops`;
+- Tier 0 fallback assertions: `generator_session_{yields_and_resumes_in_tier0,
+  exposes_iterator_result_shape,implements_host_iterator_protocol}` in the
+  former, `string_is_empty_uses_interpreter_fallback` and
+  `string_source_methods_use_interpreter_fallback` in
+  `equivalence_number_and_array_methods`.
+
+Baselines to compare against: `equivalence_typed_arrays_and_generators` 33/6,
+`equivalence_array_set_ops` 37/2, `equivalence_number_and_array_methods` 40/2,
+`equivalence_string_predicates_and_math` 53/0.
+
+### NEW - the conformance suite does not cover arithmetic
+
+The finding that outranks the fixes. Conformance was **identical fixture by
+fixture** across all six commits: none of the 22 wrong values was caught by any
+of the 182 fixtures. Of the 150 that pass, 89 do arithmetic on a `.length`, 14
+on an index-method result and 16 use a typed array, and not one hits a shape
+where integer and float arithmetic must differ. That is a coverage result about
+the suite, not about sema. Fixtures for arithmetic over `.length`, index
+results, collection counts and typed-array elements are missing and are worth
+their own stage.
+
+**Method notes earned the hard way this session, all of them by a measurement
+contradicting a reading:**
+
+- A trace that prints one reason per item is not a census. `loop_region_rejection`
+  (`eligible.rs:1046`) returns on the **first** rejection in a fixed order, so
+  `ZUN_JIT_TRACE` counts are first-blocker counts: `addAny` showed as 26 loops
+  and is in **88**.
+- A count of candidate sites is not a count of unblocked loops. 22 unannotated
+  numeric array literals in `analytic.ts` sized a stage that unblocked **zero**,
+  because the benchmark writes `KEEP = xs` to defeat dead-code elimination and
+  that is an escape.
+- A numeric probe is only an instrument when integer and float arithmetic *must*
+  differ. `charCodeAt(0) / 2` is 104/2 = 52 either way; `unshift(5) / 2` on a
+  3-element array is 4/2 = 2 either way; a `findIndex(v => v > 99)` row whose
+  fixture held 200 and 100 matched every element. A multi-row probe also
+  inherits whatever earlier rows did to the data.
+- Comparing against a number where the other engine deleted the work measures
+  nothing. node reports **131 of 277** `analytic.ts` rows *below its own
+  1.32 ns floor*; "call arrow" at 0.36 ns is not a call. Ratios off those rows
+  (up to 7629x) are meaningless.
+- A green sema suite says the checker agrees with itself, not that it agrees
+  with JavaScript. An unsound `number[]` inference passed all 110 sema tests
+  and crashed on `const a = [1,2,3]; a.push("8"); a[3] / 2`.
+- `cargo test -p zun_compiler` compiles every `crates/zun_prelude/builtin/*.zun`
+  via `standard_library_source_is_compilable_by_zun`, in seconds. It is the cheap
+  prelude gate; use it instead of the ~5-minute `zun_cli` link.
