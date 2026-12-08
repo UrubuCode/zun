@@ -1405,3 +1405,31 @@ fn module_level_array_literal_does_not_infer() {
     let top = format!("{:?}", hir);
     assert!(!top.contains("Convert(ArrayGet") && !top.contains("Convert { value: Expr { kind: ArrayGet"), "{top}");
 }
+
+#[test]
+fn nullish_over_a_dynamic_left_operand_is_dynamic() {
+    // `??` performs no conversion: a present `o.a` keeps its own runtime type,
+    // so the result is `any`, never the right operand's `f64`.
+    let hir = check_ok("function f(o: any): any { return o.a ?? 0; }");
+    let hir::Stmt::Return(Some(value)) = &hir.functions[0].body[0] else {
+        panic!("expected a return: {:?}", hir.functions[0].body);
+    };
+    assert_eq!(value.ty, Ty::Any, "{value:?}");
+    // Arithmetic over it is dynamic arithmetic, not an f64 operation.
+    let body = body_of("function f(o: any): any { return 1 + (o.a ?? 0); }");
+    assert!(!body.contains("ty: F64"), "dynamic `??` must not be typed f64: {body}");
+}
+
+#[test]
+fn nullish_over_a_dynamic_left_operand_still_coerces_into_a_number_slot() {
+    check_ok("function f(o: any): number { const n: number = o.a ?? 0; return n; }");
+}
+
+#[test]
+fn nullish_over_a_statically_typed_left_operand_is_unchanged() {
+    let hir = check_ok("function f(s: string): any { return s ?? \"z\"; }");
+    let hir::Stmt::Return(Some(value)) = &hir.functions[0].body[0] else {
+        panic!("expected a return");
+    };
+    assert_eq!(value.ty, Ty::Any, "{value:?}");
+}

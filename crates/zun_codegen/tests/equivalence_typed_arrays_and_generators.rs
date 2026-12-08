@@ -1116,6 +1116,51 @@ fn typed_array_element_reads_are_js_numbers_in_both_tiers() {
     }
 }
 
+/// `a ?? b` over a dynamic left operand performs no conversion: a present
+/// left value is the result and keeps its own runtime type, so it is `any`,
+/// never a raw `f64`. Each fixture builds a fresh object, so no row mutates
+/// another's data.
+///
+/// Tier 0 only, deliberately: `??` boxes both operands to an `any` carrier,
+/// so the arithmetic lowers to the `addAny` builtin, which has no JIT
+/// lowering. `is_compiled` is false for every row here - I measured it by
+/// turning the guard below into an assertion. The guard stays so the test
+/// starts covering Tier 1 by itself once a generic builtin bridge lands.
+#[test]
+fn nullish_over_a_dynamic_value_keeps_its_runtime_type() {
+    let cases: [(&str, &str, f64); 7] = [
+        ("{ a: 5 }", "Number(1 + (o.a ?? 0))", 6.0),
+        ("{ a: 5 }", "Number((o.a ?? 0) * 2)", 10.0),
+        ("{ a: 5 }", "Number((o.a ?? 0) + (o.a ?? 0))", 10.0),
+        // 15 under string concatenation, NaN if mistyped as f64.
+        ("{ a: \"5\" }", "Number(1 + (o.a ?? 0))", 15.0),
+        ("{ a: true }", "Number(1 + (o.a ?? 0))", 2.0),
+        // The property is absent, so the right operand is the result.
+        ("{ b: 1 }", "Number(1 + (o.a ?? 0))", 1.0),
+        ("{ a: 5 }", "(o.a ?? 0) as number", 5.0),
+    ];
+    for (init, expr, expected) in cases {
+        let src = format!(
+            "function main(): number {{ const o: any = {init}; return {expr}; }}"
+        );
+        let module = compile(&src);
+        let entry = module.entry_point.expect("entry point").rid();
+        match interp_entry(&module) {
+            Value::Float(n, _) => assert_eq!(n, expected, "interpreter: {init} {expr}"),
+            Value::Int(n, _) => assert_eq!(n as f64, expected, "interpreter: {init} {expr}"),
+            other => panic!("{expr}: unexpected {other:?}"),
+        }
+        let jit = zun_codegen::Jit::compile(&module).expect("jit compiles");
+        if jit.is_compiled(entry) {
+            match jit.call_entry(entry).expect("jit call") {
+                RetVal::Float(n) => assert_eq!(n, expected, "jit: {init} {expr}"),
+                RetVal::Int(n) => assert_eq!(n as f64, expected, "jit: {init} {expr}"),
+                other => panic!("{expr}: unexpected jit {other:?}"),
+            }
+        }
+    }
+}
+
 /// An unannotated, never-escaping numeric array literal behaves like a
 /// `number[]`: its element reads are JS numbers, so the loop below stays typed
 /// and the JIT compiles it, with the same f64 result as the interpreter.

@@ -24,13 +24,11 @@ impl Checker<'_> {
         };
         match op {
             Nullish => {
-                // `a ?? b` yields `b`'s type when `a` is dynamic; any other
-                // operand pairing coerces through the dynamic path (JS).
-                if lhs.ty == Ty::Any {
-                    rhs.ty
-                } else {
-                    Ty::Any
-                }
+                // `??` performs no conversion: a present left operand is the
+                // result and keeps its own runtime type, so neither operand's
+                // static type can be promised. Like `&&`/`||` on non-booleans,
+                // the result is dynamic.
+                Ty::Any
             }
             And | Or => {
                 // Boolean operands keep a boolean result; otherwise the
