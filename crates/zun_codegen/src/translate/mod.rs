@@ -21,9 +21,10 @@ mod strings;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, InstBuilder, MemFlags, Signature, StackSlotData,
-    StackSlotKind, Type, Value,
+    types, AbiParam, Block, BlockArg, Function, Inst, InstBuilder, MemFlags, Signature,
+    StackSlotData, StackSlotKind, Type, Value,
 };
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -338,9 +339,38 @@ pub fn translate_body(
     // parameter the builder replaced by the dominating value) was left reading the
     // stale register, so a moving collection at an allocation left it pointing at
     // the old copy. Resolving aliases first makes every use name its value.
-    t.builder.func.dfg.resolve_all_aliases();
+    //
+    // `DataFlowGraph::resolve_all_aliases` cannot do it: it leaves `types::INVALID`
+    // in each alias slot (documented there as a type nobody reads afterwards), and
+    // `finalize` does read it -- it propagates the needs-stack-map bit from every
+    // variable to that variable's values and asserts each value's type matches the
+    // variable's, which a blanked alias fails. That propagation is the only thing
+    // that roots the block parameters the SSA builder threads through predecessors
+    // for a reference local, so it must keep working. Rewrite the uses by hand
+    // instead, leaving the alias slots intact.
+    resolve_uses_through_aliases(t.builder.func);
     t.builder.finalize();
     Ok(())
+}
+
+/// Point every instruction operand (jump arguments included) at the value its SSA
+/// alias chain ends in, leaving the alias values themselves untouched.
+fn resolve_uses_through_aliases(func: &mut Function) {
+    // Indexed by value index, so an operand maps in one lookup. A value the iterator
+    // does not reach keeps naming itself.
+    let mut resolved: Vec<Value> = (0..func.dfg.num_values()).map(Value::new).collect();
+    for value in func.dfg.values() {
+        resolved[value.index()] = func.dfg.resolve_aliases(value);
+    }
+    let instructions: Vec<Inst> = func
+        .layout
+        .blocks()
+        .flat_map(|block| func.layout.block_insts(block))
+        .collect();
+    for inst in instructions {
+        func.dfg
+            .map_inst_values(inst, |value| resolved[value.index()]);
+    }
 }
 
 pub(crate) fn typed_zero(builder: &mut FunctionBuilder, kind: JitKind) -> Value {
