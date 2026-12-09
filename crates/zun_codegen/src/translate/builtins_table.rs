@@ -955,3 +955,39 @@ fn builtin_desc_binary(name: Option<&str>) -> Option<BuiltinDesc> {
         _ => return None,
     })
 }
+
+/// The builtins `op_call_builtin` lowers by hand rather than through a
+/// [`builtin_desc`] row.
+pub(crate) const HAND_LOWERED_BUILTINS: &[&str] = &[
+    "mapClear",
+    "setClear",
+    "mapGet",
+    "arrayIteratorNew",
+    "arrayIteratorDone",
+    "arrayIteratorNext",
+];
+
+/// Whether `name` has a specialised lowering: a typed helper call with a typed
+/// result. Every other builtin goes through the generic bridge
+/// (`translate::builtin_bridge`), whose result is an `any`.
+///
+/// The one definition eligibility and the translator share: a builtin is
+/// specialised exactly when `op_call_builtin` finds it before the fallback.
+pub(crate) fn has_specialised_lowering(name: &str) -> bool {
+    builtin_desc(Some(name)).is_some() || HAND_LOWERED_BUILTINS.contains(&name)
+}
+
+/// Whether the generic bridge can carry the builtin `id`. A native that takes a
+/// callback cannot be bridged: `box.any` refuses a function value (it has no
+/// `Any` representation), and the callback is usually built in the loop by
+/// `MakeClosure`, which is not lowered, so such a call stays on Tier 0. A native
+/// declares a callback parameter as `NativeTy::Function`; the `dynamicCallN`
+/// family declares its arguments `Opaque` but forwards them to a member that may
+/// be a callable, so it is named here.
+pub(crate) fn is_bridgeable_builtin(id: u32) -> bool {
+    let Some(native) = zun_natives::by_id(id) else {
+        return false;
+    };
+    !native.name.starts_with("dynamicCall")
+        && !native.params.contains(&zun_natives::NativeTy::Function)
+}

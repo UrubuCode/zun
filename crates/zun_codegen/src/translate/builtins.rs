@@ -13,7 +13,11 @@ impl Translator<'_> {
     pub(crate) fn op_call_builtin(
         &mut self,
         instr: &zun_il::Instruction,
+        i: usize,
         stack: &mut Vec<Slot>,
+        block_sigs: &mut HashMap<Block, Vec<JitKind>>,
+        offset_of_index: &[usize],
+        index_of_offset: &BTreeMap<usize, usize>,
         builtin_ids: &mut HashMap<&'static str, FuncId>,
     ) -> Result<(), String> {
         let id = match instr.operand {
@@ -70,8 +74,20 @@ impl Translator<'_> {
             self.emit_map_get_any(stack, map, key);
             return Ok(());
         }
-        let (name, arg_count, arg_type, result_kind, result_type) =
-            builtin_desc(zun_natives::by_id(id).map(|f| f.name)).ok_or("unsupported builtin")?;
+        // No specialised helper: the generic bridge answers the call, through the
+        // interpreter's own builtin entry, with an `any` result.
+        let Some((name, arg_count, arg_type, result_kind, result_type)) =
+            builtin_desc(zun_natives::by_id(id).map(|f| f.name))
+        else {
+            return self.emit_builtin_bridge(
+                id,
+                i,
+                stack,
+                block_sigs,
+                offset_of_index,
+                index_of_offset,
+            );
+        };
         if stack.len() < arg_count {
             return Err("builtin stack underflow".into());
         }

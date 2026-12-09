@@ -25,7 +25,10 @@ use zun_interp::{
 use zun_loader::ModuleLoader;
 use zun_module::{read_body, Module};
 
-use crate::jit_hook::{pack_any, pack_any_cell, pack_value, unpack_any, unpack_value, unpack_words};
+use crate::jit_hook::{
+    pack_any, pack_any_cell, pack_builtin_result, pack_value, unpack_any, unpack_any_operand,
+    unpack_value, unpack_words,
+};
 
 /// Outcome of a bridged call: the packed return value and a status (0 = the
 /// callee returned normally, 1 = it threw). The thrown value, when present, is
@@ -288,6 +291,7 @@ pub(crate) fn bridge_config() -> zun_codegen::BridgeConfig {
         null_deref: zun_jit_null_deref as *const u8,
         unbox_fault: zun_jit_unbox_fault as *const u8,
         dyn_access: zun_jit_dyn_access as *const u8,
+        call_builtin: zun_jit_call_builtin as *const u8,
         pending_slot_addr: pending_slot_addr(),
     }
 }
@@ -713,6 +717,69 @@ pub(crate) extern "C" fn zun_jit_dyn_access(
             let (tag, payload) = pack_any_cell(&result, unsafe { &mut *heap });
             words[RESULT] = tag;
             words[RESULT + 1] = payload;
+        }
+        Err(RunError::Thrown(value)) => park_thrown(value),
+        Err(other) => park_fault(other),
+    }
+}
+
+/// The `extern "C"` entry JIT code calls for a `CallBuiltin` that has no specialised helper.
+/// `site` is the native's id; `buffer` holds one `(kind, tag, payload)` triple per operand
+/// followed by the result carrier (see `zun_codegen::builtin_arg_word`).
+///
+/// The call is answered by the interpreter's own builtin entry on the interpreter that entered
+/// compiled code ([`zun_interp::builtin_call`]), so every native behaves as it does in Tier 0.
+/// Each operand is rebuilt as the `Value` the interpreter's stack would hold: a typed operand
+/// from its kind and raw bits, an `any` operand as its carrier. The result is boxed into an
+/// `any` carrier by what the native actually returned (see [`pack_builtin_result`]). A throw is
+/// parked for the frame's post-call check; the result words are zero then.
+pub(crate) extern "C" fn zun_jit_call_builtin(
+    site: i64,
+    buffer: *mut u64,
+    caller_sp: usize,
+    caller_fp: usize,
+) {
+    use zun_codegen::{
+        builtin_arg_word, builtin_buf_words, builtin_result_word, BUILTIN_ARG_KIND_WORD as KIND,
+        BUILTIN_ARG_PAYLOAD_WORD as PAYLOAD, BUILTIN_ARG_TAG_WORD as TAG,
+    };
+    let id = site as u32;
+    let argc = zun_natives::param_count(id);
+    // SAFETY: the compiled caller passes its own stack buffer, sized for `argc` operands.
+    let words = unsafe { std::slice::from_raw_parts_mut(buffer, builtin_buf_words(argc)) };
+    let result = builtin_result_word(argc);
+    words[result] = 0;
+    words[result + 1] = 0;
+    // The interpreter this call enters can collect: publish the calling compiled frame so
+    // the collection scans it and every compiled caller above it.
+    let _frame = unsafe { zun_gc::SuspendedFrameScope::enter_at_call(caller_sp, caller_fp) };
+    let context = BRIDGE_CONTEXT
+        .with(|cell| *cell.borrow())
+        .expect("bridge context must be installed before bridged code runs");
+    let module = unsafe { &*context.module };
+    let loader = context.loader.map(|loader| unsafe { &*loader });
+    let output = unsafe { &mut *context.output };
+    let heap = zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
+    let args: Vec<Value> = {
+        let heap = unsafe { &*heap };
+        (0..argc)
+            .map(|index| {
+                let base = builtin_arg_word(index);
+                let kind = JitKind::from_byte(words[base + KIND] as u8);
+                if kind == JitKind::Other {
+                    unpack_any_operand(words[base + TAG], words[base + PAYLOAD])
+                } else {
+                    unpack_value(words[base + PAYLOAD], Some(kind), heap)
+                }
+            })
+            .collect()
+    };
+    match zun_interp::builtin_call(module, loader, output, id, args) {
+        Ok(value) => {
+            let heap = zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
+            let (tag, payload) = pack_builtin_result(&value, unsafe { &mut *heap });
+            words[result] = tag;
+            words[result + 1] = payload;
         }
         Err(RunError::Thrown(value)) => park_thrown(value),
         Err(other) => park_fault(other),
@@ -1486,6 +1553,62 @@ let t = 0;
         assert!(!defined, "probe casts to a class, so it is only OSR-compiled");
         assert!(osr > 0, "the loop must have run natively");
         assert_eq!(plain, jitted);
+    }
+
+    /// A builtin with no specialised helper (`addAny` for `a + b` over `any` operands,
+    /// `at` whose declared `string` result is `undefined` out of range) compiles in a
+    /// whole method through the generic bridge and gives Tier 0's value for every kind of
+    /// result the native can produce: a number, a string, `undefined`, `NaN`, a BigInt
+    /// object, and a throw caught in the same function.
+    #[test]
+    fn a_bridged_builtin_matches_tier0_in_a_compiled_method() {
+        let src = "function add(a: any, b: any): any { return a + b; }\n\
+            function sum(a: any, b: any): number { return (a + b) as number; }\n\
+            function at(s: string, i: number): any { return s.at(i); }\n\
+            function build(n: number): any { let s: any = ''; for (let k = 0; k < n; k++) { s = s + 'ab'; } return s; }\n\
+            function guarded(a: any, b: any): number { try { return (a + b) as number; } catch (e) { return -1; } }\n\
+            for (let i = 0; i < 4; i++) {\n\
+              console.log(add(i, 2), add(1.5, i), add('a', i), add('x', 'y'), add(true, 1), add(undefined, 1));\n\
+              console.log(add(null, 1), add(1n, 2n), sum(i, 40), sum(1.5, i), sum(undefined, 1));\n\
+              console.log(at('abc', i), at('abc', 10), at('abc', -1));\n\
+              console.log(build(50 + i), guarded(i, 2), guarded(1n, 1), guarded(undefined, 1));\n\
+            }";
+        let mut compiled_methods = 0;
+        let mut reference = None;
+        for method in ["add", "sum", "at", "build", "guarded"] {
+            let (plain, jitted, defined, _) = tier0_and_jit(src, method);
+            assert_eq!(plain, jitted, "{method}");
+            assert!(defined, "{method} must compile through the generic builtin bridge");
+            compiled_methods += 1;
+            reference = Some(plain);
+        }
+        assert_eq!(compiled_methods, 5);
+        let (lines, error) = reference.expect("a run");
+        assert_eq!(error, None, "{lines:?}");
+        assert_eq!(lines.len(), 16, "{lines:?}");
+        // The throw was caught in the compiled function, in both tiers.
+        assert!(lines[3].contains("-1"), "{}", lines[3]);
+    }
+
+    /// The same bridged builtins in an OSR loop of a method that is not eligible as a
+    /// whole: the loop runs natively, a string result is interned on the way out, and a
+    /// throw leaves the loop like a null dereference.
+    #[test]
+    fn a_bridged_builtin_in_an_osr_loop_matches_tier0() {
+        let src = "class B { v: number = 1; }\n\
+            function probe(a: any, b: any, n: number, p: any): number { let s: any = 0; for (let k = 0; k < n; k++) { s = a + b; } return (s as number) + (p as B).v; }\n\
+            function chars(a: any, n: number, p: any): number { let s: any = ''; for (let k = 0; k < n; k++) { s = s + a; } return (s as string).length + (p as B).v; }\n\
+            const p: any = new B();\n\
+            console.log(probe(1, 2, 3000, p), probe(1.5, 2, 3000, p), probe(undefined, 1, 3000, p));\n\
+            console.log(chars('ab', 3000, p));\n\
+            try { console.log(probe(1n, 1, 3000, p)); } catch (e) { console.log('c1', String(e)); }";
+        for method in ["probe", "chars"] {
+            let (plain, jitted, defined, osr) = tier0_and_jit(src, method);
+            assert!(!defined, "{method} casts to a class, so it is only OSR-compiled");
+            assert!(osr > 0, "{method}: the loop must have run natively");
+            assert_eq!(plain, jitted, "{method}");
+            assert_eq!(plain.0.len(), 3, "{plain:?}");
+        }
     }
 
     /// The classes and helpers the call-in-an-OSR-loop programs share. `run` is not

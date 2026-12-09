@@ -164,7 +164,7 @@ use zun_module::{read_body, Module};
 
 pub use errors::RunError;
 pub use eval::{EvalError, EvalHost, Generated, CODEGEN_DISALLOWED};
-pub use dyn_entry::{dynamic_member_access, DynamicAccess};
+pub use dyn_entry::{builtin_call, dynamic_member_access, DynamicAccess};
 pub use hooks::CallHook;
 pub use namespace::{call_namespace_member, materialize_namespace, zun_dynamic_import};
 pub use output::{CaptureOutput, StdoutOutput};
@@ -1751,9 +1751,6 @@ impl Interp<'_> {
                 }
                 Opcode::CallBuiltin => {
                     let id = operand_i32(&instr.operand);
-                    if builtins::try_inline_number_coerce(id, stack) {
-                        continue;
-                    }
                     // Safepoint: a builtin allocates, and many of them re-enter
                     // a managed callee (a callback, or a method reached through
                     // a dynamic member) which has no link of its own to thread.
@@ -1766,28 +1763,11 @@ impl Interp<'_> {
                         parent,
                     };
                     let _native_link = self.publish_native_link(&link);
-                    match builtins::call_builtin(self, id, stack).map_err(|error| match error {
-                        RunError::BadToken => RunError::Native(
-                            "TypeError: invalid argument to built-in function".into(),
-                        ),
-                        other => other,
-                    }) {
+                    match self.execute_builtin(id, stack) {
                         Ok(()) => {}
-                        Err(RunError::Native(message)) => {
-                            // A native failure naming a prelude error class
-                            // becomes a catchable thrown error object.
-                            let exception = native_error::split_native_error(&message)
-                                .and_then(|(class, text)| self.make_error_value(class, text));
-                            let Some(exception) = exception else {
-                                return Err(RunError::Native(message));
-                            };
-                            if self.route_exception(&body, stack, pc, next - size, &exception) {
-                                continue;
-                            }
-                            return Err(RunError::Thrown(exception));
-                        }
                         Err(RunError::Thrown(exception)) => {
-                            // A user callback invoked by the native threw.
+                            // A native failure naming a prelude error class, or
+                            // a user callback invoked by the native, threw.
                             if self.route_exception(&body, stack, pc, next - size, &exception) {
                                 continue;
                             }

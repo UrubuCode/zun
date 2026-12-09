@@ -124,7 +124,7 @@ impl Translator<'_> {
             ));
             return Ok(());
         }
-        let push_object = value_kind == JitKind::Object;
+        let push_object = matches!(value_kind, JitKind::Object | JitKind::Array);
         let push_u64 = value_kind == JitKind::Num(NumKind::U64);
         let push_i64 = value_kind == JitKind::Num(NumKind::I64);
         let push_i32 = value_kind == JitKind::Num(NumKind::I32);

@@ -10,6 +10,7 @@
 mod any;
 mod arith;
 mod arrays;
+mod builtin_bridge;
 mod builtins;
 pub(crate) mod builtins_table;
 mod calls;
@@ -914,7 +915,15 @@ impl Translator<'_> {
                     offset_of_index,
                     index_of_offset,
                 )?,
-                Opcode::CallBuiltin => self.op_call_builtin(instr, &mut stack, &mut builtin_ids)?,
+                Opcode::CallBuiltin => self.op_call_builtin(
+                    instr,
+                    i,
+                    &mut stack,
+                    &mut block_sigs,
+                    offset_of_index,
+                    index_of_offset,
+                    &mut builtin_ids,
+                )?,
                 Opcode::NewObj => self.op_new_obj(instr, &mut stack)?,
                 Opcode::ArrayLength => self.op_array_length(&mut stack)?,
                 Opcode::NewArray => self.op_new_array(&mut stack)?,

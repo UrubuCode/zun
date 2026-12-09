@@ -202,6 +202,45 @@ pub(super) fn call_builtin(
     Ok(())
 }
 
+impl Interp<'_> {
+    /// Run one `CallBuiltin` on `stack`: the inline number coercion first, then
+    /// [`call_builtin`], with a native failure naming a prelude error class made
+    /// into the thrown error object it stands for.
+    ///
+    /// The one body of the opcode, shared by the dispatch arm and by compiled
+    /// code (`dyn_entry::builtin_call`). Routing a throw to a handler is the
+    /// caller's: the result is `Err(Thrown(value))` for a throw (a native error
+    /// of a prelude class, or a callback that threw) and `Err(Native(..))` for a
+    /// failure no handler can catch.
+    pub(crate) fn execute_builtin(
+        &mut self,
+        id: i32,
+        stack: &mut Vec<Value>,
+    ) -> Result<(), RunError> {
+        if try_inline_number_coerce(id, stack) {
+            return Ok(());
+        }
+        match call_builtin(self, id, stack).map_err(|error| match error {
+            RunError::BadToken => {
+                RunError::Native("TypeError: invalid argument to built-in function".into())
+            }
+            other => other,
+        }) {
+            Err(RunError::Native(message)) => {
+                // A native failure naming a prelude error class becomes a
+                // catchable thrown error object.
+                let exception = crate::native_error::split_native_error(&message)
+                    .and_then(|(class, text)| self.make_error_value(class, text));
+                Err(match exception {
+                    Some(exception) => RunError::Thrown(exception),
+                    None => RunError::Native(message),
+                })
+            }
+            other => other,
+        }
+    }
+}
+
 /// A native failure whose message starts with `RangeError: ` or `TypeError: `
 /// is thrown as a managed `Error` subclass instance (so `catch (e)` sees the
 /// right `name` and `message`); any other message stays an interpreter error.

@@ -42,6 +42,34 @@ const _: () = {
     assert!(DYN_BUF_RESULT_WORD + CARRIER_WORDS == DYN_BUF_WORDS);
 };
 
+/// Word layout of the `zun_jit_call_builtin` buffer: one `(kind, tag, payload)`
+/// triple per operand, then the result as an `Any` carrier (tag word, payload
+/// word). `kind` is the operand's [`JitKind::to_byte`] code, so the host rebuilds
+/// the very `Value` the interpreter would have had on its stack: a typed operand
+/// carries its raw bits in `payload` (and `0` in `tag`), an `any` operand carries
+/// its carrier words (and `kind` is `JitKind::Other`'s byte). The emitter
+/// (`translate::builtins`) and the host reader (`zun_vm::jit_bridge`) both index
+/// through these.
+pub const BUILTIN_ARG_WORDS: usize = 3;
+pub const BUILTIN_ARG_KIND_WORD: usize = 0;
+pub const BUILTIN_ARG_TAG_WORD: usize = 1;
+pub const BUILTIN_ARG_PAYLOAD_WORD: usize = 2;
+
+/// Word index of operand `index`'s triple.
+pub const fn builtin_arg_word(index: usize) -> usize {
+    index * BUILTIN_ARG_WORDS
+}
+
+/// Word index of the result carrier of a call with `argc` operands.
+pub const fn builtin_result_word(argc: usize) -> usize {
+    argc * BUILTIN_ARG_WORDS
+}
+
+/// Total words of the buffer of a call with `argc` operands.
+pub const fn builtin_buf_words(argc: usize) -> usize {
+    builtin_result_word(argc) + CARRIER_WORDS
+}
+
 /// Byte offset of a buffer word.
 pub const fn dyn_buf_byte(word: usize) -> i32 {
     (word * WORD_BYTES) as i32

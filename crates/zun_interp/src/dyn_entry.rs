@@ -196,3 +196,51 @@ impl Interp<'_> {
         stack.pop().ok_or(RunError::BadToken)
     }
 }
+
+/// Run one `CallBuiltin` for compiled code: the native `id` over `args`, on the
+/// interpreter compiled code runs under (a bare one over `module` when none is
+/// published), by the very body the dispatch arm runs
+/// ([`Interp::execute_builtin`]: the inline number coercion, the managed-floor
+/// routes, the prototype-patch intercept, the dispatch, and the conversion of a
+/// native failure into a thrown error object).
+///
+/// The one thing the arm does that this does not is route a throw to a handler:
+/// that is the compiled caller's, through the pending-exception channel, so a
+/// throw is returned as `Err(RunError::Thrown(value))` (the value is not
+/// necessarily an object) and a failure no handler can catch as
+/// `Err(RunError::Native(..))`.
+///
+/// The arguments are rooted by `call_builtin` itself (it publishes a link over
+/// the argument vector it pops, with the caller's frame as parent), so nothing
+/// here reimplements that; the compiled caller's own frame is published by its
+/// `SuspendedFrameScope`. The result is the raw `Value` the native produced: it
+/// is the caller's to box, and nothing may collect before it does.
+pub fn builtin_call(
+    module: &Module,
+    loader: Option<&zun_loader::ModuleLoader>,
+    output: &mut dyn Output,
+    id: u32,
+    args: Vec<Value>,
+) -> Result<Value, RunError> {
+    let running = RUNNING.with(Cell::get);
+    if !running.is_null() {
+        // SAFETY: see `RunningInterpScope::enter`; the pointer is only non-null
+        // while the interpreter that published it is parked in a hook call.
+        let interp = unsafe { &mut *running };
+        if std::ptr::eq(interp.module, module) {
+            return interp.run_builtin_on(id, args);
+        }
+    }
+    let mut interp = runner::bare_interp(module, loader, output)?;
+    interp.run_builtin_on(id, args)
+}
+
+impl Interp<'_> {
+    /// The body of [`builtin_call`]: the arguments go on a stack, the builtin
+    /// pops them and pushes its result.
+    fn run_builtin_on(&mut self, id: u32, args: Vec<Value>) -> Result<Value, RunError> {
+        let mut stack = args;
+        self.execute_builtin(id as i32, &mut stack)?;
+        stack.pop().ok_or(RunError::BadToken)
+    }
+}

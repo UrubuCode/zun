@@ -121,13 +121,41 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
             | Opcode::LoadDynamic
             | Opcode::StoreDynamic
     );
-    supported
-        || (op == Opcode::CallBuiltin
-            && (date_builtin(instr)
-                || math_builtin(instr)
-                || collection_builtin(instr)
-                || allocation_builtin(instr)
-                || string_builtin(instr)))
+    // A builtin is lowerable when it has a specialised helper, or when the generic
+    // bridge can carry it (see `translate::builtin_bridge`). There is no name list
+    // here: the one definition is `builtins_table::has_specialised_lowering`.
+    supported || (op == Opcode::CallBuiltin && builtin_lowering(instr).is_some())
+}
+
+/// How the translator lowers a `CallBuiltin`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BuiltinLowering {
+    /// A typed helper call with a typed result.
+    Specialised,
+    /// The generic bridge: operands boxed by the call site, an `any` result.
+    Bridged,
+}
+
+/// The lowering of a `CallBuiltin`, or `None` when it has none (an unknown id, or
+/// a native that takes a callback).
+fn builtin_lowering(instr: &zun_il::Instruction) -> Option<BuiltinLowering> {
+    use crate::translate::builtins_table::{has_specialised_lowering, is_bridgeable_builtin};
+    let (Opcode::CallBuiltin, Operand::Imm32(id)) = (instr.opcode, instr.operand) else {
+        return None;
+    };
+    let native = zun_natives::by_id(id as u32)?;
+    if has_specialised_lowering(native.name) {
+        Some(BuiltinLowering::Specialised)
+    } else if is_bridgeable_builtin(id as u32) {
+        Some(BuiltinLowering::Bridged)
+    } else {
+        None
+    }
+}
+
+/// Whether the `CallBuiltin` is lowered through the generic bridge, which yields an `any`.
+fn is_bridged_builtin(instr: &zun_il::Instruction) -> bool {
+    builtin_lowering(instr) == Some(BuiltinLowering::Bridged)
 }
 
 /// Checked operations are not eligible until Cranelift can route their
@@ -340,128 +368,6 @@ fn exception_regions_jit_safe(
     throw_count >= 1 || call_in_try
 }
 
-fn string_builtin(instr: &zun_il::Instruction) -> bool {
-    let Operand::Imm32(id) = instr.operand else {
-        return false;
-    };
-    matches!(
-        zun_natives::by_id(id as u32).map(|f| f.name),
-        Some(
-            "length"
-                | "contains"
-                | "includes"
-                | "charCodeAt"
-                | "charCodeAtNum"
-                | "startsWith"
-                | "endsWith"
-                | "indexOf"
-                | "lastIndexOf"
-                | "count"
-                | "compare"
-                | "concat"
-                | "substring"
-                | "trim"
-                | "trimStart"
-                | "trimEnd"
-                | "toLowerCase"
-                | "toUpperCase"
-                | "reverse"
-                | "padStart"
-                | "padEnd"
-                | "replace"
-                | "toInt"
-                | "toFloat"
-                | "toBoolean"
-        )
-    )
-}
-
-fn collection_builtin(instr: &zun_il::Instruction) -> bool {
-    let Operand::Imm32(id) = instr.operand else {
-        return false;
-    };
-    matches!(
-        zun_natives::by_id(id as u32).map(|f| f.name),
-        Some(
-            "arrayIteratorNew"
-                | "arrayIteratorDone"
-                | "arrayIteratorNext"
-                | "mapSize"
-                | "mapHasF64"
-                | "setSize"
-                | "setHasF64"
-                | "setAddF64"
-                | "mapDeleteF64"
-                | "setDeleteF64"
-                | "mapSetF64"
-                | "mapGetF64Or"
-                | "mapClear"
-                | "setClear"
-                | "mapValues"
-                | "mapKeys"
-                | "mapEntries"
-                | "setValues"
-                | "setEntries"
-                | "mapGet"
-                | "mapHasI64"
-                | "mapHasI32"
-                | "mapGetI32Or"
-                | "mapDeleteI64"
-                | "setAddI64"
-                | "setHasI64"
-                | "setHasI32"
-                | "setDeleteI64"
-                | "mapSetI64"
-                | "mapSetI32"
-                | "mapGetI64Or"
-                | "setAddI32"
-                | "mapDeleteI32"
-                | "setDeleteI32"
-                | "bufferLength"
-                | "bufferGetU8"
-                | "bufferReadU32"
-                | "bufferReadF64"
-                | "bufferSetU8"
-                | "bufferWriteU32"
-                | "bufferWriteF64"
-                | "dataViewGetU32"
-                | "dataViewLength"
-                | "dataViewByteLength"
-                | "dataViewGetU16"
-                | "dataViewGetF64"
-                | "dataViewSetU32"
-                | "dataViewSetU16"
-                | "dataViewSetF64"
-                | "dataViewGetInt8"
-                | "dataViewGetUint8"
-                | "dataViewGetInt16"
-                | "dataViewGetInt32"
-                | "dataViewGetFloat32"
-                | "dataViewSetInt8"
-                | "dataViewSetUint8"
-                | "dataViewSetInt16"
-                | "dataViewSetInt32"
-                | "dataViewSetFloat32"
-                | "u8ArrayGet"
-                | "u8ArrayLength"
-                | "u8ArrayByteLength"
-                | "u8ArraySet"
-                | "u16ArrayGet"
-                | "u16ArrayLength"
-                | "u16ArrayByteLength"
-                | "u16ArraySet"
-                | "u32ArrayGet"
-                | "u32ArrayLength"
-                | "u32ArrayByteLength"
-                | "u32ArraySet"
-                | "f64ArrayGet"
-                | "f64ArrayLength"
-                | "f64ArrayByteLength"
-                | "f64ArraySet",
-        )
-    )
-}
-
 fn allocation_builtin(instr: &zun_il::Instruction) -> bool {
     if instr.opcode != Opcode::CallBuiltin {
         return false;
@@ -472,27 +378,6 @@ fn allocation_builtin(instr: &zun_il::Instruction) -> bool {
     matches!(
         zun_natives::by_id(id as u32).map(|f| f.name),
         Some("mapNew" | "setNew")
-    )
-}
-
-fn date_builtin(instr: &zun_il::Instruction) -> bool {
-    let Operand::Imm32(id) = instr.operand else {
-        return false;
-    };
-    matches!(
-        zun_natives::by_id(id as u32).map(|f| f.name),
-        Some(
-            "isValid"
-                | "year"
-                | "month"
-                | "day"
-                | "hour"
-                | "minute"
-                | "second"
-                | "millisecond"
-                | "weekday"
-                | "dayOfYear"
-        )
     )
 }
 
@@ -1152,6 +1037,28 @@ struct Analysis {
 }
 
 
+/// Whether `instr` pushes a function value (a `JitKind::Function` slot): a function
+/// reference, or a local or field of that kind.
+fn pushes_function(
+    module: &Module,
+    body: &zun_module::MethodBody<'_>,
+    instr: &zun_il::Instruction,
+) -> bool {
+    let function_byte = JitKind::Function.to_byte();
+    match (instr.opcode, instr.operand) {
+        (Opcode::LoadFunction | Opcode::MakeClosure, _) => true,
+        (Opcode::LoadLocal, Operand::Local(slot)) => {
+            body.local_kinds.get(slot as usize) == Some(&function_byte)
+        }
+        (Opcode::LoadField | Opcode::LoadStatic, Operand::Token(token)) => module
+            .tables
+            .field_defs
+            .get((token.rid() as usize).wrapping_sub(1))
+            .is_some_and(|field| field.kind == function_byte),
+        _ => false,
+    }
+}
+
 /// Whether instruction `instr` pushes a class reference (an `Object`-kind value).
 fn pushes_object(
     module: &Module,
@@ -1270,7 +1177,7 @@ fn pushes_any(
             matches!(
                 zun_natives::by_id(id as u32).map(|f| f.name),
                 Some("mapGet" | "arrayIteratorNext")
-            )
+            ) || is_bridged_builtin(instr)
         }
         _ => false,
     }
@@ -1655,6 +1562,66 @@ fn any_operand_forms_rejection(
                 if matches!(name, Some("mapGet" | "mapClear" | "setClear")) {
                     continue;
                 }
+                if is_bridged_builtin(instr) {
+                    // The result is an `any` whatever the native declares, so it
+                    // must meet a consumer that takes one. The producer walk behind
+                    // the other forms checks cannot follow a value across a join or a
+                    // `dup`, so only an immediate, understood consumer is admitted;
+                    // anything else would reach the translator as an `any` meeting a
+                    // typed slot and fail there, after eligibility said yes.
+                    // An assignment used as a statement is `dup; stloc any-local; pop`.
+                    let assigned_then_dropped = instrs
+                        .get(i + 1)
+                        .is_some_and(|next| next.opcode == Opcode::Dup)
+                        && matches!(
+                            (instrs.get(i + 2), instrs.get(i + 3)),
+                            (Some(store), Some(pop))
+                                if store.opcode == Opcode::StoreLocal
+                                    && pop.opcode == Opcode::Pop
+                                    && matches!(store.operand, Operand::Local(slot)
+                                        if body.local_kinds.get(slot as usize)
+                                            .is_some_and(|&k| JitKind::from_byte(k) == JitKind::Other))
+                        );
+                    let consumer_ok = instrs.get(i + 1).is_some_and(|next| {
+                        matches!(
+                            next.opcode,
+                            Opcode::Pop
+                                | Opcode::StoreLocal
+                                | Opcode::UnboxAny
+                                | Opcode::BranchTrue
+                                | Opcode::BranchFalse
+                                | Opcode::Ret
+                                | Opcode::StoreDynamic
+                                | Opcode::LoadDynamic
+                                | Opcode::CallBuiltin
+                                | Opcode::Call
+                                | Opcode::CallVirt
+                                | Opcode::ArrayPush
+                                | Opcode::CmpEq
+                                | Opcode::CmpNe
+                                | Opcode::BoxAny
+                        )
+                    });
+                    if !consumer_ok && !assigned_then_dropped {
+                        return Some(format!(
+                            "a bridged builtin result without a lowered consumer ({:?}) at {here:#06x}",
+                            instrs.get(i + 1).map(|next| next.opcode)
+                        ));
+                    }
+                    // The generic bridge boxes every operand, so an `any` is fine;
+                    // a function value has no `Any` representation (it is refused
+                    // at the call site), so decline it here and keep the loop on Tier 0.
+                    for depth in 0..zun_natives::param_count(id as u32) {
+                        if producer_of(module, instrs, i, depth)
+                            .is_some_and(|p| pushes_function(module, body, &instrs[p]))
+                        {
+                            return Some(format!(
+                                "a function value passed to a bridged builtin at {here:#06x}"
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 let Some((_, arg_count, _, _, _)) =
                     crate::translate::builtins_table::builtin_desc(name)
                 else {
@@ -2003,6 +1970,9 @@ fn method_candidate(
     {
         return Err("dynamic member access without a bridge".into());
     }
+    if !bridge_available && instrs.iter().any(is_bridged_builtin) {
+        return Err("builtin without a specialised lowering needs the bridge".into());
+    }
     if let Some(i) = instrs.iter().find(|i| requires_exception_bridge(i.opcode)) {
         return Err(format!("opcode {:?} needs the exception bridge", i.opcode));
     }
@@ -2308,22 +2278,29 @@ mod invariant_tests {
     use zun_il::{Instruction, Opcode, Operand};
 
     /// D5 invariant: every builtin the eligibility predicates admit must have a
-    /// lowering — either a `builtin_desc` descriptor or one of the hand-lowered
-    /// special cases in `op_call_builtin`. If someone adds a name to
-    /// `eligible.rs` without a `builtins_table.rs` entry (or vice versa), this
-    /// fails, catching the eligible/lowerable mismatch that caused the D5
-    /// recompile storm.
+    /// lowering the translator will actually pick. A builtin is either
+    /// *specialised* (a `builtin_desc` descriptor or one of the hand-lowered
+    /// special cases in `op_call_builtin`) or *bridged* (the generic fallback
+    /// arm), and the two are disjoint: `op_call_builtin` tries the specialised
+    /// forms first and falls back to the bridge, so a builtin eligibility calls
+    /// bridged must have no specialised form, or the translator would lower it
+    /// differently from what eligibility reasoned about (the eligible/lowerable
+    /// mismatch that caused the D5 recompile storm). A native the bridge cannot
+    /// carry (it takes a callback) is not admitted at all.
     #[test]
     fn every_eligible_builtin_has_a_lowering() {
-        // Builtins lowered by name in `op_call_builtin` rather than `builtin_desc`.
-        const HAND_LOWERED: &[&str] = &[
-            "mapClear",
-            "setClear",
-            "mapGet",
-            "arrayIteratorNew",
-            "arrayIteratorDone",
-            "arrayIteratorNext",
-        ];
+        use crate::translate::builtins_table::{
+            builtin_desc, has_specialised_lowering, is_bridgeable_builtin, HAND_LOWERED_BUILTINS,
+        };
+        for name in HAND_LOWERED_BUILTINS {
+            assert!(
+                zun_natives::resolve_name(name).is_some(),
+                "hand-lowered builtin `{name}` is not a registered native"
+            );
+        }
+        let mut specialised = 0;
+        let mut bridged = 0;
+        let mut refused = 0;
         for id in 0u32..4096 {
             let Some(f) = zun_natives::by_id(id) else {
                 continue;
@@ -2332,23 +2309,44 @@ mod invariant_tests {
                 opcode: Opcode::CallBuiltin,
                 operand: Operand::Imm32(id as i32),
             };
-            let eligible = string_builtin(&instr)
-                || collection_builtin(&instr)
-                || math_builtin(&instr)
-                || date_builtin(&instr)
-                || allocation_builtin(&instr);
-            if !eligible {
-                continue;
+            let hand = HAND_LOWERED_BUILTINS.contains(&f.name);
+            match builtin_lowering(&instr) {
+                Some(BuiltinLowering::Specialised) => {
+                    specialised += 1;
+                    assert!(
+                        builtin_desc(Some(f.name)).is_some() || hand,
+                        "builtin `{}` (id {id}) is called specialised but has no lowering in \
+                         builtins_table.rs or op_call_builtin (D5 invariant)",
+                        f.name
+                    );
+                }
+                Some(BuiltinLowering::Bridged) => {
+                    bridged += 1;
+                    assert!(
+                        builtin_desc(Some(f.name)).is_none() && !hand,
+                        "builtin `{}` (id {id}) is called bridged but also has a specialised \
+                         lowering",
+                        f.name
+                    );
+                    assert!(is_bridgeable_builtin(id));
+                }
+                None => {
+                    refused += 1;
+                    assert!(
+                        !has_specialised_lowering(f.name) && !is_bridgeable_builtin(id),
+                        "builtin `{}` (id {id}) is refused although it can be lowered",
+                        f.name
+                    );
+                    assert!(
+                        f.name.starts_with("dynamicCall")
+                            || f.params.contains(&zun_natives::NativeTy::Function),
+                        "builtin `{}` (id {id}) is refused for no callback parameter",
+                        f.name
+                    );
+                }
             }
-            let lowerable = crate::translate::builtins_table::builtin_desc(Some(f.name)).is_some()
-                || HAND_LOWERED.contains(&f.name);
-            assert!(
-                lowerable,
-                "builtin `{}` (id {id}) is JIT-eligible in eligible.rs but has no \
-                 lowering in builtins_table.rs or op_call_builtin (D5 invariant)",
-                f.name
-            );
         }
+        assert!(specialised > 0 && bridged > 0 && refused > 0);
     }
 }
 
@@ -2392,7 +2390,9 @@ fn any_aware(op: Opcode) -> bool {
 fn may_raise_unsignalled(instr: &zun_il::Instruction) -> bool {
     match instr.opcode {
         Opcode::NewArray | Opcode::StoreArray | Opcode::ArrayPush | Opcode::ArrayPop => true,
-        Opcode::CallBuiltin => !math_builtin(instr),
+        // A bridged builtin signals its throw through the pending channel, so a
+        // handler around one still catches what Tier 0 raised.
+        Opcode::CallBuiltin => !math_builtin(instr) && !is_bridged_builtin(instr),
         _ => false,
     }
 }

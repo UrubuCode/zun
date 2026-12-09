@@ -681,6 +681,37 @@ pub(crate) fn pack_any_cell(value: &Value, heap: &mut zun_gc::Heap) -> (u64, u64
     JitAnyAbi::from_any(any).raw_words()
 }
 
+/// Pack a builtin's result as the two words of an `any` carrier, by inspecting
+/// the value the native actually produced and never its declared return type
+/// (which the registry gets wrong for some natives): a value that already is a
+/// carrier is not boxed a second time, anything else (a raw primitive,
+/// `undefined`, `null`, an object, a function) is boxed once.
+///
+/// A string goes through the sweep-aware intern the compiled string helpers use,
+/// so a loop that keeps producing strings through a builtin does not grow the
+/// intern table without bound. Nothing may collect between the native returning
+/// and the caller storing these words.
+pub(crate) fn pack_builtin_result(value: &Value, heap: &mut zun_gc::Heap) -> (u64, u64) {
+    match value {
+        Value::Str(text) => JitAnyAbi::from_any(zun_core::Any::string(
+            heap.intern_string_for_compiled(text.clone()),
+        ))
+        .raw_words(),
+        other => pack_any_cell(other, heap),
+    }
+}
+
+/// Rebuild the interpreter value an `any` *operand* of a builtin held: the
+/// carrier itself, as the interpreter's stack holds a boxed value (every
+/// `ldloc` of an `any` local pushes `Value::Any`), so the native sees the same
+/// argument in both tiers. An invalid carrier reads as `undefined`.
+pub(crate) fn unpack_any_operand(tag: u64, payload: u64) -> Value {
+    match JitAnyAbi::from_raw_words(tag, payload).into_any() {
+        Some(any) => Value::Any(any),
+        None => Value::Void,
+    }
+}
+
 /// Rebuild a value from the two words of an `any` carrier (the shape
 /// `unbox.any` yields, which every interpreter operand accepts).
 pub(crate) fn unpack_any(tag: u64, payload: u64, heap: &zun_gc::Heap) -> Value {

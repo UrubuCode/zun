@@ -19,6 +19,8 @@ mod thunks;
 mod translate;
 
 pub use any_abi::{
+    builtin_arg_word, builtin_buf_words, builtin_result_word, BUILTIN_ARG_KIND_WORD,
+    BUILTIN_ARG_PAYLOAD_WORD, BUILTIN_ARG_TAG_WORD, BUILTIN_ARG_WORDS,
     dyn_buf_byte, JitAnyAbi, CARRIER_WORDS, DYN_BUF_RECEIVER_WORD, DYN_BUF_RESULT_WORD,
     DYN_BUF_VALUE_WORD, DYN_BUF_WORDS,
 };
@@ -162,6 +164,11 @@ pub struct BridgeConfig {
     /// member access (`lddyn` / `stdyn`), answered by the interpreter's own arms. Operands and
     /// the result travel in `buffer` (see `translate/dynamic.rs`); a throw is left pending.
     pub dyn_access: *const u8,
+    /// `extern "C" zun_jit_call_builtin(site, buffer, caller_sp, caller_fp)`: one `CallBuiltin`
+    /// that has no specialised helper, answered by the interpreter's own builtin entry. `site`
+    /// is the native's id; operands and the result travel in `buffer` (see
+    /// `any_abi::builtin_arg_word`); a throw is left pending.
+    pub call_builtin: *const u8,
     /// Address of the per-thread pending-exception slot the JIT loads after calls.
     pub pending_slot_addr: u64,
 }
@@ -768,6 +775,7 @@ impl Jit {
             builder.symbol("zun_jit_null_deref", bridge.null_deref);
             builder.symbol("zun_jit_unbox_fault", bridge.unbox_fault);
             builder.symbol("zun_jit_dyn_access", bridge.dyn_access);
+            builder.symbol("zun_jit_call_builtin", bridge.call_builtin);
         }
         let module = JITModule::new(builder);
 
@@ -949,16 +957,25 @@ impl Jit {
             return Ok(false);
         }
         // Collect the transitive eligible-callee closure that still needs
-        // defining, then define and finalize it as one batch.
-        let mut worklist = vec![rid];
+        // defining, then define and finalize it as one batch. The batch is in
+        // post-order (a callee ahead of its callers), so when a member fails to
+        // translate, everything defined before it is complete: its callees were
+        // defined earlier still.
         let mut batch = Vec::new();
-        let mut seen = HashSet::new();
-        while let Some(m) = worklist.pop() {
-            if !self.defined.contains(&m) && seen.insert(m) {
+        let mut seen = HashSet::from([rid]);
+        let mut path: Vec<(u32, usize)> = vec![(rid, 0)];
+        while let Some(&(m, next)) = path.last() {
+            if let Some(&callee) = self.callees[&m].get(next) {
+                path.last_mut().expect("non-empty").1 += 1;
+                if !self.defined.contains(&callee) && seen.insert(callee) {
+                    path.push((callee, 0));
+                }
+            } else {
                 batch.push(m);
-                worklist.extend(self.callees[&m].iter().copied());
+                path.pop();
             }
         }
+        let mut done: Vec<u32> = Vec::new();
         for &m in &batch {
             if let Err(error) = self.define_method(zm, m) {
                 // Cache the failure for the whole requested closure so neither
@@ -972,8 +989,24 @@ impl Jit {
                 self.failure_details.entry(rid).or_insert(why);
                 self.failed.insert(m);
                 self.failed.insert(rid);
+                // The members defined before the failure stay defined in the
+                // module and cannot be undefined. Finalize them now when they are
+                // complete, and remember them: left pending they would be defined
+                // a second time by the next batch that reaches them, and a later
+                // finalize would trip over any callee that never got defined.
+                let complete = done.iter().all(|d| {
+                    self.callees[d]
+                        .iter()
+                        .all(|c| self.defined.contains(c) || done.contains(c))
+                });
+                if complete && !done.is_empty() && self.module.finalize_definitions().is_ok() {
+                    self.defined.extend(done.iter().copied());
+                    self.refresh_stack_map_pcs();
+                    self.refresh_virtual_table();
+                }
                 return Err(error);
             }
+            done.push(m);
         }
         self.module
             .finalize_definitions()
