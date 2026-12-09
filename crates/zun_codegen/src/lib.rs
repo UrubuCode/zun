@@ -155,11 +155,6 @@ pub struct BridgeConfig {
     /// dereference (kind 0 = read field, 1 = write field, 2 = call method; `rid` is
     /// the field or method token) by setting the pending-exception slot.
     pub null_deref: *const u8,
-    /// `extern "C" zun_jit_unbox_fault(method_rid, pc, tag, payload)`: record the
-    /// uncatchable `RunError` Tier 0 raises when an `unbox.any; conv` meets a tag it
-    /// cannot convert (the same text and source frame), and leave the pending slot
-    /// set so every compiled frame unwinds to the host.
-    pub unbox_fault: *const u8,
     /// `extern "C" zun_jit_dyn_access(site, buffer, caller_sp, caller_fp)`: one named dynamic
     /// member access (`lddyn` / `stdyn`), answered by the interpreter's own arms. Operands and
     /// the result travel in `buffer` (see `translate/dynamic.rs`); a throw is left pending.
@@ -351,6 +346,7 @@ impl Jit {
         // Make the runtime allocator callable from native `newobj`.
         builder.symbol("zun_rt_alloc", zun_gc::zun_rt_alloc as *const u8);
         builder.symbol("zun_jit_array_length", zun_jit_array_length as *const u8);
+        builder.symbol("zun_jit_any_to_number", zun_jit_any_to_number as *const u8);
         builder.symbol("zun_jit_string_length", zun_jit_string_length as *const u8);
         builder.symbol(
             "zun_jit_any_object_truthy",
@@ -773,7 +769,6 @@ impl Jit {
             builder.symbol("zun_jit_call_virtual", bridge.call_virtual);
             builder.symbol("zun_jit_route_pending", bridge.route_pending);
             builder.symbol("zun_jit_null_deref", bridge.null_deref);
-            builder.symbol("zun_jit_unbox_fault", bridge.unbox_fault);
             builder.symbol("zun_jit_dyn_access", bridge.dyn_access);
             builder.symbol("zun_jit_call_builtin", bridge.call_builtin);
         }

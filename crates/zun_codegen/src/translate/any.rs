@@ -320,9 +320,8 @@ impl Translator<'_> {
     /// translator reads the instruction after it:
     ///
     /// - `conv f64`: a number. `Int` converts, `Float` is its bits, `undefined`
-    ///   is `NaN` (all as Tier 0's `convert`); every other tag is a
-    ///   `RunError::Malformed("cannot convert ...")` fault in Tier 0, which the
-    ///   compiled code reproduces as a trap in a cold block.
+    ///   is `NaN` (all as Tier 0's `convert`); every other tag runs ToNumber in the
+    ///   `zun_jit_any_to_number` thunk, as Tier 0 does.
     /// - `ret` / `stloc` into a scalar slot, `brtrue` / `brfalse`: see
     ///   [`UnboxUse`].
     ///
@@ -331,7 +330,6 @@ impl Translator<'_> {
         &mut self,
         stack: &mut Vec<Slot>,
         next: Option<&zun_il::Instruction>,
-        conv_pc: usize,
     ) -> Result<(), String> {
         let slot = stack.pop().ok_or("stack underflow")?;
         if slot.1 != JitKind::Other {
@@ -341,7 +339,7 @@ impl Translator<'_> {
         let any = self.any_of(slot)?;
         match self.unbox_use(next)? {
             UnboxUse::Num(target) => {
-                let value = self.any_to_num(any, target, conv_pc);
+                let value = self.any_to_num(any, target);
                 stack.push((value, JitKind::Num(target)));
             }
             UnboxUse::Truthiness => {
@@ -375,40 +373,26 @@ impl Translator<'_> {
         }
     }
 
-    /// The arm a tag takes that Tier 0's `convert` cannot convert (`Bool`, `Null`, a
-    /// string, an object, ...): Tier 0 fails the whole run with an uncatchable
-    /// `RunError::Malformed("cannot convert <value>")` framed at the `conv`. With a
-    /// bridge the host rebuilds that exact error (`zun_jit_unbox_fault`) and the frame
-    /// leaves through the same exceptional exit a null dereference uses; without one
-    /// (AOT, `Jit::new`) there is no host to build it, and the arm traps, as the null
-    /// dereference check does there.
-    fn emit_unbox_fault(&mut self, any: AnyVal, conv_pc: usize) {
-        if self.bridge_enabled {
-            let payload = self.join_payload(any);
-            let rid = self.builder.ins().iconst(types::I64, i64::from(self.method_rid));
-            let pc = self.builder.ins().iconst(types::I64, conv_pc as i64);
-            let fault = self.import(
-                "zun_jit_unbox_fault",
-                &[types::I64, types::I64, types::I64, types::I64],
-                &[],
-            );
-            self.builder.ins().call(fault, &[rid, pc, any.tag, payload]);
-            let exit = self.null_exit_block();
-            self.builder.ins().jump(exit, &[]);
-        } else {
-            self.builder
-                .ins()
-                .trap(cranelift_codegen::ir::TrapCode::unwrap_user(2));
-        }
+    /// The cold arm of `unbox.any; conv`: every tag the inline arms do not handle
+    /// (`Bool`, `Null`, a string, an object, ...) runs ECMAScript ToNumber in the host
+    /// thunk `zun_jit_any_to_number`, as Tier 0's `convert` does through
+    /// `stack::to_number`. The thunk is compiled into this crate, so the arm behaves
+    /// the same with and without a bridge.
+    fn any_cold_to_f64(&mut self, any: AnyVal) -> Value {
+        let payload = self.join_payload(any);
+        let to_number = self.import("zun_jit_any_to_number", &[types::I64, types::I64], &[types::F64]);
+        let call = self.builder.ins().call(to_number, &[any.tag, payload]);
+        self.builder.inst_results(call)[0]
     }
 
-    /// `unbox.any; conv <target>`: Tier 0 `convert` of the unboxed value. `Int`
-    /// and `Float` convert (a float to an integer wraps like `to_int_wrapping`, 64-bit
-    /// targets saturate), `undefined` is `NaN` (`0` for an integer target), every
-    /// other tag is a fault there and a trap here.
-    fn any_to_num(&mut self, any: AnyVal, target: NumKind, conv_pc: usize) -> Value {
+    /// `unbox.any; conv <target>`: Tier 0 `convert` of the unboxed value. `Int` and
+    /// `Float` convert (a float to an integer wraps like `to_int_wrapping`, 64-bit
+    /// targets saturate), `undefined` is `NaN` (`0` for an integer target), and every
+    /// other tag runs ToNumber in the thunk and then converts like the `Float` arm,
+    /// which is what Tier 0's `convert` does through `stack::to_number`.
+    fn any_to_num(&mut self, any: AnyVal, target: NumKind) -> Value {
         if matches!(target, NumKind::F64 | NumKind::F32) {
-            let wide = self.any_to_f64(any, conv_pc);
+            let wide = self.any_to_f64(any);
             return self.convert(wide, JitKind::Num(NumKind::F64), JitKind::Num(target));
         }
         let to = JitKind::Num(target);
@@ -434,13 +418,15 @@ impl Translator<'_> {
         self.builder.ins().brif(is_void, merge, &[BlockArg::from(zero)], cold, &[]);
         self.builder.switch_to_block(cold);
         self.builder.seal_block(cold);
-        self.emit_unbox_fault(any, conv_pc);
+        let wide = self.any_cold_to_f64(any);
+        let narrowed = self.convert(wide, JitKind::Num(NumKind::F64), to);
+        self.builder.ins().jump(merge, &[BlockArg::from(narrowed)]);
         self.builder.switch_to_block(merge);
         self.builder.seal_block(merge);
         self.builder.block_params(merge)[0]
     }
 
-    fn any_to_f64(&mut self, any: AnyVal, conv_pc: usize) -> Value {
+    fn any_to_f64(&mut self, any: AnyVal) -> Value {
         let merge = self.builder.create_block();
         self.builder.append_block_param(merge, types::F64);
         let cold = self.builder.create_block();
@@ -483,7 +469,8 @@ impl Translator<'_> {
             .brif(is_void, merge, &[BlockArg::from(nan)], cold, &[]);
         self.builder.switch_to_block(cold);
         self.builder.seal_block(cold);
-        self.emit_unbox_fault(any, conv_pc);
+        let wide = self.any_cold_to_f64(any);
+        self.builder.ins().jump(merge, &[BlockArg::from(wide)]);
         self.builder.switch_to_block(merge);
         self.builder.seal_block(merge);
         self.builder.block_params(merge)[0]

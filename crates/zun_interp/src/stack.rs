@@ -269,7 +269,7 @@ pub(crate) fn to_number(value: &Value) -> f64 {
         Value::Float(n, _) => *n,
         Value::Int(n, _) => *n as f64,
         Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Str(text) => crate::collections::js_string_to_number(text),
+        Value::Str(text) => zun_core::js_string_to_number(text),
         Value::Null => 0.0,
         _ => f64::NAN,
     }

@@ -927,11 +927,7 @@ impl Translator<'_> {
                 Opcode::NewObj => self.op_new_obj(instr, &mut stack)?,
                 Opcode::ArrayLength => self.op_array_length(&mut stack)?,
                 Opcode::NewArray => self.op_new_array(&mut stack)?,
-                Opcode::UnboxAny => self.op_unbox_any(
-                    &mut stack,
-                    instrs.get(i + 1),
-                    offset_of_index.get(i + 1).copied().unwrap_or(0),
-                )?,
+                Opcode::UnboxAny => self.op_unbox_any(&mut stack, instrs.get(i + 1))?,
                 Opcode::CastClass => self.op_cast_class(&mut stack)?,
                 Opcode::BoxAny => self.op_box_any(&mut stack)?,
                 Opcode::LoadArray => {

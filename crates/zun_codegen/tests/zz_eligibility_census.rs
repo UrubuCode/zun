@@ -87,7 +87,6 @@ fn eligibility_census() {
                 call_virtual: dummy_host as *const u8,
                 route_pending: dummy_host as *const u8,
                 null_deref: dummy_host as *const u8,
-                unbox_fault: dummy_host as *const u8,
                 dyn_access: dummy_host as *const u8,
                 call_builtin: dummy_host as *const u8,
                 pending_slot_addr: 0,

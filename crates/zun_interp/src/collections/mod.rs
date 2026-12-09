@@ -1049,49 +1049,6 @@ pub(crate) fn is_truthy(value: &Value, heap: &zun_gc::Heap) -> bool {
     }
 }
 
-/// Coerce a comparator result (unboxing an `Any` carrier) to the number whose
-/// sign decides the ordering. Non-numeric results yield `NaN`, treated by the
-/// caller as "already ordered" (a stable no-swap).
-/// ECMAScript ToNumber applied to a string: trim leading/trailing whitespace,
-/// an empty result is `0`, `0x`/`0o`/`0b` prefixes parse in their radix, and
-/// everything else (decimal, scientific, `Infinity`) goes through Rust's `f64`
-/// parser; a failed parse is `NaN`.
-pub(super) fn js_string_to_number(text: &str) -> f64 {
-    // ECMAScript StrWhiteSpace: includes U+FEFF, excludes U+0085.
-    let trimmed = text.trim_matches(|c: char| matches!(c, '﻿') || (c.is_whitespace() && c != ''));
-    if trimmed.is_empty() {
-        return 0.0;
-    }
-    let radix = |prefix: &str, base: u32| -> Option<f64> {
-        trimmed
-            .strip_prefix(prefix)
-            .filter(|rest| !rest.is_empty())
-            .and_then(|rest| i64::from_str_radix(rest, base).ok())
-            .map(|value| value as f64)
-    };
-    if let Some(value) = radix("0x", 16).or_else(|| radix("0X", 16)) {
-        return value;
-    }
-    if let Some(value) = radix("0o", 8).or_else(|| radix("0O", 8)) {
-        return value;
-    }
-    if let Some(value) = radix("0b", 2).or_else(|| radix("0B", 2)) {
-        return value;
-    }
-    match trimmed {
-        "Infinity" | "+Infinity" => f64::INFINITY,
-        "-Infinity" => f64::NEG_INFINITY,
-        // Rust accepts `inf`/`infinity`/`nan` in any case; JS does not.
-        _ if trimmed
-            .chars()
-            .any(|c| c.is_alphabetic() && c != 'e' && c != 'E') =>
-        {
-            f64::NAN
-        }
-        _ => trimmed.parse::<f64>().unwrap_or(f64::NAN),
-    }
-}
-
 /// `Array.prototype.toString` (join with `,`) for an array object, or `None`
 /// when `obj` is not an array.
 pub(crate) fn array_join_text(obj: zun_gc::Obj) -> Option<String> {

@@ -548,3 +548,32 @@ fn both_null_kinds_in_one_method() {
         &["probe"],
     );
 }
+
+/// The tags the inline arms of `unbox.any; conv` do not handle run ECMAScript
+/// ToNumber in the `zun_jit_any_to_number` thunk. `Jit::compile` installs no bridge,
+/// so this is the bridgeless path: the thunk must be linked there too. Each tag is
+/// checked against the interpreter and against Node's `Number(v)` / `Number(v) | 0`
+/// (the `expected` columns are Node's answers, not Zun's).
+#[test]
+fn unboxing_a_non_numeric_tag_runs_to_number_in_both_tiers_without_a_bridge() {
+    let to_number = "function num(x: any): number { return x as number; } function main(): number { return 0.0; }";
+    let to_int = "function num(x: any): number { const n: int = x as int; return n as number; } function main(): number { return 0.0; }";
+    let cases: Vec<(&str, Any, Option<&str>, Value, f64, f64)> = vec![
+        ("true", Any::bool(true), None, Value::Any(Any::bool(true)), 1.0, 1.0),
+        ("false", Any::bool(false), None, Value::Any(Any::bool(false)), 0.0, 0.0),
+        ("null", Any::null(), None, Value::Any(Any::null()), 0.0, 0.0),
+        ("string 8", Any::null(), Some("8"), Value::Str("8".into()), 8.0, 8.0),
+        ("string abc", Any::null(), Some("abc"), Value::Str("abc".into()), f64::NAN, 0.0),
+        ("string hex", Any::null(), Some(" 0x10 "), Value::Str(" 0x10 ".into()), 16.0, 16.0),
+        ("empty string", Any::null(), Some(""), Value::Str("".into()), 0.0, 0.0),
+        ("string 12.5", Any::null(), Some("12.5"), Value::Str("12.5".into()), 12.5, 12.0),
+    ];
+    for (label, any, string, value, node_number, node_int) in cases {
+        for (src, node) in [(to_number, node_number), (to_int, node_int)] {
+            let (jit, interp) = call_with_any(src, "num", any, string, value.clone());
+            let same = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
+            assert!(same(jit, interp), "{label}: jit {jit} vs interpreter {interp}");
+            assert!(same(jit, node), "{label}: jit {jit} vs Node {node}");
+        }
+    }
+}

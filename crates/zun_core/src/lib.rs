@@ -21,6 +21,7 @@ mod promise_value;
 mod regexp;
 pub mod serde;
 pub mod string_ops;
+mod string_number;
 mod symbols;
 mod typed_elements;
 #[path = "views.rs"]
@@ -49,6 +50,7 @@ pub use regexp::{
     byte_of_utf16, expand_substitution, ordered_flags, EngineKind, MatchFull, RegexError,
     RegexValue,
 };
+pub use string_number::js_string_to_number;
 pub use symbols::{SymbolId, SymbolRegistry, WellKnownSymbol};
 pub use typed_elements::{clamp_to_u8, same, to_int_wrapping};
 pub use views::ByteView;

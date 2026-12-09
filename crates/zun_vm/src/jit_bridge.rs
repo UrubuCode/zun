@@ -216,7 +216,7 @@ thread_local! {
     /// whether to route to a catch or propagate; the interpreter consults it
     /// (via `JitHook::take_pending_exception`) after a hooked JIT call.
     static PENDING_EXCEPTION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// An uncatchable run error raised by compiled code (see [`zun_jit_unbox_fault`]).
+    /// An uncatchable run error raised by compiled code (see [`park_fault`]).
     /// While set, the pending-exception slot holds [`FAULT_SENTINEL`] so every compiled
     /// frame unwinds, and no handler may claim it.
     static PENDING_FAULT: RefCell<Option<RunError>> = const { RefCell::new(None) };
@@ -289,7 +289,6 @@ pub(crate) fn bridge_config() -> zun_codegen::BridgeConfig {
         call_virtual: zun_jit_call_virtual as *const u8,
         route_pending: zun_jit_route_pending as *const u8,
         null_deref: zun_jit_null_deref as *const u8,
-        unbox_fault: zun_jit_unbox_fault as *const u8,
         dyn_access: zun_jit_dyn_access as *const u8,
         call_builtin: zun_jit_call_builtin as *const u8,
         pending_slot_addr: pending_slot_addr(),
@@ -345,25 +344,6 @@ pub(crate) extern "C" fn zun_jit_null_deref(kind: i64, rid: i64, caller_sp: usiz
     ) {
         set_pending_exception(handle);
     }
-}
-
-/// Tier 0's failure for `unbox.any; conv` of a value that has no numeric reading, raised
-/// from compiled code: rebuild the very error the interpreter's `Conv` arm returns
-/// (`Malformed("cannot convert <value>")`, framed at the `conv` of `method_rid`), park
-/// it, and leave the slot set so each compiled frame unwinds to the host. The
-/// interpreter picks it up through `CallHook::take_pending_fault` and fails the run.
-pub(crate) extern "C" fn zun_jit_unbox_fault(method_rid: i64, pc: i64, tag: u64, payload: u64) {
-    let Some(context) = BRIDGE_CONTEXT.with(|cell| *cell.borrow()) else {
-        return;
-    };
-    let module = unsafe { &*context.module };
-    let value = crate::jit_hook::unpack_any(tag, payload, unsafe {
-        &*zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs")
-    });
-    let error = RunError::Malformed(format!("cannot convert {value:?}"))
-        .annotate(module, method_rid as u32, pc as u32);
-    PENDING_FAULT.with(|fault| *fault.borrow_mut() = Some(error));
-    set_pending_exception(FAULT_SENTINEL);
 }
 
 /// Park a value a dynamic access threw so every compiled frame unwinds and the
@@ -1037,6 +1017,30 @@ mod tests {
         (plain, jitted, hook.jit_is_defined(rid), hook.osr_transfers())
     }
 
+    /// What Node prints for `bad` in `mismatch_program` (the sum over 2000 iterations
+    /// whose last 500 read the tag), per tag and numeric target. These are Node's
+    /// answers for the equivalent JavaScript (`s + Number(x)`, and
+    /// `(s + (Number(x) | 0)) | 0` for `int`), not Zun's: `true` is 1, `false` and
+    /// `null` are 0, `undefined`, a string and an object are NaN for `number` and 0
+    /// for `int` (ToInt32 of NaN).
+    fn node_answer(tag: &str, target: &str) -> &'static str {
+        match (tag, target) {
+            ("float", "number") => "2750",
+            ("float", "int") => "2500",
+            ("int", _) => "4000",
+            ("true", _) => "2000",
+            ("false" | "null", _) => "1500",
+            ("undefined" | "string" | "object", "number") => "NaN",
+            ("undefined" | "string" | "object", "int") => "1500",
+            _ => unreachable!("{tag} <- {target}"),
+        }
+    }
+
+    /// `node_answer` plus the `1` the OSR variant of `pick` adds after its loop (NaN stays NaN).
+    fn plus_one(answer: &str) -> String {
+        answer.parse::<i64>().map_or_else(|_| answer.to_string(), |n| (n + 1).to_string())
+    }
+
     const TAGS: &[(&str, &str)] = &[
         ("float", "(2.5 as any)"),
         ("int", "(ii as any)"),
@@ -1082,13 +1086,13 @@ mod tests {
                 let (plain, jitted, defined, _) = tier0_and_jit(&src, "pick");
                 assert!(defined, "pick must be compiled ({target} <- {tag})");
                 assert_eq!(plain, jitted, "{target} <- {tag}");
-                let errors = matches!(*tag, "true" | "false" | "null" | "string" | "object");
+                // ToNumber coerces every tag: the run succeeds with Node's value.
+                assert_eq!(plain.1, None, "Tier 0 outcome for {target} <- {tag}: {plain:?}");
                 assert_eq!(
-                    plain.1.as_deref().is_some_and(|e| e.contains("cannot convert")),
-                    errors,
-                    "Tier 0 outcome for {target} <- {tag}: {plain:?}"
+                    plain.0,
+                    ["warm 10000".to_string(), format!("bad {}", node_answer(tag, target)), "after".to_string()],
+                    "{target} <- {tag}"
                 );
-                assert_eq!(plain.0.first().map(String::as_str).map(|l| l.starts_with("warm")), Some(true));
             }
         }
     }
@@ -1113,13 +1117,13 @@ mod tests {
                 assert!(!defined, "pick casts to a class, so it is only OSR-compiled");
                 assert!(osr > 0, "the loop must have run natively ({target} <- {tag})");
                 assert_eq!(plain, jitted, "{target} <- {tag}");
-                let errors = matches!(*tag, "true" | "false" | "null" | "string" | "object");
+                assert_eq!(plain.1, None, "Tier 0 outcome for {target} <- {tag}: {plain:?}");
+                // `pick` here also returns `+ (p as B).v` (1), once per call: 4 warm calls and the bad one.
                 assert_eq!(
-                    plain.1.as_deref().is_some_and(|e| e.contains("cannot convert")),
-                    errors,
-                    "Tier 0 outcome for {target} <- {tag}: {plain:?}"
+                    plain.0,
+                    ["warm 10004".to_string(), format!("bad {}", plus_one(node_answer(tag, target))), "after".to_string()],
+                    "{target} <- {tag}"
                 );
-                assert_eq!(plain.0.first().map(String::as_str).map(|l| l.starts_with("warm")), Some(true));
             }
         }
     }
@@ -1668,8 +1672,8 @@ let t = 0;
     }
 
     /// A string put into a `number[]` through `any` meets the loop's numeric read in
-    /// a compiled loop exactly as it does in Tier 0: the same uncatchable "cannot
-    /// convert" error, after the same output.
+    /// a compiled loop exactly as it does in Tier 0: ToNumber of `'a'` is NaN, so the
+    /// total is NaN, after the same output.
     #[test]
     fn a_string_in_a_number_array_fails_alike_in_an_osr_for_of() {
         let src = format!(
@@ -1681,7 +1685,14 @@ let t = 0;
         let (plain, jitted, defined, osr) = tier0_and_jit(&src, "total");
         assert!(!defined);
         assert!(osr > 0, "the for-of loop must have run natively");
-        assert!(plain.1.as_deref().is_some_and(|e| e.contains("cannot convert")), "{plain:?}");
+        // Node: the four warm totals are 8997001; the total over the array holding 'a'
+        // is NaN (`s += 'a' * 2`).
+        assert_eq!(plain.1, None, "{plain:?}");
+        assert_eq!(
+            plain.0,
+            ["8997001", "8997001", "8997001", "8997001", "before", "NaN", "after"],
+            "{plain:?}"
+        );
         assert_eq!(plain, jitted);
     }
 

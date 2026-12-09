@@ -317,10 +317,10 @@ impl<'a> Interp<'a> {
         }
         // Number against string: the string is converted.
         if let (Some(a), Value::Str(text)) = (number(&left), &right) {
-            return Ok(a == js_string_to_number(text));
+            return Ok(a == zun_core::js_string_to_number(text));
         }
         if let (Value::Str(text), Some(b)) = (&left, number(&right)) {
-            return Ok(js_string_to_number(text) == b);
+            return Ok(zun_core::js_string_to_number(text) == b);
         }
         // An object against a primitive: ToPrimitive(object), then compare again.
         if let Value::Object(obj) = &left {

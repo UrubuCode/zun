@@ -7,7 +7,7 @@
 //! Indices are UTF-16 code units.
 
 use super::collections::{
-    array_join_text, is_truthy, js_string_to_number, regex_to_string, unbox_arg,
+    array_join_text, is_truthy, regex_to_string, unbox_arg,
 };
 use super::value::Value;
 use super::{Interp, RunError};
@@ -41,17 +41,17 @@ impl<'a> Interp<'a> {
             Value::Bool(flag) => f64::from(u8::from(flag)),
             Value::Null => 0.0,
             Value::Void => f64::NAN,
-            Value::Str(text) => js_string_to_number(&text),
+            Value::Str(text) => zun_core::js_string_to_number(&text),
             Value::Object(obj) if array_join_text(obj).is_some() => {
                 // An array with an own `valueOf` / `toString` / `join` converts
                 // through the primitive that override answers.
                 if let Some(primitive) = self.array_own_primitive(obj, "number")? {
                     return self.dyn_to_number(&primitive);
                 }
-                js_string_to_number(&array_join_text(obj).unwrap_or_default())
+                zun_core::js_string_to_number(&array_join_text(obj).unwrap_or_default())
             }
             Value::Object(obj) => match self.ordinary_to_primitive(obj, "number")? {
-                Some(Value::Str(text)) => js_string_to_number(&text),
+                Some(Value::Str(text)) => zun_core::js_string_to_number(&text),
                 Some(Value::Int(n, _)) => n as f64,
                 Some(Value::Float(n, _)) => n,
                 Some(Value::Bool(flag)) => f64::from(u8::from(flag)),
