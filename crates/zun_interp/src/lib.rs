@@ -1077,7 +1077,7 @@ impl Interp<'_> {
                     let target = zun_il::NumKind::from_imm(operand_i32(&instr.operand))
                         .ok_or_else(|| RunError::Malformed("bad conv kind".into()))?;
                     let v = pop(stack)?;
-                    push(stack, convert(&v, target)?);
+                    push(stack, convert(&v, target));
                 }
                 Opcode::Concat => {
                     let b = pop(stack)?;

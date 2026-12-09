@@ -4654,3 +4654,29 @@ fn buffer_statics_and_string_coercion() {
         }"#;
     assert!(bool_of(source));
 }
+
+/// A value that is not a number reaching a typed `conv` converts, as the typed
+/// arithmetic opcodes beside it already do. `conv` is emitted because sema proved
+/// the slot numeric, and one dynamic write is enough to break that proof -- which
+/// used to stop the program with `malformed bytecode: cannot convert Str("8")`
+/// where Node prints 4.
+#[test]
+fn a_typed_conversion_of_a_non_number_runs_to_number() {
+    let module = zun_compiler::compile_with_oxc(
+        r#"
+        const a = [1, 2, 3];
+        const dynamic: any = a;
+        dynamic.push("8");
+        dynamic.push(true);
+        dynamic.push(null);
+        dynamic.push(undefined);
+        console.log(String(a[3] / 2), String(a[4] / 2), String(a[5] / 2), String(a[6] / 2));
+        "#,
+        true,
+    )
+    .expect("compile");
+    let mut output = CaptureOutput::default();
+    run(&module, &mut output).expect("a conversion of a non-number must not fault");
+    // Node: 4, 0.5, 0, NaN.
+    assert_eq!(output.lines, vec!["4 0.5 0 NaN"]);
+}
