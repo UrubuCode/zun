@@ -1433,3 +1433,23 @@ fn nullish_over_a_statically_typed_left_operand_is_unchanged() {
     };
     assert_eq!(value.ty, Ty::Any, "{value:?}");
 }
+
+#[test]
+fn string_at_is_dynamic_because_it_can_be_undefined() {
+    // Its ABI row says `Str`, but the native yields `undefined` past the end,
+    // so the call must not be typed `String`, or `typeof s.at(10)` answers
+    // "string" where JavaScript answers "undefined". TypeScript types `at` as
+    // `string | undefined` for the same reason.
+    let hir = check_ok("function f(s: string) { let c = s.at(10); }");
+    let hir::Stmt::Let { init, .. } = &hir.functions[0].body[0] else {
+        panic!("expected a let: {:?}", hir.functions[0].body[0])
+    };
+    assert_eq!(init.ty, Ty::Any, "`at` must be dynamic: {init:?}");
+    // `charAt` returns the empty string, never `undefined`, so its row is
+    // honest and it stays statically typed.
+    let hir = check_ok("function f(s: string) { let c = s.charAt(10); }");
+    let hir::Stmt::Let { init, .. } = &hir.functions[0].body[0] else {
+        panic!("expected a let: {:?}", hir.functions[0].body[0])
+    };
+    assert_eq!(init.ty, Ty::String, "`charAt` stays String: {init:?}");
+}

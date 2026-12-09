@@ -451,6 +451,13 @@ impl Checker<'_> {
             );
             return Ok(self.poison(span));
         };
+        // The ABI row cannot say "or `undefined`", so a native whose result is
+        // absent out of range is typed dynamic here instead of by its row.
+        let return_ty = if returns_maybe_undefined(receiver_is_string, native_name) {
+            Ty::Any
+        } else {
+            return_ty
+        };
         let call = hir::Expr {
             kind: hir::ExprKind::CallBuiltin {
                 id,
@@ -477,6 +484,19 @@ impl Checker<'_> {
 /// `findIndex`/`findLastIndex` natives, `unshift`, and the `Map`/`Set` `size`
 /// natives, plus the string `length`. Code-unit results are deliberately
 /// absent; they belong to a later stage.
+/// Whether the native returns `undefined` for an out-of-range argument, which
+/// its ABI row has no way to state. `String.prototype.at` is declared `Str` and
+/// yields `Value::Void` past the end, so typing the call `Str` makes
+/// `typeof s.at(10)` answer `"string"` where JavaScript answers `"undefined"`.
+/// TypeScript types `at` as `string | undefined` for the same reason, so a
+/// dynamic result is also the TypeScript-faithful choice.
+///
+/// `charAt` is deliberately absent: it returns the empty string, not
+/// `undefined`, so its `Str` row is honest.
+fn returns_maybe_undefined(receiver_is_string: bool, native_name: &str) -> bool {
+    receiver_is_string && native_name == "at"
+}
+
 fn returns_js_number(receiver_is_string: bool, native_name: &str) -> bool {
     match native_name {
         "indexOf" | "lastIndexOf" | "length" => receiver_is_string,
