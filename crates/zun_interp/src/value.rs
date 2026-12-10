@@ -148,13 +148,18 @@ impl Value {
         }
     }
 
-    /// Interpret the value as a number, or panic if it is not one. The verifier
-    /// and type checker guarantee operand types, so a mismatch here is a bug in
-    /// code generation, not bad user input.
+    /// Interpret the value as a number.
+    ///
+    /// A float is returned as is (the only arm on the hot path). Anything else
+    /// goes through the ToNumber the typed arithmetic opcodes already use
+    /// ([`crate::stack::to_number`]): the verifier and sema type the slot as a
+    /// number, but an out-of-range typed-array read yields `Void` and a single
+    /// `as any` can put a string there, and valid user code must not abort the
+    /// engine. `Void` is NaN, matching `convert` in `stack.rs`.
     pub fn as_number(&self) -> f64 {
         match self {
             Value::Float(n, _) => *n,
-            other => panic!("expected float, found {other:?}"),
+            other => crate::stack::to_number(other),
         }
     }
 
@@ -552,5 +557,19 @@ mod tests {
             matches!(values[2], Value::Function(handle) if handle.environment() == Some(0x4000))
         );
         assert!(matches!(values[3], Value::Int(1, zun_il::NumKind::I32)));
+    }
+}
+
+#[cfg(test)]
+mod as_number_tests {
+    use super::Value;
+
+    #[test]
+    fn a_non_float_reads_as_its_to_number_instead_of_panicking() {
+        assert!(Value::Void.as_number().is_nan());
+        assert!(Value::Str("abc".into()).as_number().is_nan());
+        assert_eq!(Value::Str("8".into()).as_number(), 8.0);
+        assert_eq!(Value::Null.as_number(), 0.0);
+        assert_eq!(Value::Bool(true).as_number(), 1.0);
     }
 }

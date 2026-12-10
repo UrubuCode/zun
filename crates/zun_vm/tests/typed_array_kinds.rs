@@ -235,3 +235,21 @@ fn subarray_and_fill_clamp_their_bounds() {
     // wrote nothing.
     assert_eq!(out, vec!["2", "0", "0", "3", "0"]);
 }
+
+#[test]
+fn an_out_of_range_float_read_is_nan_in_a_math_call_not_a_panic() {
+    // An out-of-range typed-array read yields `Void` in Tier 0; `Math.floor` on
+    // it used to abort the engine (`expected float, found Void`). It now takes
+    // the ToNumber the typed arithmetic opcodes use, so the answer is NaN, the
+    // same as `v + 1` already was.
+    let out = run_source(
+        r#"function main() {
+            const f = new Float64Array(4);
+            const v: number = f[9];
+            print(Math.floor(v));
+            print(Math.sqrt(v));
+            print(v + 1);
+        }"#,
+    );
+    assert_eq!(out, vec!["NaN", "NaN", "NaN"]);
+}
