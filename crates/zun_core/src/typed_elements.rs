@@ -185,6 +185,22 @@ pub fn to_int_wrapping(value: f64) -> i64 {
     }
 }
 
+/// A `number` used as an element index, as an unsigned 64-bit index.
+///
+/// The ordinary `f64 -> u64` conversion is `as i64` reinterpreted, so `-1` is
+/// `u64::MAX` (out of range) and a fraction truncates, but `NaN` is 0, which
+/// would silently read element 0. As an index `NaN` is not an element at all
+/// (`t[NaN]`, `t[undefined]` and `t[-1]` all read `undefined` in JavaScript), so it
+/// maps to `u64::MAX` too. Used only for an index; the shared conversion is
+/// unchanged. Tier 1 lowers the same function inline.
+pub fn number_to_index(value: f64) -> u64 {
+    if value.is_nan() {
+        u64::MAX
+    } else {
+        (value as i64) as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::to_int_wrapping;
@@ -207,5 +223,20 @@ mod tests {
         assert_eq!(to_int_wrapping(1e20) as u8, 0);
         assert_eq!(to_int_wrapping(200.0) as i8, -56);
         assert_eq!(to_int_wrapping(-200.0) as i8, 56);
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::number_to_index;
+
+    #[test]
+    fn a_number_that_is_not_an_element_is_out_of_range() {
+        assert_eq!(number_to_index(f64::NAN), u64::MAX);
+        assert_eq!(number_to_index(-1.0), u64::MAX);
+        assert_eq!(number_to_index(0.0), 0);
+        assert_eq!(number_to_index(3.9), 3);
+        assert_eq!(number_to_index(255.0), 255);
+        assert_eq!(number_to_index(f64::INFINITY), i64::MAX as u64);
     }
 }

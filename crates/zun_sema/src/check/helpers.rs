@@ -234,6 +234,14 @@ impl Checker<'_> {
     /// Unbox a dynamic value flowing into a typed primitive position so the
     /// destination holds the primitive itself (not an `Any` carrier).
     pub(in crate::check) fn unbox_to(value: hir::Expr, target: Ty) -> hir::Expr {
+        // A typed-array element read flowing into a numeric slot is a `number`
+        // there: the read narrows to the typed `Get` (an out-of-range index is
+        // its placeholder), exactly as it was before the read was typed `any`.
+        let value = if matches!(target, Ty::F64 | Ty::F32) || target.is_int() {
+            Self::narrow_element_read(value)
+        } else {
+            value
+        };
         if value.ty == Ty::Any && matches!(target, Ty::F64 | Ty::Boolean | Ty::String) {
             let span = value.span;
             return hir::Expr {

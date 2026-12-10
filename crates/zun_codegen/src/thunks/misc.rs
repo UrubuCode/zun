@@ -408,6 +408,33 @@ pub unsafe extern "C" fn zun_jit_array_load_any(
     1
 }
 
+/// `<kind>ArrayGetAny`: copy one typed-array element into the dynamic carrier.
+///
+/// The element is read by `Heap::typed_array_get_any`, the same function Tier 0's
+/// `<kind>ArrayGetAny` runs, so both tiers box it identically. A read outside
+/// the view (or of a non-view) writes nothing and answers 0: the caller seeds
+/// the carrier as `undefined`. Like [`zun_jit_array_load_any`] it neither
+/// allocates nor collects, so the view reference may stay live across the call.
+#[inline]
+#[allow(clippy::missing_safety_doc)] // JIT thunk ABI; safety is the module-wide JIT calling contract
+pub unsafe extern "C" fn zun_jit_typed_array_get_any(
+    address: i64,
+    index: i64,
+    out: *mut JitAnyAbi,
+) -> i32 {
+    if out.is_null() || index < 0 {
+        return 0;
+    }
+    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    let Some(value) =
+        zun_gc::with_current_heap(|heap| heap.typed_array_get_any(object, index as usize))
+    else {
+        return 0;
+    };
+    unsafe { out.write(JitAnyAbi::from_any(value)) };
+    1
+}
+
 /// Store a dynamic two-word carrier into an array element.
 ///
 /// The raw parts are validated before entering managed storage. This keeps

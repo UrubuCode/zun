@@ -1453,3 +1453,183 @@ fn string_at_is_dynamic_because_it_can_be_undefined() {
     };
     assert_eq!(init.ty, Ty::String, "`charAt` stays String: {init:?}");
 }
+
+// ---- typed-array element reads: `any` until a numeric consumer narrows them ----
+
+/// The id of a `zun:buffer` / `zun:typedArrayAny` native, as the HIR debug text spells it.
+fn native_id(module: &str, name: &str) -> String {
+    format!("id: {}", zun_natives::resolve(module, name).expect("native").0)
+}
+
+#[test]
+fn typed_array_read_is_any_until_consumed() {
+    let any = native_id("typedArrayAny", "u8ArrayGetAny");
+    let typed = native_id("buffer", "u8ArrayGet");
+    for observed in [
+        "return a[i];",
+        "return typeof a[i];",
+        "return a[i] === undefined;",
+        "return \"x\" + a[i];",
+        "return a[i] ?? 1;",
+        "return [a[i]];",
+        "const b = a[i]; return typeof b;",
+        "const b = a[i]; return b === undefined;",
+    ] {
+        let body = body_of(&format!("function f(a: Uint8Array, i: number): any {{ {observed} }}"));
+        assert!(body.contains(&any), "{observed} must keep the `any` read: {body}");
+        assert!(!body.contains(&typed), "{observed} must not narrow: {body}");
+    }
+}
+
+#[test]
+fn typed_array_read_narrows_at_numeric_consumers() {
+    let any = native_id("typedArrayAny", "u8ArrayGetAny");
+    let typed = native_id("buffer", "u8ArrayGet");
+    for consumer in [
+        "return a[i] + 1;",
+        "return a[i] - 1;",
+        "return a[i] * 2;",
+        "return a[i] < 3;",
+        "return a[i] | 0;",
+        "return a[i] ^ 5;",
+        "return a[i] >>> 1;",
+        "return -a[i];",
+        "return a[i] === 2;",
+        "return Math.max(a[i], 1);",
+        "const b = a[i]; return b * 2;",
+        "let s = 0; s += a[i]; return s;",
+    ] {
+        let body = body_of(&format!("function f(a: Uint8Array, i: number): any {{ {consumer} }}"));
+        assert!(body.contains(&typed), "{consumer} must narrow to the typed read: {body}");
+        assert!(!body.contains(&any), "{consumer} must not keep the `any` read: {body}");
+    }
+}
+
+#[test]
+fn typed_array_read_as_an_index_goes_through_number_to_index() {
+    // A plain `conv` turns the `NaN` of an out-of-range read into index 0 and would
+    // read `t[0]` for `undefined`; `numberToIndex` keeps it out of range, and the
+    // access stays typed (no dynamic key).
+    let any = native_id("typedArrayAny", "u8ArrayGetAny");
+    let to_index = native_id("typedArrayAny", "numberToIndex");
+    for src in [
+        "function f(a: Uint8Array, i: number): any { const t = [10, 20, 30]; return t[a[i]]; }",
+        "function f(a: Uint8Array, h: Uint32Array, i: number): any { return h[a[i]]; }",
+        "function f(a: Uint8Array, h: Uint32Array, i: number): void { h[a[i]] = 1; }",
+        "function f(a: Uint8Array, h: Uint32Array, i: number): any { const v = a[i]; return h[v]; }",
+    ] {
+        let body = body_of(src);
+        assert!(body.contains(&to_index), "{src}: {body}");
+        assert!(!body.contains(&any), "{src}: {body}");
+        assert!(!body.contains("DynamicGetValue") && !body.contains("DynamicSetValue"), "{src}: {body}");
+    }
+}
+
+#[test]
+fn typed_array_element_local_is_f64_unless_observed() {
+    let numeric = check_ok(
+        "function f(a: Uint8Array, i: number): number { const b = a[i]; return b * 2 + b; }",
+    );
+    assert_eq!(numeric.functions[0].locals[2], Ty::F64, "{:?}", numeric.functions[0].body);
+    for observed in [
+        "return typeof b;",
+        "return b === undefined;",
+        "return b ?? 1;",
+        "return \"x\" + b;",
+        "return b !== b;",
+        "const g = () => b; return g();",
+    ] {
+        let hir = check_ok(&format!(
+            "function f(a: Uint8Array, i: number): any {{ const b = a[i]; {observed} }}"
+        ));
+        assert_eq!(hir.functions[0].locals[2], Ty::Any, "{observed}: {:?}", hir.functions[0].body);
+    }
+    // One observing use among numeric ones keeps the slot `any`.
+    let mixed = check_ok(
+        "function f(a: Uint8Array, i: number): any { const b = a[i]; const c = b * 2; return b === undefined; }",
+    );
+    assert_eq!(mixed.functions[0].locals[2], Ty::Any);
+}
+
+#[test]
+fn typed_array_stores_keep_the_element_read_widened() {
+    // The store converts `undefined` -> NaN -> 0; collapsing to the raw typed read
+    // would hand the store the out-of-range placeholder it rejects.
+    let body = body_of(
+        "function f(a: Uint8Array, d: Uint8Array, i: number): void { d[0] = a[i]; }",
+    );
+    assert!(body.contains("Convert"), "{body}");
+    assert!(!body.contains(&native_id("typedArrayAny", "u8ArrayGetAny")), "{body}");
+}
+
+#[test]
+fn reassigned_typed_element_local_is_f64_when_every_write_is_a_number() {
+    for (src, slot) in [
+        (
+            "function f(a: Uint8Array, n: number): number { let m = a[0]; \
+             for (let i = 1; i < n; i++) { if (a[i] > m) m = a[i]; } return m; }",
+            2,
+        ),
+        (
+            "function f(a: Float64Array, n: number): number { let m = a[0]; \
+             for (let i = 1; i < n; i++) { m += a[i]; m++; m = m * 2; m = 0; m = -m; } return m; }",
+            2,
+        ),
+    ] {
+        let hir = check_ok(src);
+        assert_eq!(hir.functions[0].locals[slot], Ty::F64, "{src}: {:?}", hir.functions[0].body);
+        let body = body_of(src);
+        assert!(!body.contains(&native_id("typedArrayAny", "u8ArrayGetAny")), "{body}");
+    }
+}
+
+#[test]
+fn reassigned_typed_element_local_stays_any_when_a_write_is_not_provably_a_number() {
+    for write in [
+        "m = \"7\";",
+        "m += \"x\";",
+        "m = s;",
+        "m = n > 1 ? 1 : 2;",
+        "m = Math.max(m, 1);",
+        "m = b[0];",
+        "m = t[0];",
+    ] {
+        let src = format!(
+            "function f(a: Uint8Array, n: number, s: any, b: string[], t: number[]): any {{ \
+             let m = a[0]; {write} return m + 1; }}"
+        );
+        let hir = check_ok(&src);
+        assert_eq!(hir.functions[0].locals[5], Ty::Any, "{write}: {:?}", hir.functions[0].body);
+    }
+    // A write that is a number does not rescue an observing use.
+    let observed = check_ok(
+        "function f(a: Uint8Array, n: number): any { let m = a[0]; m = a[1]; return typeof m; }",
+    );
+    assert_eq!(observed.functions[0].locals[2], Ty::Any);
+    // A closure that captures the local keeps it `any`.
+    let captured = check_ok(
+        "function f(a: Uint8Array, n: number): any { let m = a[0]; m = a[1]; const g = () => m; return g(); }",
+    );
+    assert_eq!(captured.functions[0].locals[2], Ty::Any);
+}
+
+#[test]
+fn a_conditional_over_element_reads_narrows_only_at_a_numeric_consumer() {
+    let any = native_id("typedArrayAny", "u8ArrayGetAny");
+    let typed = native_id("buffer", "u8ArrayGet");
+    let numeric = body_of(
+        "function f(a: Uint8Array, i: number): number { let s = 0; s += a[i] > 10 ? a[i] : 10; return s; }",
+    );
+    assert!(numeric.contains(&typed) && !numeric.contains(&any), "{numeric}");
+    assert!(!numeric.contains("addAny") && !numeric.contains("BoxAny"), "{numeric}");
+    // Observed, the arms stay `any`: the out-of-range arm still prints `undefined`.
+    let observed = body_of(
+        "function f(a: Uint8Array, i: number): any { return a[i] > 10 ? a[i] : 10; }",
+    );
+    assert!(observed.contains(&any), "{observed}");
+    // A non-numeric arm keeps the whole conditional un-narrowed.
+    let mixed = body_of(
+        "function f(a: Uint8Array, i: number): any { let s = 0; s += a[i] > 10 ? a[i] : \"x\"; return s; }",
+    );
+    assert!(mixed.contains(&any), "{mixed}");
+}

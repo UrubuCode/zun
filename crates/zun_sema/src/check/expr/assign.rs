@@ -268,7 +268,7 @@ impl Checker<'_> {
         // stores one element via the kind's `set` intrinsic.
         if let Ty::BufferView(kind) = object.ty {
             let mut index = self.check_expr(cx, index);
-            coerce_numeric_literal(&mut index, Ty::Int(IntKind::U64));
+            Self::coerce_index_literal(cx, &mut index, Ty::Int(IntKind::U64));
             if index.ty == Ty::F64 {
                 index = self.coerce_array_index(index);
             }
@@ -288,6 +288,22 @@ impl Checker<'_> {
                 // params = [index, element]; the element type is the kind's.
                 let elem_ty = params.get(1).copied().unwrap_or(Ty::Int(IntKind::U8));
                 let mut value = self.check_expr(cx, value);
+                // An element read stored into an element is ToNumber of the read:
+                // `undefined` is `NaN`, and the integer conversion below makes that
+                // 0. It therefore stays a widened `number` (never collapsed to the
+                // raw typed read, whose out-of-range placeholder the store rejects).
+                let from_element_read = Self::is_typed_element_read(cx, &value);
+                value = Self::narrow_typed_element(cx, value);
+                // A `Float64Array` read is already an `f64`; the explicit conversion is
+                // what turns its out-of-range placeholder into `NaN` before the store.
+                if from_element_read && value.ty == Ty::F64 && !matches!(value.kind, hir::ExprKind::Convert { .. }) {
+                    let span = value.span;
+                    value = hir::Expr {
+                        kind: hir::ExprKind::Convert { value: Box::new(value) },
+                        ty: Ty::F64,
+                        span,
+                    };
+                }
                 let value_ty = value.ty;
                 // A value the element type cannot take (a BigInt into a
                 // `BigInt64Array`, a string, ...) is converted at run time.
@@ -308,8 +324,10 @@ impl Checker<'_> {
                 }
                 // A widened integer element read stored into an integer element
                 // narrows directly (flat: never through arithmetic).
-                narrow_js_number(&mut value, elem_ty);
-                coerce_numeric_literal(&mut value, elem_ty);
+                if !from_element_read {
+                    narrow_js_number(&mut value, elem_ty);
+                    coerce_numeric_literal(&mut value, elem_ty);
+                }
                 // A JS `number` stored into an integer element is
                 // converted (NaN -> 0, truncation) like a typed-array set.
                 if elem_ty.is_int() && value.ty == Ty::F64 {
@@ -373,7 +391,7 @@ impl Checker<'_> {
                 span,
             };
         }
-        coerce_numeric_literal(&mut index, Ty::INT);
+        Self::coerce_index_literal(cx, &mut index, Ty::INT);
         if object.ty != Ty::Array && !object.ty.is_error() {
             self.error(object.span, "indexing requires an Array");
         }

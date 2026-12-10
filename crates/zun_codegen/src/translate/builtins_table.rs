@@ -967,6 +967,41 @@ pub(crate) const HAND_LOWERED_BUILTINS: &[&str] = &[
     "arrayIteratorNext",
 ];
 
+/// Generates [`TYPED_ARRAY_GET_ANY`] from the typed-element master table, so a
+/// kind cannot have a `<kind>ArrayGetAny` native without a lowering here.
+macro_rules! typed_array_get_any_names {
+    ($({
+        variant: $variant:ident, repr: $repr:ty, arg: $arg:ty, width: $width:expr,
+        js: $js:literal, native: $native:literal,
+        elem_ty: $elem_ty:literal, arg_ty: $arg_ty:literal,
+        view_ty: $view_ty:ident, elem_native: $elem_native:ident,
+        arg_native: $arg_native:ident,
+        encode: $encode:path,
+        read: $read:ident, write: $write:ident,
+        get: $get:ident, set: $set:ident
+    }),+ $(,)?) => {
+        /// The typed-array element reads that answer an `any` (`undefined`
+        /// outside the view). `op_call_builtin` lowers them by hand through the
+        /// carrier thunk `zun_jit_typed_array_get_any`.
+        pub(crate) const TYPED_ARRAY_GET_ANY: &[&str] = &[$(concat!($native, "GetAny")),+];
+    };
+}
+
+zun_core::typed_element_table!(typed_array_get_any_names);
+
+/// `numberToIndex(x)`: a `number` as an element index, `NaN` being out of range. Lowered
+/// inline by `op_call_builtin` as `select(x is NaN, u64::MAX, fcvt_to_sint_sat(x))`, the
+/// same function as `zun_core::number_to_index`.
+pub(crate) const NUMBER_TO_INDEX: &str = "numberToIndex";
+
+/// Whether `op_call_builtin` lowers `name` by hand rather than through a
+/// [`builtin_desc`] row or the generic bridge.
+pub(crate) fn is_hand_lowered(name: &str) -> bool {
+    HAND_LOWERED_BUILTINS.contains(&name)
+        || TYPED_ARRAY_GET_ANY.contains(&name)
+        || name == NUMBER_TO_INDEX
+}
+
 /// Whether `name` has a specialised lowering: a typed helper call with a typed
 /// result. Every other builtin goes through the generic bridge
 /// (`translate::builtin_bridge`), whose result is an `any`.
@@ -974,7 +1009,7 @@ pub(crate) const HAND_LOWERED_BUILTINS: &[&str] = &[
 /// The one definition eligibility and the translator share: a builtin is
 /// specialised exactly when `op_call_builtin` finds it before the fallback.
 pub(crate) fn has_specialised_lowering(name: &str) -> bool {
-    builtin_desc(Some(name)).is_some() || HAND_LOWERED_BUILTINS.contains(&name)
+    builtin_desc(Some(name)).is_some() || is_hand_lowered(name)
 }
 
 /// Whether the generic bridge can carry the builtin `id`. A native that takes a

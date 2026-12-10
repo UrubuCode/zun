@@ -45,6 +45,8 @@ impl Checker<'_> {
         value: hir::Expr,
         native: &str,
     ) -> hir::Expr {
+        // A typed-array element read is a `number` to every numeric coercion.
+        let value = Self::narrow_element_read(value);
         if value.ty == Ty::F64 || value.ty.is_error() {
             return value;
         }

@@ -413,7 +413,9 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // type, not only numeric ones. The cache is keyed on the prelude SOURCE fingerprint
 // alone, so a compiler change that alters the emitted bytes needs a bump or an old
 // cache would keep serving the previous (still valid, less informative) module.
-const PRELUDE_CACHE_VERSION: u16 = 4;
+// Version 5: a typed-array element read is `any` (`<kind>ArrayGetAny`) until a numeric
+// consumer narrows it, so the prelude's bytes change with the compiler alone.
+const PRELUDE_CACHE_VERSION: u16 = 5;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {

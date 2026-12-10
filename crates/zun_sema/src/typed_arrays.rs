@@ -103,6 +103,13 @@ macro_rules! typed_array_surface {
                         scalar_ty($elem_ty),
                         vec![index],
                     )),
+                    // `getAny` yields the element as an `any`, or `undefined` outside
+                    // the view; see `zun_natives::typed_array_any`.
+                    (BufferViewKind::$variant, "getAny") => Some((
+                        concat!($native, "GetAny"),
+                        Ty::Any,
+                        vec![index],
+                    )),
                     (BufferViewKind::$variant, "set") => Some((
                         concat!($native, "Set"),
                         Ty::Boolean,

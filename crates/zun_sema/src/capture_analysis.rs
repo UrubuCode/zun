@@ -7,8 +7,11 @@ pub(super) fn collect_mutated_names(
 ) {
     for statement in statements {
         match statement {
-            ast::Stmt::Let { init, .. }
-            | ast::Stmt::Destructure { init, .. }
+            ast::Stmt::Let { name, init, .. } => {
+                note_declaration(checker.text(name), names);
+                collect_mutated_expr(checker, init, names);
+            }
+            ast::Stmt::Destructure { init, .. }
             | ast::Stmt::Expr(init) => collect_mutated_expr(checker, init, names),
             ast::Stmt::If {
                 cond,
@@ -106,6 +109,7 @@ pub(super) fn collect_mutated_expr(
 ) {
     match expr {
         ast::Expr::Assign { target, value, .. } => {
+            note_assignment(checker, checker.text(target), value, names);
             names.insert(checker.text(target).to_string());
             collect_mutated_expr(checker, value, names);
         }
@@ -279,5 +283,79 @@ pub(super) fn collect_mutated_expr(
                 }
             }
         }
+    }
+}
+
+// Markers recorded next to the mutated names, consumed by `reassigned_numeric_only`
+// (`stmt/declarations.rs`). Like the `\u{1}` / `\u{2}` markers they share the set.
+/// `\u{3}name`: some assignment to `name` is not provably a number.
+pub(super) const UNSAFE_ASSIGNMENT: char = '\u{3}';
+/// `\u{4}name\u{4}array`: `name` is assigned `array[...]`, a number only if `array`
+/// is a numeric typed array.
+pub(super) const ASSIGNED_FROM_READ: char = '\u{4}';
+/// `\u{6}name`: a `let`/`const` declares `name` in the body.
+pub(super) const DECLARED: char = '\u{6}';
+/// `\u{7}name`: `name` is declared more than once in the body (shadowing).
+pub(super) const REDECLARED: char = '\u{7}';
+
+fn note_declaration(name: &str, names: &mut HashSet<String>) {
+    if !names.insert(format!("{DECLARED}{name}")) {
+        names.insert(format!("{REDECLARED}{name}"));
+    }
+}
+
+/// Record what an assignment `name = value` can store, syntactically. `x += e`
+/// and `x++` arrive here already desugared to `x = x + e`.
+fn note_assignment(checker: &Checker<'_>, name: &str, value: &ast::Expr, names: &mut HashSet<String>) {
+    let mut reads = Vec::new();
+    if numeric_source(checker, name, value, &mut reads) {
+        for array in reads {
+            names.insert(format!("{ASSIGNED_FROM_READ}{name}{ASSIGNED_FROM_READ}{array}"));
+        }
+    } else {
+        names.insert(format!("{UNSAFE_ASSIGNMENT}{name}"));
+    }
+}
+
+/// Whether `expr` is a number (or `undefined`, from a typed-array read) whatever
+/// the types of the other names involved; the typed-array reads it relies on are
+/// pushed to `reads` by array name. Deliberately narrow: a literal, the variable
+/// itself, `array[...]`, `-x`, and arithmetic with such an operand. A `+` needs
+/// both operands to be such sources (a string operand would concatenate); the other
+/// arithmetic operators yield a number (or throw on a BigInt) once either is one.
+fn numeric_source(
+    checker: &Checker<'_>,
+    name: &str,
+    expr: &ast::Expr,
+    reads: &mut Vec<String>,
+) -> bool {
+    use ast::BinaryOp::*;
+    match expr {
+        ast::Expr::Number { .. } => true,
+        ast::Expr::Ident(n) => checker.text(n) == name,
+        ast::Expr::Index { object, .. } => match object.as_ref() {
+            ast::Expr::Ident(array) => {
+                reads.push(checker.text(array).to_string());
+                true
+            }
+            _ => false,
+        },
+        ast::Expr::Unary {
+            op: ast::UnaryOp::Neg,
+            operand,
+            ..
+        } => numeric_source(checker, name, operand, reads),
+        ast::Expr::Binary { op, lhs, rhs, .. } => match op {
+            Add => {
+                numeric_source(checker, name, lhs, reads) && numeric_source(checker, name, rhs, reads)
+            }
+            Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
+                let left = numeric_source(checker, name, lhs, reads);
+                let right = numeric_source(checker, name, rhs, reads);
+                left || right
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }

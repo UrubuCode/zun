@@ -741,6 +741,10 @@ impl Jit {
             zun_jit_array_load_any as *const u8,
         );
         builder.symbol(
+            "zun_jit_typed_array_get_any",
+            zun_jit_typed_array_get_any as *const u8,
+        );
+        builder.symbol(
             "zun_jit_array_store_any",
             zun_jit_array_store_any as *const u8,
         );

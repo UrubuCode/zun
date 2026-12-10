@@ -10,6 +10,7 @@ mod call_coerce;
 mod call_dispatch;
 mod call_indirect;
 mod call_sugar;
+mod element_reads;
 mod field;
 mod ident;
 pub(in crate::check) mod literal;

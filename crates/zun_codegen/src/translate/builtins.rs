@@ -59,6 +59,14 @@ impl Translator<'_> {
             Some("arrayIteratorNext") => return self.emit_array_iterator_next(stack),
             _ => {}
         }
+        if zun_natives::by_id(id)
+            .is_some_and(|f| super::builtins_table::TYPED_ARRAY_GET_ANY.contains(&f.name))
+        {
+            return self.emit_typed_array_get_any(stack);
+        }
+        if zun_natives::by_id(id).is_some_and(|f| f.name == super::builtins_table::NUMBER_TO_INDEX) {
+            return self.emit_number_to_index(stack);
+        }
         if zun_natives::by_id(id).map(|f| f.name) == Some("mapGet") {
             if stack.len() < 2 {
                 return Err("mapGet requires two arguments".into());

@@ -53,6 +53,7 @@ impl Checker<'_> {
             finally_depth: 0,
             number_arrays: HashSet::new(),
             number_elements: HashSet::new(),
+            typed_elements: HashSet::new(),
         };
         self.collect_mutated_names(&block.statements, &mut cx.mutated_names);
         // A class declared before the last top-level statement runs its static

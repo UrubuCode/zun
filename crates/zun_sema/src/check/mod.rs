@@ -62,6 +62,8 @@ mod operators;
 mod pattern;
 mod signatures;
 mod specialize;
+#[path = "../typed_element_locals.rs"]
+mod typed_element_locals;
 mod stmt;
 
 use arities::*;
@@ -544,6 +546,10 @@ fn check_impl(
         regex_matchers: std::mem::take(&mut checker.regex_matchers),
         codegen_sites: std::mem::take(&mut checker.codegen_sites),
     };
+    // A local bound to a typed-array element read is an `f64` slot unless a use
+    // observes it (`undefined` vs `NaN`); this runs before specialization so the
+    // synthesized copies see the final slot types.
+    typed_element_locals::promote_typed_element_locals(&mut hir_program);
     // Phase 3b: synthesize static monomorphic specializations for the certified
     // candidates and route the agreeing intra-module call sites to them. This is
     // purely additive — the generic functions stay unchanged and present as the
@@ -844,6 +850,11 @@ struct FunctionCx {
     /// a read of one is typed like an element read of that array (see
     /// `type_number_array_reads`).
     number_elements: HashSet<hir::LocalSlot>,
+    /// Locals initialised from a typed-array element read and never reassigned:
+    /// a read of one is typed like the element read itself, so a numeric
+    /// consumer narrows it (see `narrow_typed_element`) and a post-pass makes the
+    /// slot an `f64` when no use observes it (see `typed_element_locals`).
+    typed_elements: HashSet<hir::LocalSlot>,
 }
 
 #[derive(Default)]

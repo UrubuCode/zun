@@ -771,6 +771,53 @@ impl Translator<'_> {
         self.push_any(stack, any);
     }
 
+    /// `<kind>ArrayGetAny`: one typed-array element as an `any`, or `undefined`
+    /// outside the view. Same carrier protocol as [`Self::emit_array_load_any`]:
+    /// the helper writes the carrier only for an in-range read, so it is seeded
+    /// as `undefined`, and the helper neither allocates nor collects.
+    pub(crate) fn emit_typed_array_get_any(
+        &mut self,
+        stack: &mut Vec<Slot>,
+    ) -> Result<(), String> {
+        let (index, index_kind) = stack.pop().ok_or("typed array read index")?;
+        let (view, view_kind) = stack.pop().ok_or("typed array read receiver")?;
+        if view_kind != JitKind::Object {
+            return Err("a typed array read requires a managed view".into());
+        }
+        if !matches!(index_kind, JitKind::Num(_)) {
+            return Err("a typed array read requires a numeric index".into());
+        }
+        self.builder.declare_value_needs_stack_map(view);
+        let index = widen_to_i64(&mut self.builder, index, index_kind);
+        let carrier = self.carrier_area();
+        let void_tag = self
+            .builder
+            .ins()
+            .iconst(types::I64, zun_core::AnyTag::Void as i64);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().store(
+            MemFlags::trusted(),
+            void_tag,
+            carrier,
+            crate::any_abi::TAG_OFFSET,
+        );
+        self.builder.ins().store(
+            MemFlags::trusted(),
+            zero,
+            carrier,
+            crate::any_abi::PAYLOAD_OFFSET,
+        );
+        let load = self.import(
+            "zun_jit_typed_array_get_any",
+            &[types::I64, types::I64, types::I64],
+            &[types::I32],
+        );
+        self.builder.ins().call(load, &[view, index, carrier]);
+        let any = self.load_carrier(carrier);
+        self.push_any(stack, any);
+        Ok(())
+    }
+
     /// `Map.get` with an `any` key and an `any` result.
     pub(crate) fn emit_map_get_any(
         &mut self,
@@ -1017,6 +1064,26 @@ impl Translator<'_> {
         if stack[top..].iter().any(|&(_, kind)| kind == JitKind::Other) {
             return Err(format!("{opcode:?} on an any operand has no lowered form"));
         }
+        Ok(())
+    }
+}
+
+impl Translator<'_> {
+    /// `numberToIndex`: an `f64` as an unsigned 64-bit element index. The ordinary
+    /// conversion (`fcvt_to_sint_sat`, which is what Tier 0's `as i64` does), except
+    /// that `NaN` becomes `u64::MAX` -- out of range -- instead of 0, so a narrowed
+    /// out-of-range read can never address element 0. Same function as
+    /// `zun_core::number_to_index`.
+    pub(crate) fn emit_number_to_index(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
+        let (value, kind) = stack.pop().ok_or("numberToIndex operand")?;
+        if kind != JitKind::Num(NumKind::F64) {
+            return Err(format!("numberToIndex takes an f64, not {kind:?}"));
+        }
+        let converted = self.builder.ins().fcvt_to_sint_sat(types::I64, value);
+        let is_nan = self.builder.ins().fcmp(FloatCC::Unordered, value, value);
+        let out_of_range = self.builder.ins().iconst(types::I64, -1);
+        let index = self.builder.ins().select(is_nan, out_of_range, converted);
+        stack.push((index, JitKind::Num(NumKind::U64)));
         Ok(())
     }
 }

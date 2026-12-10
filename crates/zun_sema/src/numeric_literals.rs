@@ -219,6 +219,20 @@ pub(super) fn widen_js_number(expr: hir::Expr) -> hir::Expr {
 /// kinds differ). Anything else is left untouched.
 pub(super) fn narrow_js_number(expr: &mut hir::Expr, expected: Ty) {
     let Ty::Int(to) = expected else { return };
+    // An un-narrowed typed-array element read is a `number` here: narrow it to
+    // its widened shape first, so it narrows straight back to the element type.
+    if Checker::any_element_read_kind(expr).is_some() {
+        let span = expr.span;
+        let read = std::mem::replace(
+            expr,
+            hir::Expr {
+                kind: hir::ExprKind::Null,
+                ty: Ty::Any,
+                span,
+            },
+        );
+        *expr = Checker::narrow_element_read(read);
+    }
     let Some(from) = widened_int(expr) else {
         return;
     };

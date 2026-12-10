@@ -255,6 +255,13 @@ macro_rules! typed_array_dispatch {
             )+
         ];
 
+        /// The `zun:typedArrayAny` intrinsics the kinds contribute: the element
+        /// read that answers `undefined` outside the view.
+        pub(crate) const ANY_NATIVES: &[&str] = &[
+            $(concat!($native, "GetAny"),)+
+            "numberToIndex",
+        ];
+
         /// The operation a typed-array intrinsic name denotes, with the element
         /// kind folded in where it matters. Resolved once per builtin id, so a
         /// call never re-parses the name.
@@ -267,6 +274,8 @@ macro_rules! typed_array_dispatch {
             Buffer,
             New(zun_core::TypedElement),
             Get(zun_core::TypedElement),
+            GetAny,
+            NumberToIndex,
             Set(zun_core::TypedElement),
             IteratorNew(zun_core::TypedElement),
             Fill(zun_core::TypedElement),
@@ -284,6 +293,8 @@ macro_rules! typed_array_dispatch {
                 $(concat!($native, "Subarray"))|+ => Some(TypedOp::Subarray),
                 $(concat!($native, "ByteOffset"))|+ => Some(TypedOp::ByteOffset),
                 $(concat!($native, "Buffer"))|+ => Some(TypedOp::Buffer),
+                $(concat!($native, "GetAny"))|+ => Some(TypedOp::GetAny),
+                "numberToIndex" => Some(TypedOp::NumberToIndex),
                 $(
                     concat!($native, "New") => Some(TypedOp::New(zun_core::TypedElement::$variant)),
                     concat!($native, "Get") => Some(TypedOp::Get(zun_core::TypedElement::$variant)),
@@ -311,6 +322,8 @@ macro_rules! typed_array_dispatch {
                 TypedOp::Subarray => subarray(args),
                 TypedOp::ByteOffset => view_meta(args, true),
                 TypedOp::Buffer => view_meta(args, false),
+                TypedOp::GetAny => get_any(args),
+                TypedOp::NumberToIndex => number_to_index(args),
                 $(
                     TypedOp::New(zun_core::TypedElement::$variant) => new_view(args, zun_core::TypedElement::$variant),
                     TypedOp::Get(zun_core::TypedElement::$variant) => (|| {
@@ -429,6 +442,30 @@ macro_rules! typed_array_dispatch {
             .ok_or(RunError::BadToken)
         }
     };
+}
+
+/// `<kind>ArrayGetAny`: one element as an `any`, or `undefined` outside the view.
+/// The in-range value is what `<kind>ArrayGet` reads, boxed the way a JS `number`
+/// is (see `Heap::typed_array_get_any`, the semantic both tiers share).
+fn get_any(args: &[Value]) -> Result<Value, RunError> {
+    let view = args.first().and_then(object).ok_or(RunError::BadToken)?;
+    let Ok(index) = index(args.get(1)) else {
+        return Ok(Value::Any(zun_core::Any::void()));
+    };
+    let element = zun_gc::with_current_heap(|heap| heap.typed_array_get_any(view, index));
+    Ok(Value::Any(element.unwrap_or_else(zun_core::Any::void)))
+}
+
+/// `numberToIndex`: a `number` as an element index (see `zun_core::number_to_index`).
+fn number_to_index(args: &[Value]) -> Result<Value, RunError> {
+    let index = match args.first().ok_or(RunError::BadToken)? {
+        Value::Float(x, _) => zun_core::number_to_index(*x),
+        Value::Int(n, _) => *n as u64,
+        // `undefined` converts to `NaN`.
+        Value::Void => u64::MAX,
+        _ => return Err(RunError::BadToken),
+    };
+    Ok(Value::Int(index as i64, NumKind::U64))
 }
 
 /// `new <Kind>Array(buffer, offset, length)`, where `length` counts elements.

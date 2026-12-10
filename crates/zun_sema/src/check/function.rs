@@ -63,6 +63,7 @@ impl Checker<'_> {
             finally_depth: 0,
             number_arrays: HashSet::new(),
             number_elements: HashSet::new(),
+            typed_elements: HashSet::new(),
         };
         // For a method, slot 0 is the implicit `this`; the declared params
         // follow it. For a free function, the params occupy every slot.

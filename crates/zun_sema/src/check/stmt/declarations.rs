@@ -1,6 +1,50 @@
 use crate::check::*;
 
 impl Checker<'_> {
+    /// Whether every write to the local `name` provably stores a number (or the
+    /// `undefined` of an out-of-range typed-array read), so a typed-array element
+    /// local may be treated as numeric at every use. A never-reassigned local
+    /// qualifies trivially. A reassigned one qualifies when each assignment is a
+    /// literal, the variable itself, `array[...]` of a numeric typed-array view
+    /// resolved at the declaration, or arithmetic over such a source (see
+    /// `capture_analysis::numeric_source`). One other assignment, a capture by a
+    /// closure, or a redeclaration of the name keeps the local `any`: narrowing a
+    /// use before seeing a later `m = "7"` would turn `m + 1` into 8.
+    fn reassigned_numeric_only(&self, cx: &FunctionCx, name: &str) -> bool {
+        use capture_analysis::{ASSIGNED_FROM_READ, DECLARED, REDECLARED, UNSAFE_ASSIGNMENT};
+        let names = &cx.mutated_names;
+        if !names.contains(name) {
+            return true;
+        }
+        if names.contains(&format!("{UNSAFE_ASSIGNMENT}{name}"))
+            || names.contains(&format!("\u{1}{name}"))
+            || names.contains(&format!("{REDECLARED}{name}"))
+        {
+            return false;
+        }
+        let prefix = format!("{ASSIGNED_FROM_READ}{name}{ASSIGNED_FROM_READ}");
+        names.iter().filter_map(|marker| marker.strip_prefix(&prefix)).all(|array| {
+            let Some(slot) = cx.lookup(array) else {
+                return false;
+            };
+            // A same-named declaration in the body could shadow it at the write.
+            let shadowed = names.contains(&format!("{REDECLARED}{array}"))
+                || (usize::from(slot) < cx.param_slot_count
+                    && names.contains(&format!("{DECLARED}{array}")));
+            let numeric_view = match cx.locals[slot as usize] {
+                Ty::BufferView(kind) => {
+                    crate::typed_arrays::method(kind, "getAny").is_some()
+                        && !matches!(
+                            crate::typed_arrays::method(kind, "get"),
+                            Some((_, Ty::Int(k), _)) if k.bits > 32
+                        )
+                }
+                _ => false,
+            };
+            numeric_view && !shadowed && !cx.boxed.contains(&slot)
+        })
+    }
+
     pub(in crate::check) fn check_destructure_stmt(
         &mut self,
         cx: &mut FunctionCx,
@@ -106,6 +150,16 @@ impl Checker<'_> {
             var_ty
         };
         let slot = cx.declare(&name_text, var_ty);
+        // A never-reassigned local bound to a typed-array element read is typed
+        // like the read: a numeric consumer narrows it, and the post-pass in
+        // `typed_element_locals` makes the slot an `f64` unless a use observes it.
+        if declared.is_none()
+            && !cx.is_module_scope
+            && Self::any_element_read_kind(&init).is_some()
+            && self.reassigned_numeric_only(cx, &name_text)
+        {
+            cx.typed_elements.insert(slot);
+        }
         if var_ty == Ty::Array
             && match ty.as_ref() {
                 Some(a) => self.is_number_array_annotation(a),

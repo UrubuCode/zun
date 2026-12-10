@@ -49,6 +49,7 @@ pub use collection_methods::{
 mod brand;
 mod class_shape;
 mod shared_buffer;
+mod typed_array_any;
 mod codegen;
 mod collections;
 mod managed_methods;
@@ -401,6 +402,9 @@ pub static MODULES: &[Module] = &[
     // `class C extends null {}`. Appended last so every existing dispatch id
     // stays stable.
     class_shape::MODULE,
+    // Typed-array element reads that keep `undefined` (`<kind>ArrayGetAny`).
+    // Appended last so every existing dispatch id stays stable.
+    typed_array_any::MODULE,
     // `Buffer` intrinsics that postdate the `nodeBuffer` group. Appended last so
     // every existing dispatch id stays stable.
 ];
@@ -851,6 +855,22 @@ mod tests {
     fn param_counts_are_right() {
         let (concat_id, _) = resolve("string", "concat").unwrap();
         assert_eq!(param_count(concat_id), 2);
+    }
+
+    #[test]
+    fn typed_array_any_reads_are_the_last_group() {
+        // Every id before them is unchanged: the group is appended after the
+        // previous last one (`classShape`), and holds one read per element kind
+        // plus the index coercion.
+        let last = MODULES.last().expect("modules");
+        assert_eq!(last.name, "typedArrayAny");
+        assert_eq!(last.functions.len(), 12, "11 reads and `numberToIndex`");
+        let total: usize = MODULES.iter().map(|m| m.functions.len()).sum();
+        let (first, f) = resolve("typedArrayAny", last.functions[0].name).unwrap();
+        assert_eq!(first as usize, total - 12);
+        assert_eq!(f.ret, NativeTy::Opaque);
+        let (shape, _) = resolve("classShape", "dynamicBase").unwrap();
+        assert_eq!(shape as usize, total - 12 - 1);
     }
 
     #[test]

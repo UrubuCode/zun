@@ -397,6 +397,72 @@ macro_rules! typed_array_heap_access {
 
 zun_core::typed_element_table!(typed_array_heap_access);
 
+/// How one stored element becomes the `any` an element read yields.
+///
+/// A JS typed-array element is a `number`, so every kind of at most 32 bits
+/// (and both float kinds) boxes as a float, exactly as `box.any` of the
+/// widened `number` would. The 64-bit kinds keep their integer representation,
+/// as they do everywhere else (they are `bigint` in TypeScript).
+trait ElementAny: Copy {
+    fn into_any(self) -> zun_core::Any;
+}
+
+macro_rules! number_element_any {
+    ($($repr:ty),+) => {
+        $(impl ElementAny for $repr {
+            fn into_any(self) -> zun_core::Any {
+                zun_core::Any::float(self as f64)
+            }
+        })+
+    };
+}
+
+number_element_any!(i8, i16, i32, u8, u16, u32, f32, f64);
+
+impl ElementAny for i64 {
+    fn into_any(self) -> zun_core::Any {
+        zun_core::Any::int(self)
+    }
+}
+
+impl ElementAny for u64 {
+    fn into_any(self) -> zun_core::Any {
+        zun_core::Any::int(self as i64)
+    }
+}
+
+/// Generates [`Heap::typed_array_get_any`], dispatching on the element kind the
+/// view carries, from the master table in `zun_core`.
+macro_rules! typed_array_get_any {
+    ($({
+        variant: $variant:ident, repr: $repr:ty, arg: $arg:ty, width: $width:expr,
+        js: $js:literal, native: $native:literal,
+        elem_ty: $elem_ty:literal, arg_ty: $arg_ty:literal,
+        view_ty: $view_ty:ident, elem_native: $elem_native:ident,
+        arg_native: $arg_native:ident,
+        encode: $encode:path,
+        read: $read:ident, write: $write:ident,
+        get: $get:ident, set: $set:ident
+    }),+ $(,)?) => {
+        impl Heap {
+            /// One element as an `any`: the value as a JS `number` (see
+            /// [`ElementAny`]), or `None` when `object` is not a view or
+            /// `index` is outside it, which the caller reports as `undefined`.
+            ///
+            /// The single semantic behind both tiers' `<kind>ArrayGetAny`.
+            pub fn typed_array_get_any(&self, object: Obj, index: usize) -> Option<zun_core::Any> {
+                match self.typed_array_element(object)? {
+                    $(zun_core::TypedElement::$variant => {
+                        self.$get(object, index).map(ElementAny::into_any)
+                    })+
+                }
+            }
+        }
+    };
+}
+
+zun_core::typed_element_table!(typed_array_get_any);
+
 impl Heap {
     /// Allocates a typed-array view over `buffer`. `length` counts
     /// **elements**, as the JavaScript constructor does.

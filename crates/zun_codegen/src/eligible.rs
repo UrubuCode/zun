@@ -2317,9 +2317,10 @@ mod invariant_tests {
     #[test]
     fn every_eligible_builtin_has_a_lowering() {
         use crate::translate::builtins_table::{
-            builtin_desc, has_specialised_lowering, is_bridgeable_builtin, HAND_LOWERED_BUILTINS,
+            builtin_desc, has_specialised_lowering, is_bridgeable_builtin, is_hand_lowered,
+            HAND_LOWERED_BUILTINS, NUMBER_TO_INDEX, TYPED_ARRAY_GET_ANY,
         };
-        for name in HAND_LOWERED_BUILTINS {
+        for name in HAND_LOWERED_BUILTINS.iter().chain(TYPED_ARRAY_GET_ANY).chain([&NUMBER_TO_INDEX]) {
             assert!(
                 zun_natives::resolve_name(name).is_some(),
                 "hand-lowered builtin `{name}` is not a registered native"
@@ -2336,7 +2337,7 @@ mod invariant_tests {
                 opcode: Opcode::CallBuiltin,
                 operand: Operand::Imm32(id as i32),
             };
-            let hand = HAND_LOWERED_BUILTINS.contains(&f.name);
+            let hand = is_hand_lowered(f.name);
             match builtin_lowering(&instr) {
                 Some(BuiltinLowering::Specialised) => {
                     specialised += 1;

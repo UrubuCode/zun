@@ -558,6 +558,17 @@ impl Checker<'_> {
             }
         }
         let operand = self.check_expr(cx, operand);
+        // `-x`, `~x` and `!x` read an element of a typed array as a `number`
+        // (`-undefined` and `-NaN` are both NaN, `~` of either is -1, and `!` of
+        // either is `true`).
+        let operand = if matches!(
+            op,
+            ast::UnaryOp::Neg | ast::UnaryOp::Not | ast::UnaryOp::BitNot
+        ) {
+            Self::narrow_typed_element(cx, operand)
+        } else {
+            operand
+        };
         if operand.ty == Ty::BigInt && matches!(op, ast::UnaryOp::Neg | ast::UnaryOp::BitNot) {
             let native_name = match op {
                 ast::UnaryOp::Neg => "bigIntNeg",
@@ -652,6 +663,10 @@ impl Checker<'_> {
         };
         let mut value = self.check_expr(cx, expr);
         let target = self.resolve_annotation(ty);
+        // An element read cast to a number is a `number` there (`bytes[i] as u32`).
+        if target.is_int() || target.is_float() || target == Ty::F64 {
+            value = Self::narrow_typed_element(cx, value);
+        }
         // `(u8Elem) as u32`: the widened element narrows straight back.
         narrow_js_number(&mut value, target);
         // `x as any` is a widening assertion: box a concrete value into
@@ -718,13 +733,22 @@ impl Checker<'_> {
             }
     }
 
-    /// Give the element read of a `number[]` the type `number` when the
-    /// operator consumes it numerically, so the arithmetic stays typed (and
-    /// JIT-lowerable) instead of going through the dynamic `addAny` path.
+    /// Give the element read of a `number[]` or of a typed array the type
+    /// `number` when the operator consumes it numerically, so the arithmetic
+    /// stays typed (and JIT-lowerable) instead of going through the dynamic
+    /// `addAny` path.
     /// A hole or out-of-bounds read is `undefined`, which every one of these
     /// operators turns into `NaN` exactly like the `number` conversion does.
     /// Strict equality, string concatenation and plain bindings are left alone
     /// so a read that is *observed* as `undefined` still prints `undefined`.
+    ///
+    /// A typed-array read (`view[i]`, or a never-reassigned local bound to one)
+    /// narrows at more operators than a `number[]` read does, because its eager
+    /// `number` type was the shipped behaviour: the bitwise operators and `**`
+    /// (ToNumber, then ToInt32 / pow) and equality against a statically numeric
+    /// operand, where `undefined` and `NaN` are equally unequal to every number.
+    /// Equality between two reads, or against anything that is not statically a
+    /// number, stays un-narrowed: `undefined === undefined` but `NaN !== NaN`.
     fn type_number_array_reads(
         &self,
         cx: &FunctionCx,
@@ -733,21 +757,37 @@ impl Checker<'_> {
         rhs: &mut hir::Expr,
     ) {
         use ast::BinaryOp::*;
-        let (left_read, right_read) = (
+        let (left_array, right_array) = (
             Self::is_number_array_read(cx, lhs),
             Self::is_number_array_read(cx, rhs),
         );
+        let (left_typed, right_typed) = (
+            Self::is_typed_element_read(cx, lhs),
+            Self::is_typed_element_read(cx, rhs),
+        );
+        let (left_read, right_read) = (left_array || left_typed, right_array || right_typed);
+        let numeric = |ty: Ty| ty == Ty::F64 || ty.is_int() || ty.is_float();
         let (convert_left, convert_right) = match op {
             Sub | Mul | Div | Rem | Lt | Le | Gt | Ge => (left_read, right_read),
             // `+` concatenates when the other side is a string, so it is only
             // numeric against a `number` or another such read.
             Add => (
-                left_read && (rhs.ty == Ty::F64 || right_read),
-                right_read && (lhs.ty == Ty::F64 || left_read),
+                left_read
+                    && (rhs.ty == Ty::F64 || right_read || (left_typed && numeric(rhs.ty))),
+                right_read
+                    && (lhs.ty == Ty::F64 || left_read || (right_typed && numeric(lhs.ty))),
+            ),
+            Pow | BitAnd | BitOr | BitXor | Shl | Shr | UShr => (left_typed, right_typed),
+            Eq | Ne | LooseEq | LooseNe => (
+                left_typed && numeric(rhs.ty),
+                right_typed && numeric(lhs.ty),
             ),
             _ => (false, false),
         };
-        for (convert, side) in [(convert_left, lhs), (convert_right, rhs)] {
+        for (convert, typed, side) in [
+            (convert_left, left_typed, lhs),
+            (convert_right, right_typed, rhs),
+        ] {
             if convert {
                 let value = std::mem::replace(
                     side,
@@ -757,7 +797,11 @@ impl Checker<'_> {
                         span: side.span,
                     },
                 );
-                *side = Self::unbox_to(value, Ty::F64);
+                *side = if typed {
+                    Self::narrow_typed_element(cx, value)
+                } else {
+                    Self::unbox_to(value, Ty::F64)
+                };
             }
         }
     }

@@ -64,6 +64,7 @@ fn resolve_route(id: u32) -> Option<Route> {
         .or_else(|| managed_brand_builtin(id))
         .or_else(|| managed_shared_buffer_builtin(id))
         .or_else(|| managed_class_shape_builtin(id))
+        .or_else(|| managed_typed_array_any_builtin(id))
         .or_else(|| managed_array_ext_builtin(id))
         .or_else(|| managed_number_builtin(id))?;
     let intercept = crate::property_ops::COLLECTION_METHODS
@@ -891,6 +892,16 @@ pub(crate) fn managed_shared_buffer_builtin(id: u32) -> Option<&'static str> {
     ["bufferMarkShared"]
         .into_iter()
         .find(|&name| zun_natives::resolve("sharedBuffer", name).map(|(candidate, _)| candidate) == Some(id))
+}
+
+/// Recognize the `typedArrayAny` intrinsics (`<kind>ArrayGetAny`), serviced on
+/// the interpreter floor because they read the managed heap. The names come
+/// from the master table, so a kind cannot be callable from compiled code but
+/// unknown here.
+pub(crate) fn managed_typed_array_any_builtin(id: u32) -> Option<&'static str> {
+    crate::typed_arrays::ANY_NATIVES.iter().copied().find(|&name| {
+        zun_natives::resolve("typedArrayAny", name).map(|(candidate, _)| candidate) == Some(id)
+    })
 }
 
 /// Recognize the `classShape` intrinsics, serviced on the interpreter floor

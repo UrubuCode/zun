@@ -375,7 +375,7 @@ impl Checker<'_> {
         // one element, routed to the kind's `get` intrinsic.
         if let Ty::BufferView(kind) = object.ty {
             let mut index = self.check_expr(cx, index);
-            coerce_numeric_literal(&mut index, Ty::Int(IntKind::U64));
+            Self::coerce_index_literal(cx, &mut index, Ty::Int(IntKind::U64));
             if index.ty == Ty::F64 {
                 index = self.coerce_array_index(index);
             }
@@ -393,7 +393,18 @@ impl Checker<'_> {
             }
             if let Some((native, ret, _)) = crate::typed_arrays::method(kind, "get") {
                 if let Some((id, _)) = zun_natives::resolve("buffer", native) {
-                    let read = hir::Expr {
+                    // An element read is `undefined` outside the view, so its
+                    // type is `any` (as a `number[]` read is) and every consumer
+                    // that converts it to a number narrows it back to the typed
+                    // read (see `narrow_element_read`). A kind whose elements
+                    // are not JS numbers (64-bit, `bigint`) keeps its integer
+                    // type and is read directly.
+                    let (object, index) =
+                        match Self::typed_element_any_read(kind, object, index, span) {
+                            Ok(any_read) => return any_read,
+                            Err(operands) => operands,
+                        };
+                    return hir::Expr {
                         kind: hir::ExprKind::CallBuiltin {
                             id,
                             args: vec![object, index],
@@ -401,30 +412,6 @@ impl Checker<'_> {
                         ty: ret,
                         span,
                     };
-                    // An element read is a JS `number` (f64) in TypeScript, so a
-                    // `Float32Array` element and every integer element of at most
-                    // 32 bits widen (exactly) to f64 at the boundary; a slot that
-                    // demands an integer narrows it back for free. 64-bit elements
-                    // are `bigint` in TypeScript and keep their integer type.
-                    let widens = match ret {
-                        Ty::F32 => true,
-                        Ty::Int(k) => k.bits <= 32,
-                        _ => false,
-                    };
-                    if widens {
-                        return if ret == Ty::F32 {
-                            hir::Expr {
-                                kind: hir::ExprKind::Convert {
-                                    value: Box::new(read),
-                                },
-                                ty: Ty::F64,
-                                span,
-                            }
-                        } else {
-                            widen_js_number(read)
-                        };
-                    }
-                    return read;
                 }
             }
             self.error(span, "missing buffer index intrinsic");
@@ -446,7 +433,7 @@ impl Checker<'_> {
                 span,
             };
         }
-        coerce_numeric_literal(&mut index, Ty::INT);
+        Self::coerce_index_literal(cx, &mut index, Ty::INT);
         if object.ty == Ty::Array && matches!(index.ty, Ty::Any | Ty::DynamicObject) {
             return hir::Expr {
                 kind: hir::ExprKind::DynamicGetValue {
