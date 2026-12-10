@@ -386,18 +386,13 @@ impl Translator<'_> {
                 self.builder.ins().ireduce(to_ty, wrapped)
             }
             (true, false) => {
-                // float -> int, saturating (never traps; JS-like), then narrow.
-                let wide_ty = if to_ty.bits() < 32 { types::I32 } else { to_ty };
-                let wide = if is_signed(to) {
-                    self.builder.ins().fcvt_to_sint_sat(wide_ty, v)
-                } else {
-                    self.builder.ins().fcvt_to_uint_sat(wide_ty, v)
-                };
-                if wide_ty == to_ty {
-                    wide
-                } else {
-                    self.builder.ins().ireduce(to_ty, wide)
-                }
+                // float -> 64-bit int (the narrower kinds took the arm above). Tier 0
+                // does `as_f64 as i64` for both `i64` and `u64` and reinterprets the
+                // bits, so `-1.0` is `u64::MAX` (an index that is out of range), not
+                // 0. `fcvt_to_uint_sat` saturates every negative to 0, which made
+                // `a[-1]` read element 0, so both kinds use the signed saturating
+                // convert (NaN -> 0, never traps). Same instruction count as before.
+                self.builder.ins().fcvt_to_sint_sat(to_ty, v)
             }
             (true, true) => {
                 if from_ty == to_ty {

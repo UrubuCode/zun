@@ -98,3 +98,20 @@ fn typed_element_store_of_infinity_follows_the_element_kind() {
     assert_eq!(stored("Float32Array"), f64::INFINITY);
     assert_eq!(stored("Float64Array"), f64::INFINITY);
 }
+
+/// 64-bit targets: Tier 0 is `as i64` reinterpreted, so a negative `number` is a huge
+/// `u64`, never 0 (the unsigned saturating convert used to clamp it to 0, which made
+/// `a[-1]` read element 0). Both tiers must agree, including on NaN and out-of-range.
+#[test]
+fn sixty_four_bit_targets_agree_with_tier_0() {
+    for kind in [NumKind::U64, NumKind::I64] {
+        for value in [
+            0.0, 1.0, -1.0, -100.0, 3.7, -3.7, 4294967296.0, 1e300, -1e300, 9.3e18, 1.8e19, f64::NAN,
+            f64::INFINITY, f64::NEG_INFINITY,
+        ] {
+            both(kind, value);
+        }
+    }
+    assert_eq!(both(NumKind::U64, -1.0), -1, "-1 is u64::MAX, not 0");
+    assert_eq!(both(NumKind::U64, f64::NAN), 0);
+}
