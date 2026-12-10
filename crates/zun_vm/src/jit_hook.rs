@@ -50,6 +50,9 @@ pub struct JitHook<'a> {
     osr_transfers: std::cell::Cell<u64>,
     /// Loop-OSR runs that ended in a deoptimisation (operand stack handed back).
     osr_deopts: std::cell::Cell<u64>,
+    /// Per-loop `(transfers, deopts)`, keyed like `osr_loops`; the input of the
+    /// ping-pong demotion policy ([`should_demote`]).
+    osr_loop_stats: RefCell<FastMap<(u32, usize), OsrLoopStats>>,
     threshold: u32,
     /// `ZUN_JIT_TRACE` set: report hot methods that are not eligible (read once;
     /// `try_call` is on the call path). `None` when tracing is off.
@@ -61,6 +64,47 @@ struct MethodTrace {
     /// `zun_codegen::method_rejections`, computed lazily with the runtime config.
     reasons: RefCell<Option<HashMap<u32, String>>>,
     reported: RefCell<std::collections::HashSet<u32>>,
+}
+
+/// Per-loop OSR exit counts (see [`should_demote`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OsrLoopStats {
+    /// Completed OSR runs of this loop, deopt exits included.
+    pub transfers: u64,
+    /// The subset of `transfers` that ended in a deoptimisation.
+    pub deopts: u64,
+}
+
+/// One loop's counts and whether it has been demoted (observability).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OsrLoopReport {
+    pub method_rid: u32,
+    pub header_pc: usize,
+    pub stats: OsrLoopStats,
+    /// The loop was demoted to `Rejected` by the ping-pong policy.
+    pub demoted: bool,
+}
+
+/// Minimum number of deopt exits a loop must have had before it can be demoted.
+///
+/// A deopt exit is a full OSR round trip (pack locals, enter native code, store
+/// everything back, unpack, push the operand stack) that achieved nothing, so it is
+/// strictly worse than never compiling the loop. `K` bounds that waste: a loop that
+/// ping-pongs costs at most `K` round trips more than leaving it interpreted from the
+/// start. It is also large enough that a genuinely rare guard failure is never judged
+/// on one or two samples. The figure 8 is a starting point chosen for that bound; it
+/// is not measured.
+///
+/// Worst case after demotion support: today's behaviour (interpreted loop) plus `K`
+/// wasted round trips.
+pub const DEOPT_DEMOTION_MIN_DEOPTS: u64 = 8;
+
+/// The ping-pong policy: demote only when the loop has deopted at least
+/// [`DEOPT_DEMOTION_MIN_DEOPTS`] times AND deopts are at least half of its OSR
+/// transfers. A ratio, not an absolute count, so a loop that deopts once in a million
+/// entries (the mechanism working as intended) is never demoted.
+pub fn should_demote(stats: OsrLoopStats) -> bool {
+    stats.deopts >= DEOPT_DEMOTION_MIN_DEOPTS && stats.deopts.saturating_mul(2) >= stats.transfers
 }
 
 /// Cached result of the loop-OSR gate for one `(method, header)`.
@@ -117,6 +161,7 @@ impl<'a> JitHook<'a> {
             osr_loops: RefCell::new(FastMap::default()),
             osr_transfers: std::cell::Cell::new(0),
             osr_deopts: std::cell::Cell::new(0),
+            osr_loop_stats: RefCell::new(FastMap::default()),
             threshold,
             method_trace: std::env::var_os("ZUN_JIT_TRACE")
                 .filter(|v| !v.is_empty() && v != "0")
@@ -125,6 +170,22 @@ impl<'a> JitHook<'a> {
                     reported: RefCell::new(Default::default()),
                 }),
         }
+    }
+
+    /// Per-loop OSR counts and demotion state, for every loop that completed at least
+    /// one OSR run (observability; order unspecified).
+    pub fn osr_loop_report(&self) -> Vec<OsrLoopReport> {
+        let loops = self.osr_loops.borrow();
+        self.osr_loop_stats
+            .borrow()
+            .iter()
+            .map(|(&(method_rid, header_pc), &stats)| OsrLoopReport {
+                method_rid,
+                header_pc,
+                stats,
+                demoted: matches!(loops.get(&(method_rid, header_pc)), Some(OsrLoop::Rejected)),
+            })
+            .collect()
     }
 
     /// Number of live loop-OSR transfers that completed successfully.
@@ -612,6 +673,22 @@ impl CallHook for JitHook<'_> {
             }
         }
         self.osr_transfers.set(self.osr_transfers.get() + 1);
+        let deopted = resume != zun_codegen::OSR_THROW
+            && zun_codegen::OsrDeoptSite::stack_at(sites, resume).is_some();
+        drop(jit);
+        drop(loops);
+        let stats = {
+            let mut all = self.osr_loop_stats.borrow_mut();
+            let s = all.entry(key).or_default();
+            s.transfers += 1;
+            s.deopts += u64::from(deopted);
+            *s
+        };
+        if deopted && should_demote(stats) {
+            // Ping-pong: the same action as the rejection above. The loop stays
+            // interpreted from here on.
+            self.osr_loops.borrow_mut().insert(key, OsrLoop::Rejected);
+        }
         Some(resume as usize)
     }
 
@@ -830,5 +907,27 @@ pub(crate) fn unpack_value(bits: u64, ret: Option<JitKind>, heap: &zun_gc::Heap)
             Value::Function(zun_core::FunctionHandle::new(bits as u32, None))
         }
         Some(JitKind::Other) => Value::Void,
+    }
+}
+
+#[cfg(test)]
+mod demotion_policy_tests {
+    use super::*;
+
+    fn stats(transfers: u64, deopts: u64) -> OsrLoopStats {
+        OsrLoopStats { transfers, deopts }
+    }
+
+    #[test]
+    fn a_cold_loop_is_never_judged_on_few_samples() {
+        assert!(!should_demote(stats(7, 7)));
+        assert!(should_demote(stats(8, 8)));
+    }
+
+    #[test]
+    fn a_rare_deopt_in_a_busy_loop_is_never_demoted() {
+        assert!(!should_demote(stats(1_000_000, 8)));
+        assert!(!should_demote(stats(1_000_000, 499_999)));
+        assert!(should_demote(stats(1_000_000, 500_000)));
     }
 }

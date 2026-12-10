@@ -131,7 +131,9 @@ pub use ffi::{
     library_name_variants, FfiError, FfiScalar, FfiSignature, FfiStringArgument, FfiStringLength,
     FfiStringReturn, NativeLibrary, NativeLibraryResolver,
 };
-pub use jit_hook::{JitHook, OsrRequest};
+pub use jit_hook::{
+    should_demote, JitHook, OsrLoopReport, OsrLoopStats, OsrRequest, DEOPT_DEMOTION_MIN_DEOPTS,
+};
 pub use native_hook::NativeCallHook;
 pub use verify_module::{
     verify_loaded_module, verify_method_range, verify_module, ModuleVerifyError,
@@ -275,6 +277,32 @@ pub fn execute_with_osr_counts(
         }
         Err(_) => zun_interp::run_with_eval_host(&module, output, None, None)
             .map(|value| (value, 0, 0))
+            .map_err(VmError::Run),
+    }
+}
+
+/// Test support: like [`execute_with_osr_counts`] but reports every loop's own OSR
+/// counts and whether the ping-pong policy demoted it, so tests can prove the policy
+/// acts per loop. Returns `(result, loops)`; `loops` is empty when the JIT cannot be
+/// built.
+#[doc(hidden)]
+pub fn execute_with_osr_loop_report(
+    bytes: &[u8],
+    output: &mut dyn Output,
+    threshold: u32,
+) -> Result<(Value, Vec<OsrLoopReport>), VmError> {
+    let module = load(bytes)?;
+    // SAFETY: as in `execute_with_eval_host`.
+    match unsafe { zun_codegen::Jit::new_bridged(&module, jit_bridge::bridge_config()) } {
+        Ok(jit) => {
+            let hook = JitHook::with_threshold(jit, &module, threshold);
+            let _bridge = jit_bridge::BridgeScope::enter(&module, None, output);
+            let value = zun_interp::run_with_eval_host(&module, output, Some(&hook), None)
+                .map_err(VmError::Run)?;
+            Ok((value, hook.osr_loop_report()))
+        }
+        Err(_) => zun_interp::run_with_eval_host(&module, output, None, None)
+            .map(|value| (value, Vec::new()))
             .map_err(VmError::Run),
     }
 }
