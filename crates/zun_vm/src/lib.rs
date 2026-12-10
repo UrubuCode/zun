@@ -252,6 +252,33 @@ pub fn execute_with(bytes: &[u8], output: &mut dyn Output) -> Result<Value, VmEr
     execute_with_eval_host(bytes, output, host)
 }
 
+/// Test support: [`execute_with`] with an explicit hotness threshold, reporting how
+/// many live loop-OSR transfers and deoptimisations the JIT hook performed, so the
+/// deopt stress tests can run on the real (bridged) host and still prove the native
+/// path was taken. Returns `(result, osr_transfers, osr_deopts)`; the counts are
+/// zero when the JIT cannot be built.
+#[doc(hidden)]
+pub fn execute_with_osr_counts(
+    bytes: &[u8],
+    output: &mut dyn Output,
+    threshold: u32,
+) -> Result<(Value, u64, u64), VmError> {
+    let module = load(bytes)?;
+    // SAFETY: as in `execute_with_eval_host`.
+    match unsafe { zun_codegen::Jit::new_bridged(&module, jit_bridge::bridge_config()) } {
+        Ok(jit) => {
+            let hook = JitHook::with_threshold(jit, &module, threshold);
+            let _bridge = jit_bridge::BridgeScope::enter(&module, None, output);
+            let value = zun_interp::run_with_eval_host(&module, output, Some(&hook), None)
+                .map_err(VmError::Run)?;
+            Ok((value, hook.osr_transfers(), hook.osr_deopts()))
+        }
+        Err(_) => zun_interp::run_with_eval_host(&module, output, None, None)
+            .map(|value| (value, 0, 0))
+            .map_err(VmError::Run),
+    }
+}
+
 /// Run a module on the AOT runtime path: stdout output and **no** [`EvalHost`], so
 /// `new Function(...)` throws "code generation from strings disallowed" even if the
 /// compiler happens to be linked into the same binary.
@@ -395,10 +422,11 @@ impl<E: CallHook + ?Sized> CallHook for CombinedCallHook<'_, E> {
         method_rid: u32,
         header_pc: usize,
         locals: &mut [Value],
+        stack: &mut Vec<Value>,
     ) -> Option<usize> {
         self.jit
             .as_ref()?
-            .try_loop_osr(method_rid, header_pc, locals)
+            .try_loop_osr(method_rid, header_pc, locals, stack)
     }
 
     fn osr_loop_declined(&self, method_rid: u32, header_pc: usize) -> bool {

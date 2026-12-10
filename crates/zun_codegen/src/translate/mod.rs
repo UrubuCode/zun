@@ -14,6 +14,7 @@ mod builtin_bridge;
 mod builtins;
 pub(crate) mod builtins_table;
 mod calls;
+mod deopt;
 mod dynamic;
 mod exceptions;
 mod objects;
@@ -93,6 +94,9 @@ pub(crate) fn is_float(kind: JitKind) -> bool {
 /// exactly one exit target, which becomes an exit block that stores every local
 /// into `out_locals` (packed like `call_osr_packed`) and returns that target's
 /// IL byte offset as the resume PC.
+///
+/// The deoptimisation sites emitted into a loop region (see `deopt.rs`) are
+/// returned, sorted by resume pc; every other translation returns none.
 #[allow(clippy::too_many_arguments)] // mirrors the codegen translation live state
 pub fn translate_body(
     module: &mut dyn ClifModule,
@@ -111,7 +115,7 @@ pub fn translate_body(
     osr_entry_pc: Option<usize>,
     osr_region_end: Option<usize>,
     method_rid: u32,
-) -> Result<(), String> {
+) -> Result<Vec<crate::OsrDeoptSite>, String> {
     let instrs = decode_all(body.code).map_err(|e| e.to_string())?;
 
     let mut offset_of_index = Vec::with_capacity(instrs.len());
@@ -329,6 +333,8 @@ pub fn translate_body(
             .as_ref()
             .map_or((0, instrs.len()), |r| (r.start_idx, r.end_idx)),
         osr_exit,
+        deopt_sites: Vec::new(),
+        deopt_stress: if region.is_some() { deopt::DeoptStress::from_env() } else { None },
     };
     t.run(&instrs, &offset_of_index, &index_of_offset)?;
     if let Some(error) = t.osr_error.take() {
@@ -351,7 +357,9 @@ pub fn translate_body(
     // instead, leaving the alias slots intact.
     resolve_uses_through_aliases(t.builder.func);
     t.builder.finalize();
-    Ok(())
+    let mut sites = std::mem::take(&mut t.deopt_sites);
+    sites.sort_by_key(|site| site.resume_pc);
+    Ok(sites)
 }
 
 /// Point every instruction operand (jump arguments included) at the value its SSA
@@ -570,6 +578,10 @@ pub(crate) struct Translator<'a> {
     pub(crate) run_range: (usize, usize),
     /// Milestone B: the return-to-interpreter exit, when lowering a loop region.
     pub(crate) osr_exit: Option<OsrExit>,
+    /// Deoptimisation sites emitted so far, one descriptor per resume pc.
+    pub(crate) deopt_sites: Vec<crate::OsrDeoptSite>,
+    /// Test-only: force a deopt exit at one instruction boundary of the region.
+    pub(crate) deopt_stress: Option<deopt::DeoptStress>,
 }
 
 impl Translator<'_> {
@@ -708,6 +720,9 @@ impl Translator<'_> {
             // other consumer would read its tag as a number or a reference, so refuse
             // it here rather than miscompile (the method stays on Tier 0).
             self.refuse_any_operands(instr.opcode, &stack)?;
+
+            // Test-only: the stress mode forces a deopt exit before this instruction.
+            self.maybe_stress_deopt(instrs, i, offset_of_index[i], &stack);
 
             match instr.opcode {
                 Opcode::Nop => {}
@@ -1206,6 +1221,12 @@ impl Translator<'_> {
                     | Opcode::BranchTrue
                     | Opcode::BranchFalse
             ) {
+                // A normal exit resumes Tier 0 with an EMPTY operand stack: a non-empty
+                // stack at a returned pc means "deopt site" to the host, so it must
+                // never leave this way.
+                if !stack.is_empty() {
+                    return Err("OSR loop exit with a non-empty operand stack".into());
+                }
                 let args = self.thread_edge(&mut block_sigs, exit.block, &stack);
                 self.builder.ins().jump(exit.block, &args);
             }

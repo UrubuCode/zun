@@ -2272,7 +2272,7 @@ impl Interp<'_> {
         &mut self,
         method_rid: u32,
         target: usize,
-        stack: &mut [Value],
+        stack: &mut Vec<Value>,
         locals: &mut [Value],
         parent: Option<&RootLink>,
     ) -> Result<Option<usize>, RunError> {
@@ -2311,7 +2311,7 @@ impl Interp<'_> {
                 let native_roots_array = zun_gc::RootArray::from_objects(native_roots);
                 let side_tables = self.park_side_tables();
                 let running = dyn_entry::RunningInterpScope::enter(self);
-                let osr = hook.try_loop_osr(method_rid, target, locals);
+                let osr = hook.try_loop_osr(method_rid, target, locals, stack);
                 drop(running);
                 drop(side_tables);
                 drop(string_roots);

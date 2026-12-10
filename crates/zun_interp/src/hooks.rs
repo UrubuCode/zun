@@ -62,16 +62,24 @@ pub trait CallHook {
     /// natively (loop on-stack replacement). On success the loop has run,
     /// `locals` has been OVERWRITTEN in place with the post-loop values, and
     /// `Some(resume_pc)` (an IL byte offset) is returned; the interpreter
-    /// continues from there with an empty operand stack. Only valid to call
-    /// when the operand stack is empty. `Some(usize::MAX)` is not a pc: the loop
-    /// left by throwing, and the exception is available from
-    /// [`CallHook::take_pending_exception`]. The default returns `None`, which
-    /// keeps the interpreter looping.
+    /// continues from there. Only valid to call when the operand stack is empty.
+    /// `Some(usize::MAX)` is not a pc: the loop left by throwing, and the
+    /// exception is available from [`CallHook::take_pending_exception`].
+    ///
+    /// `stack` is the interpreter's operand stack for this frame. Contract: it is
+    /// EMPTY on entry. On `Some(pc)` it is either still empty (a normal loop exit,
+    /// or `usize::MAX`) or holds the operand stack the interpreter needs at `pc`,
+    /// bottom-first (a deoptimisation: native code could not continue and asks the
+    /// interpreter to re-execute the instruction at `pc`). Implementations must
+    /// push only AFTER the native call has returned: while the frame is parked the
+    /// stack is not part of the roots handed to a nested collection.
+    /// The default returns `None`, which keeps the interpreter looping.
     fn try_loop_osr(
         &self,
         _method_rid: u32,
         _header_pc: usize,
         _locals: &mut [Value],
+        _stack: &mut Vec<Value>,
     ) -> Option<usize> {
         None
     }

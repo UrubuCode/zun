@@ -173,6 +173,42 @@ pub struct BridgeConfig {
 /// takes the pending exception instead of resuming.
 pub const OSR_THROW: u64 = u64::MAX;
 
+/// One deoptimisation site of a loop-region OSR entry: native code left the region
+/// at the instruction at `resume_pc` (an IL byte offset strictly inside the
+/// region) because it could not represent a value, and Tier 0 must re-execute that
+/// instruction.
+///
+/// The out buffer then holds every local at words `[0, L)` (as at a normal exit)
+/// followed by the operand stack as it was BEFORE the instruction popped anything,
+/// bottom-first: one word per slot, two (tag, payload) for an `any` (`Other`) slot.
+/// The resume pc of a normal exit lies strictly outside the region, so a returned
+/// pc that has a site here is a deopt and any other pc is a normal exit.
+/// There is at most one descriptor per `resume_pc`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsrDeoptSite {
+    pub resume_pc: u32,
+    pub stack: Vec<JitKind>,
+}
+
+impl OsrDeoptSite {
+    /// The operand-stack kinds of the site at `pc` in `sites` (sorted by pc), if any.
+    pub fn stack_at(sites: &[OsrDeoptSite], pc: u64) -> Option<&[JitKind]> {
+        let pc = u32::try_from(pc).ok()?;
+        sites
+            .binary_search_by_key(&pc, |site| site.resume_pc)
+            .ok()
+            .map(|index| sites[index].stack.as_slice())
+    }
+
+    /// Packed words this site's operand stack occupies in the out buffer.
+    pub fn stack_words(&self) -> usize {
+        self.stack
+            .iter()
+            .map(|&kind| any_abi::abi_word_count(kind))
+            .sum()
+    }
+}
+
 /// The value the pending-exception slot holds while an uncatchable fault is pending:
 /// nonzero so every compiled post-call check unwinds, and never an object address, so
 /// no handler claims it. Anything above it is a thrown object's address.
@@ -255,6 +291,11 @@ struct OsrEntry {
     /// Milestone B: a loop-only entry that takes a trailing `out_locals`
     /// pointer and returns the resume PC (see [`Jit::ensure_osr_loop_compiled`]).
     loop_exit: bool,
+    /// Deoptimisation sites of a loop-exit entry, sorted by resume pc (empty
+    /// otherwise).
+    deopt_sites: Vec<OsrDeoptSite>,
+    /// Words the out buffer must hold: every local, then the largest site stack.
+    out_words: usize,
 }
 
 impl core::fmt::Debug for Jit {
@@ -1337,7 +1378,7 @@ impl Jit {
             )
             .map_err(|e| JitError::Module(e.to_string()))?;
         self.ctx.func.signature = signature;
-        if let Err(detail) = translate::translate_body(
+        let deopt_sites = match translate::translate_body(
             &mut self.module,
             zm,
             &mut self.ctx,
@@ -1355,10 +1396,13 @@ impl Jit {
             region_end,
             method_rid,
         ) {
-            self.fb_ctx = FunctionBuilderContext::new();
-            self.module.clear_context(&mut self.ctx);
-            return Err(JitError::Compile { method_rid, detail });
-        }
+            Ok(sites) => sites,
+            Err(detail) => {
+                self.fb_ctx = FunctionBuilderContext::new();
+                self.module.clear_context(&mut self.ctx);
+                return Err(JitError::Compile { method_rid, detail });
+            }
+        };
         if let Err(e) = self.module.define_function(func_id, &mut self.ctx) {
             self.fb_ctx = FunctionBuilderContext::new();
             self.module.clear_context(&mut self.ctx);
@@ -1399,6 +1443,18 @@ impl Jit {
             param_kinds: local_kinds,
             returns,
         };
+        // The out buffer of a loop entry: every local, then the largest deopt-site stack.
+        let local_words: usize = sig
+            .param_kinds
+            .iter()
+            .map(|&kind| any_abi::abi_word_count(kind))
+            .sum();
+        let out_words = local_words
+            + deopt_sites
+                .iter()
+                .map(OsrDeoptSite::stack_words)
+                .max()
+                .unwrap_or(0);
         let (shim_id, shim_size) = if loop_exit {
             shim::define_osr_loop_shim(
                 &mut self.module,
@@ -1433,6 +1489,8 @@ impl Jit {
             sig,
             stack_maps,
             loop_exit,
+            deopt_sites,
+            out_words,
         });
         self.refresh_stack_map_pcs();
         self.refresh_virtual_table();
@@ -1450,6 +1508,23 @@ impl Jit {
     /// The return kind of an OSR entry (the method's), `None` for void.
     pub fn osr_return_kind(&self, id: OsrEntryId) -> Option<JitKind> {
         self.osr_entries.get(id.0).and_then(|e| e.sig.returns)
+    }
+
+    /// Words the out buffer of a loop-exit OSR entry must have: every local, then
+    /// room for the largest deopt-site operand stack.
+    pub fn osr_out_words(&self, id: OsrEntryId) -> Option<usize> {
+        self.osr_entries.get(id.0).map(|e| e.out_words)
+    }
+
+    /// The deoptimisation sites of a loop-exit OSR entry, sorted by resume pc.
+    pub fn osr_deopt_sites(&self, id: OsrEntryId) -> Option<&[OsrDeoptSite]> {
+        self.osr_entries.get(id.0).map(|e| e.deopt_sites.as_slice())
+    }
+
+    /// The operand-stack kinds (bottom-first) the entry's deopt site at `pc` left
+    /// in the out buffer, or `None` when `pc` is not a deopt site (a normal exit).
+    pub fn osr_deopt_stack(&self, id: OsrEntryId, pc: u64) -> Option<&[JitKind]> {
+        OsrDeoptSite::stack_at(self.osr_deopt_sites(id)?, pc)
     }
 
     /// Call an OSR entry with every local packed into `u64` slots (the same
@@ -1508,8 +1583,8 @@ impl Jit {
     /// local's value at the loop exit (same packing) and the result is the IL
     /// byte PC at which the interpreter must resume.
     ///
-    /// `locals` and `out_locals` must both have one slot per local; the same
-    /// safety contract as [`Self::call_osr_packed`] applies.
+    /// `locals` must have one slot per local and `out_locals` [`Self::osr_out_words`]
+    /// slots; the same safety contract as [`Self::call_osr_packed`] applies.
     pub fn call_osr_loop_packed(
         &self,
         id: OsrEntryId,
@@ -1529,14 +1604,17 @@ impl Jit {
             .iter()
             .map(|&kind| any_abi::abi_word_count(kind))
             .sum();
-        if expected != locals.len() || expected != out_locals.len() {
+        if expected != locals.len() {
             return Err(JitError::Arity {
                 expected,
-                found: if expected != locals.len() {
-                    locals.len()
-                } else {
-                    out_locals.len()
-                },
+                found: locals.len(),
+            });
+        }
+        // The out buffer also holds a deopt site's operand stack after the locals.
+        if entry.out_words != out_locals.len() {
+            return Err(JitError::Arity {
+                expected: entry.out_words,
+                found: out_locals.len(),
             });
         }
         let native_roots = any_abi::collect_native_roots(&entry.sig.param_kinds, locals, true)?;

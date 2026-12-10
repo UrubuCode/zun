@@ -48,6 +48,8 @@ pub struct JitHook<'a> {
     /// Per-loop OSR state: a ready entry or a cached "no OSR here" verdict.
     osr_loops: RefCell<FastMap<(u32, usize), OsrLoop>>,
     osr_transfers: std::cell::Cell<u64>,
+    /// Loop-OSR runs that ended in a deoptimisation (operand stack handed back).
+    osr_deopts: std::cell::Cell<u64>,
     threshold: u32,
     /// `ZUN_JIT_TRACE` set: report hot methods that are not eligible (read once;
     /// `try_call` is on the call path). `None` when tracing is off.
@@ -63,7 +65,14 @@ struct MethodTrace {
 
 /// Cached result of the loop-OSR gate for one `(method, header)`.
 enum OsrLoop {
-    Ready(zun_codegen::OsrEntryId, Vec<JitKind>),
+    /// The entry, its local kinds, the out buffer size in words, and its deopt-site
+    /// table (cached here because the `jit` borrow is not held between calls).
+    Ready(
+        zun_codegen::OsrEntryId,
+        Vec<JitKind>,
+        usize,
+        Vec<zun_codegen::OsrDeoptSite>,
+    ),
     Rejected,
 }
 
@@ -107,6 +116,7 @@ impl<'a> JitHook<'a> {
             osr_counts: RefCell::new(FastMap::default()),
             osr_loops: RefCell::new(FastMap::default()),
             osr_transfers: std::cell::Cell::new(0),
+            osr_deopts: std::cell::Cell::new(0),
             threshold,
             method_trace: std::env::var_os("ZUN_JIT_TRACE")
                 .filter(|v| !v.is_empty() && v != "0")
@@ -120,6 +130,12 @@ impl<'a> JitHook<'a> {
     /// Number of live loop-OSR transfers that completed successfully.
     pub fn osr_transfers(&self) -> u64 {
         self.osr_transfers.get()
+    }
+
+    /// Number of live loop-OSR runs that ended in a deoptimisation (the native code
+    /// handed back an operand stack for Tier 0 to continue from).
+    pub fn osr_deopts(&self) -> u64 {
+        self.osr_deopts.get()
     }
 
     /// Return the number of interpreted backedges observed at a loop header.
@@ -342,7 +358,12 @@ impl<'a> JitHook<'a> {
             *late = Some(format!("a local is of kind {unpackable:?}, which does not pack"));
             return OsrLoop::Rejected;
         }
-        OsrLoop::Ready(id, kinds.to_vec())
+        let kinds = kinds.to_vec();
+        let (Some(out_words), Some(sites)) = (jit.osr_out_words(id), jit.osr_deopt_sites(id)) else {
+            *late = Some("the compiled OSR entry reports no out buffer size".to_string());
+            return OsrLoop::Rejected;
+        };
+        OsrLoop::Ready(id, kinds, out_words, sites.to_vec())
     }
 
     fn is_osr_patchpoint_allowed(&self, method_rid: u32, target_pc: usize) -> bool {
@@ -510,6 +531,7 @@ impl CallHook for JitHook<'_> {
         method_rid: u32,
         header_pc: usize,
         locals: &mut [Value],
+        stack: &mut Vec<Value>,
     ) -> Option<usize> {
         let key = (method_rid, header_pc);
         if matches!(self.osr_loops.borrow().get(&key), Some(OsrLoop::Rejected)) {
@@ -529,7 +551,7 @@ impl CallHook for JitHook<'_> {
             self.osr_loops.borrow_mut().insert(key, verdict);
         }
         let loops = self.osr_loops.borrow();
-        let Some(OsrLoop::Ready(id, kinds)) = loops.get(&key) else {
+        let Some(OsrLoop::Ready(id, kinds, out_words, sites)) = loops.get(&key) else {
             return None;
         };
         if kinds.len() != locals.len() {
@@ -543,7 +565,8 @@ impl CallHook for JitHook<'_> {
         }
         let heap = zun_gc::current_heap_ptr()?;
         let packed = pack_words(locals, kinds, unsafe { &mut *heap });
-        let mut out = vec![0u64; packed.len()];
+        // Locals, then room for the largest deopt-site operand stack.
+        let mut out = vec![0u64; *out_words];
         let jit = self.jit.borrow();
         let resume = match unsafe {
             jit.call_osr_loop_packed_with_heap(*id, &packed, &mut out, &mut *heap)
@@ -556,11 +579,37 @@ impl CallHook for JitHook<'_> {
                 return None;
             }
         };
+        // Unpack with NO managed allocation in between: the out buffer is a plain
+        // stack slot that is in no stack map, so its words go stale after a
+        // collection that moves. `unpack_words` / `unpack_value` only read the heap.
+        let local_words = packed.len();
         for (slot, value) in locals
             .iter_mut()
-            .zip(unpack_words(&out, kinds, unsafe { &*heap }))
+            .zip(unpack_words(&out[..local_words], kinds, unsafe { &*heap }))
         {
             *slot = value;
+        }
+        if resume != zun_codegen::OSR_THROW {
+            if let Some(site_stack) = zun_codegen::OsrDeoptSite::stack_at(sites, resume) {
+                // A deopt: the operand stack for `resume` follows the locals. The
+                // interpreter's stack is empty on entry (its contract).
+                debug_assert!(stack.is_empty(), "loop OSR entered with a non-empty stack");
+                // Pushed only now, after the native call returned: while the frame
+                // is parked its stack is not among the roots handed to a nested
+                // collection, so growing it any earlier would leave it unrooted.
+                let heap = unsafe { &*heap };
+                let mut cursor = local_words;
+                for &kind in site_stack {
+                    if kind == JitKind::Other {
+                        stack.push(unpack_any_operand(out[cursor], out[cursor + 1]));
+                        cursor += 2;
+                    } else {
+                        stack.push(unpack_value(out[cursor], Some(kind), heap));
+                        cursor += 1;
+                    }
+                }
+                self.osr_deopts.set(self.osr_deopts.get() + 1);
+            }
         }
         self.osr_transfers.set(self.osr_transfers.get() + 1);
         Some(resume as usize)
