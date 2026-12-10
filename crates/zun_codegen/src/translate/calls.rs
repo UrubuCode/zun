@@ -111,7 +111,7 @@ impl Translator<'_> {
                 .builder
                 .ins()
                 .load(types::I64, MemFlags::trusted(), address, 0);
-            let mut sig = Signature::new(self.builder.func.signature.call_conv);
+            let mut sig = Signature::new(crate::MANAGED_CALL_CONV);
             let mut call_args = Vec::new();
             for (slot, &param_kind_byte) in arg_values
                 .iter()

@@ -269,3 +269,41 @@ fn load_args(b: &mut FunctionBuilder, args_ptr: Value, param_kinds: &[JitKind]) 
     }
     args
 }
+
+/// Define a C-convention export that forwards to a managed body, so native code
+/// outside the module (the AOT launcher) can call the entry point through an
+/// `extern "C"` declaration while the body itself keeps the managed convention.
+pub fn define_c_export(
+    module: &mut dyn ClifModule,
+    ctx: &mut Context,
+    fb_ctx: &mut FunctionBuilderContext,
+    name: &str,
+    real: FuncId,
+    managed_sig: &cranelift_codegen::ir::Signature,
+) -> Result<FuncId, String> {
+    let mut export_sig = managed_sig.clone();
+    export_sig.call_conv = module.isa().default_call_conv();
+    let export_id = module
+        .declare_function(name, Linkage::Export, &export_sig)
+        .map_err(|e| e.to_string())?;
+    module.clear_context(ctx);
+    ctx.func.signature = export_sig;
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, fb_ctx);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        b.seal_block(entry);
+        let args = b.block_params(entry).to_vec();
+        let fref = module.declare_func_in_func(real, b.func);
+        let inst = b.ins().call(fref, &args);
+        let results = b.inst_results(inst).to_vec();
+        b.ins().return_(&results);
+        b.finalize();
+    }
+    module
+        .define_function(export_id, ctx)
+        .map_err(|e| e.to_string())?;
+    module.clear_context(ctx);
+    Ok(export_id)
+}

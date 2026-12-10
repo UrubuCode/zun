@@ -362,7 +362,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_contains_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));
@@ -374,7 +374,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_char_code_at_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));
@@ -394,7 +394,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_index_of_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));
@@ -406,7 +406,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_last_index_of_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));
@@ -418,7 +418,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_count_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));
@@ -430,7 +430,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_compare_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));
@@ -442,7 +442,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_concat_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I64));
@@ -454,7 +454,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_substring_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
@@ -467,7 +467,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_trim_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I64));
         let id = self
@@ -486,7 +486,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_transform_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I64));
         let symbol = match name {
@@ -501,7 +501,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_reverse_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I64));
         let id = self
@@ -512,7 +512,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_pad_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         for _ in 0..3 {
             sig.params.push(AbiParam::new(types::I64));
         }
@@ -530,7 +530,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_replace_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         for _ in 0..3 {
             sig.params.push(AbiParam::new(types::I64));
         }
@@ -543,7 +543,7 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_predicate_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        let mut sig = Signature::new(self.module.isa().default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I32));

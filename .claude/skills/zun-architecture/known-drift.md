@@ -79,11 +79,19 @@ harness without one never finishes.
   (`opcode_supported`, `try_region_op_allowed`, nine `scalar_*_array_*` /
   `object_array_*` matchers, hard-coded string method names). GOAL.md says
   eligibility is centralized, not an allowlist.
-  Re-checked 2026-12-08: still open, and now measured. The `CallBuiltin`
-  allowlist is five hand-written `matches!` name lists (`opcode_supported`
-  :125-131, then `string_builtin` :343, `collection_builtin` :379,
-  `allocation_builtin` :465, `date_builtin` :478, `math_builtin` :499), keyed
-  on the native's **name string** rather than on its signature or purity. It is
+  Re-checked 2026-12-08: still open, and now measured. Updated 2026-12-10:
+  **three of the five name lists are gone.** `string_builtin`,
+  `collection_builtin` and `date_builtin` were deleted when the generic builtin
+  bridge landed (`cf070391`), which is the stage this entry predicted would close
+  it. Two survive, both still keyed on the native name string rather than on its
+  signature or purity: `allocation_builtin` (`mapNew`/`setNew`, used by the
+  region-allocation check) and `math_builtin` (a list of maths names, used as a
+  "cannot raise" test). Closing those two is not another deletion: `NativeFn`
+  (`zun_natives/src/lib.rs:317-326`) records name, params, ret and imp and has
+  **no purity or raises flag**, so the invariant-correct fix is a declared
+  property on the table, classified across every native -- where a wrong
+  classification costs either lost compilation (safe) or an unsignalled raise
+  (not safe). Scope it deliberately; it is not a mechanical sweep. It is
   the single largest reason compiled code falls back: `opcode not lowered:
   CallBuiltin <name>` blocks about 95 loops of `../rts/bench/analytic.ts`,
   across 62 distinct natives with 54 of them at exactly one loop each. The
@@ -99,8 +107,27 @@ harness without one never finishes.
 
 ## Cranelift rules (CLAUDE.md "Cranelift standards")
 
-- **OPEN - `CallConv::Tail` is not used** for managed functions (a comment in
-  `zun_codegen/src/lib.rs` defers it).
+- **FIXED - `CallConv::Tail`.** Done 2026-12-10. Managed bodies,
+  managed-to-managed calls, the vtable `call_indirect`, OSR bodies and the AOT
+  define path all use `crate::MANAGED_CALL_CONV` (`Tail`). The host C convention
+  is kept exactly where `CLAUDE.md` says it belongs: entry shims
+  (`shim.rs`), a new C-export wrapper for the AOT entry, and every `zun_jit_*`
+  thunk import. The old deferral comment said entry points must be callable
+  through `extern "C"` pointers, which is true and is why the shims exist -- the
+  separation was already in the code, so the reason had stopped blocking.
+  **The landmine this uncovered, recorded because it would bite silently:** about
+  45 thunk imports derived their signature from
+  `self.builder.func.signature.call_conv`, i.e. the *body* being compiled. Those
+  would all have become Tail while the Rust functions stayed `extern "C"`. They
+  now use `self.module.isa().default_call_conv()`, and a grep for the old pattern
+  under `crates/zun_codegen/src` returns **zero**.
+  Measured: census 175 loops / 25 methods with identical loop identifier lists,
+  conformance 182/150/20/12 identical fixture by fixture, `--lib jit_` 73/0, and
+  three new GC tests over register- and stack-passed arguments pass under
+  `ZUN_GC_STRESS=1`. Call benchmarks are inside run-to-run spread except
+  argument-heavy cases (10 numbers, 10 objects), which improved about 10-13% with
+  partly overlapping ranges -- probable, not certain. x64 Tail clobbers all
+  registers across a call, so a large win was never expected.
 - **NOT DRIFT (was: `use_egraphs` and `enable_alias_analysis` are not set).**
   Re-checked 2026-12-08: neither flag can or should be set. `CLAUDE.md`'s
   Cranelift section states that Cranelift 0.131 has **no** `use_egraphs` flag
@@ -111,10 +138,18 @@ harness without one never finishes.
 - **FIXED - No cold blocks.** Re-checked 2026-12-08 at `78abd232`:
   `set_cold_block` is called in five files under `crates/zun_codegen/src`, for
   instance `translate/any.rs:418`, `:447` and `:501`. Slow paths are marked.
-- **OPEN - No `FuncRef` cache.** Re-counted 2026-12-08: **37** `*_fref` helpers
-  (was "about 50") in `translate/arrays.rs`, `translate/strings.rs` and
-  neighbours each build a signature and call `declare_func_in_func` on every
-  use, and a grep for any cache keyed on `FuncId` finds nothing. Still open.
+- **MOSTLY FIXED - `FuncRef` cache.** Corrected 2026-12-10: the previous two
+  counts of this entry were wrong. The cache **exists**: `Translator::func_ref`
+  (`translate/any.rs:80-87`) keys on `FuncId` in `self.func_refs` and is what
+  every one of the `*_fref` helpers calls on its last line. `declare_func_in_func`
+  appears **4 times** in all of `crates/zun_codegen/src`, not once per use. The
+  earlier audits counted the `*_fref` *helpers* and concluded there was no cache,
+  when the cache is one level below them.
+  What is genuinely still open is the **`SigRef` half** that `CLAUDE.md` asks for
+  in the same sentence: each helper rebuilds its `Signature` and calls
+  `module.declare_function` on every use (idempotent, but a string-keyed module
+  lookup plus a signature build per call site). That is a much smaller finding
+  than "no cache" and should be stated as itself.
 - HOLDS - saturating `fcvt_to_sint_sat`, `declare_value_needs_stack_map` for GC
   references.
 

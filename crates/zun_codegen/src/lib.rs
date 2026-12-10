@@ -38,6 +38,7 @@ pub use thunks::*;
 use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::ir::{types, AbiParam};
+use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_jit::{JITBuilder, JITModule};
@@ -46,6 +47,11 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 use zun_module::{read_body, Module};
 
 use translate::clif_ty;
+
+/// The calling convention of managed (user/std) method bodies and of calls between
+/// them. The host C convention is used only at the native boundary: entry shims and
+/// `zun_jit_*` host thunks.
+pub(crate) const MANAGED_CALL_CONV: CallConv = CallConv::Tail;
 
 /// Errors from building or invoking JIT code.
 #[derive(Debug)]
@@ -918,7 +924,7 @@ impl Jit {
                 method_rid: rid,
                 detail: e.to_string(),
             })?;
-            let sig = body_signature(&jit.module, &body);
+            let sig = body_signature(&body);
             let fid = jit
                 .module
                 .declare_function(&format!("m{rid}"), Linkage::Local, &sig)
@@ -1070,7 +1076,7 @@ impl Jit {
             method_rid: rid,
             detail: e.to_string(),
         })?;
-        self.ctx.func.signature = body_signature(&self.module, &body);
+        self.ctx.func.signature = body_signature(&body);
         if let Err(detail) = translate::translate_body(
             &mut self.module,
             zm,
@@ -1357,7 +1363,7 @@ impl Jit {
                 detail: "OSR run-to-end entry does not support an Any result".into(),
             });
         }
-        let mut signature = body_signature(&self.module, &body);
+        let mut signature = body_signature(&body);
         signature.params.clear();
         for &kind in &local_kinds {
             for _ in 0..any_abi::abi_word_count(kind) {
@@ -2007,49 +2013,43 @@ impl Jit {
                 found: sig.param_kinds.len(),
             });
         }
-        let id = self.func_ids[&method_rid];
-        let ptr = self.module.get_finalized_function(id);
+        // Enter through the method's shim, which keeps the host C convention (the
+        // body itself uses the managed convention and is never called from Rust).
+        // The shim returns one packed word: float bits, or an integer already
+        // sign/zero-extended to 64 bits.
+        let shim_id = *self
+            .shim_ids
+            .get(&method_rid)
+            .ok_or(JitError::Ineligible(method_rid))?;
+        let ptr = self.module.get_finalized_function(shim_id);
 
         // Publish the finalized stack-map registry for the complete native
         // entry call. This keeps direct JIT entry points on the same precise
         // GC boundary as packed calls when a runtime safepoint is reached.
         let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
 
-        // Transmute the entry point to a nullary fn of its concrete return type,
-        // then box the native result into a kind-tagged RetVal.
+        // A nullary entry reads no arguments, so the argument pointer is never
+        // dereferenced.
+        let f: extern "C" fn(*const u64) -> u64 = unsafe { std::mem::transmute(ptr) };
+        let packed = match sig.returns {
+            Some(JitKind::Other | JitKind::Array | JitKind::Function) => {
+                return Err(JitError::Ineligible(method_rid))
+            }
+            _ => f(std::ptr::null()),
+        };
         use zun_il::NumKind::*;
-        unsafe {
-            Ok(match sig.returns {
-                None => {
-                    let f: extern "C" fn() = std::mem::transmute(ptr);
-                    f();
-                    RetVal::Void
-                }
-                Some(JitKind::Bool) => {
-                    let f: extern "C" fn() -> i32 = std::mem::transmute(ptr);
-                    RetVal::Bool(f() != 0)
-                }
-                Some(JitKind::Num(F64)) => {
-                    let f: extern "C" fn() -> f64 = std::mem::transmute(ptr);
-                    RetVal::Float(f())
-                }
-                Some(JitKind::Num(F32)) => {
-                    let f: extern "C" fn() -> f32 = std::mem::transmute(ptr);
-                    RetVal::Float(f() as f64)
-                }
-                Some(JitKind::Num(k)) => {
-                    let (bits, signed) = k.int_parts().unwrap();
-                    RetVal::Int(read_int(ptr, bits, signed))
-                }
-                Some(JitKind::Object) | Some(JitKind::String) => {
-                    let f: extern "C" fn() -> i64 = std::mem::transmute(ptr);
-                    RetVal::Int(f())
-                }
-                Some(JitKind::Other) => return Err(JitError::Ineligible(method_rid)),
-                Some(JitKind::Array) => return Err(JitError::Ineligible(method_rid)),
-                Some(JitKind::Function) => return Err(JitError::Ineligible(method_rid)),
-            })
-        }
+        Ok(match sig.returns {
+            None => RetVal::Void,
+            Some(JitKind::Bool) => RetVal::Bool(packed as u32 != 0),
+            Some(JitKind::Num(F64)) => RetVal::Float(f64::from_bits(packed)),
+            Some(JitKind::Num(F32)) => RetVal::Float(f32::from_bits(packed as u32) as f64),
+            Some(JitKind::Num(_)) | Some(JitKind::Object) | Some(JitKind::String) => {
+                RetVal::Int(packed as i64)
+            }
+            Some(JitKind::Other | JitKind::Array | JitKind::Function) => {
+                return Err(JitError::Ineligible(method_rid))
+            }
+        })
     }
 
     /// Call a zero-argument entry point with an explicitly registered managed
@@ -2153,14 +2153,16 @@ pub fn compile_object_for_target(
             method_rid: rid,
             detail: e.to_string(),
         })?;
-        let sig = body_signature(&module, &body);
-        let linkage = if zm.entry_point.is_some_and(|token| token.rid() == rid) {
-            Linkage::Export
+        let sig = body_signature(&body);
+        // The entry point's body keeps the managed convention; the exported `m<rid>`
+        // symbol the launcher calls is a C-convention wrapper defined below.
+        let name = if zm.entry_point.is_some_and(|token| token.rid() == rid) {
+            format!("m{rid}_body")
         } else {
-            Linkage::Local
+            format!("m{rid}")
         };
         let fid = module
-            .declare_function(&format!("m{rid}"), linkage, &sig)
+            .declare_function(&name, Linkage::Local, &sig)
             .map_err(|e| JitError::Module(e.to_string()))?;
         func_ids.insert(rid, fid);
     }
@@ -2174,7 +2176,7 @@ pub fn compile_object_for_target(
             method_rid: rid,
             detail: e.to_string(),
         })?;
-        ctx.func.signature = body_signature(&module, &body);
+        ctx.func.signature = body_signature(&body);
         translate::translate_body(
             &mut module,
             zm,
@@ -2203,6 +2205,29 @@ pub fn compile_object_for_target(
                 method_rid: rid,
                 detail: e.to_string(),
             })?;
+    }
+    if let Some(entry) = zm.entry_point {
+        let rid = entry.rid();
+        let body = read_body(
+            &zm.code,
+            zm.tables.method_defs[rid as usize - 1].body_offset,
+        )
+        .map_err(|e| JitError::Compile {
+            method_rid: rid,
+            detail: e.to_string(),
+        })?;
+        shim::define_c_export(
+            &mut module,
+            &mut ctx,
+            &mut fb_ctx,
+            &format!("m{rid}"),
+            func_ids[&rid],
+            &body_signature(&body),
+        )
+        .map_err(|detail| JitError::Compile {
+            method_rid: rid,
+            detail,
+        })?;
     }
     module
         .finish()
@@ -2278,38 +2303,15 @@ pub fn compile_metadata_object_for_target(
     object.write().map_err(|e| JitError::Module(e.to_string()))
 }
 
-/// Read a nullary integer-returning entry point, sign/zero-extending to i64.
-///
-/// # Safety
-/// `ptr` must be a finalized nullary function returning an integer of the given
-/// width and signedness.
-#[allow(clippy::missing_transmute_annotations)] // the ptr source type is `*const u8` in every arm
-unsafe fn read_int(ptr: *const u8, bits: u8, signed: bool) -> i64 {
-    unsafe {
-        match bits {
-            8 if signed => (std::mem::transmute::<_, extern "C" fn() -> i8>(ptr))() as i64,
-            8 => (std::mem::transmute::<_, extern "C" fn() -> u8>(ptr))() as i64,
-            16 if signed => (std::mem::transmute::<_, extern "C" fn() -> i16>(ptr))() as i64,
-            16 => (std::mem::transmute::<_, extern "C" fn() -> u16>(ptr))() as i64,
-            32 if signed => (std::mem::transmute::<_, extern "C" fn() -> i32>(ptr))() as i64,
-            32 => (std::mem::transmute::<_, extern "C" fn() -> u32>(ptr))() as i64,
-            _ if signed => (std::mem::transmute::<_, extern "C" fn() -> i64>(ptr))(),
-            _ => (std::mem::transmute::<_, extern "C" fn() -> u64>(ptr))() as i64,
-        }
-    }
-}
-
 /// Build a method's Cranelift signature from its recorded value-type codes: one
 /// parameter per leading local kind, and a result when it returns a value.
 ///
-/// It uses the host's native (C) calling convention so entry points are callable
-/// through `extern "C"` function pointers and calls between compiled methods
-/// match. Switching managed calls to `CallConv::Tail` is a later refinement.
-fn body_signature<M: ClifModule>(
-    module: &M,
-    body: &zun_module::MethodBody<'_>,
-) -> cranelift_codegen::ir::Signature {
-    let mut sig = cranelift_codegen::ir::Signature::new(module.isa().default_call_conv());
+/// Managed bodies and managed-to-managed calls use [`MANAGED_CALL_CONV`]. The host
+/// never calls a body through a pointer: it enters through a shim (see `shim.rs`)
+/// that keeps the host's native (C) convention, and every `zun_jit_*` thunk is
+/// imported with the ISA default convention.
+fn body_signature(body: &zun_module::MethodBody<'_>) -> cranelift_codegen::ir::Signature {
+    let mut sig = cranelift_codegen::ir::Signature::new(MANAGED_CALL_CONV);
     for &k in &body.local_kinds[..body.param_count as usize] {
         let kind = JitKind::from_byte(k);
         if kind == JitKind::Other {

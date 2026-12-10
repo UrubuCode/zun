@@ -37,7 +37,7 @@ impl Translator<'_> {
             let fid = if let Some(&fid) = builtin_ids.get(helper_name) {
                 fid
             } else {
-                let mut sig = Signature::new(self.builder.func.signature.call_conv);
+                let mut sig = Signature::new(self.module.isa().default_call_conv());
                 sig.params.push(AbiParam::new(types::I64));
                 sig.returns.push(AbiParam::new(types::I32));
                 let fid = self
@@ -182,7 +182,7 @@ impl Translator<'_> {
         let fid = if let Some(&fid) = builtin_ids.get(name) {
             fid
         } else {
-            let mut sig = Signature::new(self.builder.func.signature.call_conv);
+            let mut sig = Signature::new(self.module.isa().default_call_conv());
             for arg_type in arg_types {
                 sig.params.push(AbiParam::new(arg_type));
             }

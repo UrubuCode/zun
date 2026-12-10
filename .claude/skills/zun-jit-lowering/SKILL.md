@@ -76,10 +76,10 @@ uncached `*_fref`.
   allocation slow path, the bridge exceptional exit.
 - **`MemFlags::trusted()`** only for stack slots and runtime structures known to
   be valid. Tag alias regions only when non-aliasing is guaranteed.
-- **Managed functions use `CallConv::Tail`**; `SystemV`/`WindowsFastcall` only at
-  the native boundary. This is not yet adopted (see known drift); do not introduce
-  a third convention, and keep any new managed-call code in one place so the
-  switch stays a single change.
+- **Managed functions use `CallConv::Tail`** (`crate::MANAGED_CALL_CONV`);
+  `SystemV`/`WindowsFastcall` only at the native boundary: entry shims and
+  `zun_jit_*` thunk imports (`self.module.isa().default_call_conv()`). Never derive a
+  thunk's convention from `self.builder.func.signature.call_conv`, which is Tail now.
 - **ISA flags**: `preserve_frame_pointers`, `use_egraphs`,
   `enable_alias_analysis`. The JIT constructor and the AOT object path set flags
   separately; change both.
