@@ -89,7 +89,7 @@ fn fixture_valid_any_box_and_unbox() {
     let code = asm(&[
         Instruction::new(Opcode::ConstI32, Operand::Imm32(7)),
         Instruction::simple(Opcode::BoxAny),
-        Instruction::simple(Opcode::UnboxAny),
+        Instruction::new(Opcode::UnboxAny, Operand::Imm32(255)),
         Instruction::simple(Opcode::Pop),
         Instruction::simple(Opcode::Ret),
     ]);
@@ -497,7 +497,7 @@ fn fixture_valid_dynamic_property_access() {
         Instruction::new(Opcode::StoreDynamic, Operand::StringRef(0)),
         Instruction::simple(Opcode::Pop),
         Instruction::new(Opcode::LoadDynamic, Operand::StringRef(0)),
-        Instruction::simple(Opcode::UnboxAny),
+        Instruction::new(Opcode::UnboxAny, Operand::Imm32(255)),
         Instruction::simple(Opcode::Pop),
         Instruction::simple(Opcode::Ret),
     ]);
@@ -550,7 +550,7 @@ fn fixture_valid_dynamic_value_access() {
         Instruction::simple(Opcode::Pop),
         Instruction::new(Opcode::ConstStr, Operand::StringRef(0)),
         Instruction::simple(Opcode::LoadDynamicValue),
-        Instruction::simple(Opcode::UnboxAny),
+        Instruction::new(Opcode::UnboxAny, Operand::Imm32(255)),
         Instruction::simple(Opcode::Pop),
         Instruction::simple(Opcode::Ret),
     ]);
@@ -1132,6 +1132,47 @@ fn fixture_invalid_const_null_kind() {
         check(&code, VOID).unwrap_err().kind,
         ErrorKind::InvalidNullKind(2)
     );
+}
+
+#[test]
+fn fixture_valid_unbox_any_kinds() {
+    for kind in [
+        zun_il::JitKind::Other,
+        zun_il::JitKind::Bool,
+        zun_il::JitKind::Object,
+        zun_il::JitKind::String,
+        zun_il::JitKind::Array,
+        zun_il::JitKind::Function,
+        zun_il::JitKind::Num(zun_il::NumKind::F64),
+        zun_il::JitKind::Num(zun_il::NumKind::I32),
+    ] {
+        let code = asm(&[
+            Instruction::new(Opcode::ConstI32, Operand::Imm32(7)),
+            Instruction::simple(Opcode::BoxAny),
+            Instruction::new(Opcode::UnboxAny, Operand::Imm32(i32::from(kind.to_byte()))),
+            Instruction::simple(Opcode::Pop),
+            Instruction::simple(Opcode::Ret),
+        ]);
+        assert_eq!(check(&code, VOID), Ok(()), "{kind:?}");
+    }
+}
+
+#[test]
+fn fixture_invalid_unbox_any_kind() {
+    // 14 is reserved for the interpreter's `FIELD_ANY` code, 99 and 256 are no kind.
+    for imm in [14, 99, 256, -1] {
+        let code = asm(&[
+            Instruction::new(Opcode::ConstI32, Operand::Imm32(7)),
+            Instruction::simple(Opcode::BoxAny),
+            Instruction::new(Opcode::UnboxAny, Operand::Imm32(imm)),
+            Instruction::simple(Opcode::Pop),
+            Instruction::simple(Opcode::Ret),
+        ]);
+        assert_eq!(
+            check(&code, VOID).unwrap_err().kind,
+            ErrorKind::InvalidJitKind(imm)
+        );
+    }
 }
 
 mod signature_gate {

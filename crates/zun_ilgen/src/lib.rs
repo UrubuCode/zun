@@ -30,7 +30,7 @@ use zun_sema::hir::{
 
 #[path = "helpers.rs"]
 mod helpers;
-use helpers::{field_kind_byte, int_or_float, jitkind_byte};
+use helpers::{field_kind_byte, int_or_float, jitkind_byte, unbox_kind_byte};
 
 /// `zun:math` natives the machine can perform in a single instruction, and the
 /// ZIL opcode that replaces the call (PLAN.md §3, criterion (d)).

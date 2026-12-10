@@ -1041,6 +1041,93 @@ mod tests {
         answer.parse::<i64>().map_or_else(|_| answer.to_string(), |n| (n + 1).to_string())
     }
 
+    /// Like `tier0_and_jit`, but reports how many closure methods (`<closure@...>`) the
+    /// JIT run compiled as a whole, next to the OSR transfers.
+    fn tier0_and_jit_closures(
+        src: &str,
+    ) -> ((Vec<String>, Option<String>), (Vec<String>, Option<String>), usize, u64) {
+        let module = zun_compiler::compile_with_oxc(src, true).expect("compiles");
+        let loaded = crate::load(&module.write()).expect("loads");
+        let outcome = |out: CaptureOutput, result: Result<Value, RunError>| {
+            (out.lines, result.err().map(|e| mask_addresses(e.to_string())))
+        };
+        let mut plain = CaptureOutput::default();
+        let plain_result = zun_interp::run_with(&loaded, &mut plain, None);
+        let plain = outcome(plain, plain_result.map(|_| Value::Void));
+        let closures: Vec<u32> = loaded
+            .tables
+            .method_defs
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| loaded.strings.get(m.name).starts_with("<closure@"))
+            .map(|(i, _)| i as u32 + 1)
+            .collect();
+        assert!(!closures.is_empty(), "the program must contain a closure");
+        let jit = unsafe { zun_codegen::Jit::new_bridged(&loaded, bridge_config()) }.unwrap();
+        let hook = crate::JitHook::with_threshold(jit, &loaded, 2);
+        let mut out = CaptureOutput::default();
+        let result = {
+            let _bridge = BridgeScope::enter(&loaded, None, &mut out);
+            zun_interp::run_with(&loaded, &mut out, Some(&hook))
+        };
+        let jitted = outcome(out, result.map(|_| Value::Void));
+        let defined = closures.iter().filter(|&&rid| hook.jit_is_defined(rid)).count();
+        (plain, jitted, defined, hook.osr_transfers())
+    }
+
+    /// A closure capturing a module-level variable of each kind (a number, a string, an
+    /// object, an array, a boolean) and using each in a hot loop agrees with Tier 0, once
+    /// with every capture read-only (by value) and once with every one reassigned
+    /// elsewhere (so each travels through a shared cell). Only the numeric captures can
+    /// reach Tier 1 (`unbox.any` of a bool, string, object or array is refused: Tier 0's
+    /// mismatch error comes from the consumer, which needs a deopt), so a second closure
+    /// capturing only numbers must be compiled (whole method or OSR).
+    #[test]
+    fn closures_capturing_every_kind_match_tier0_and_numeric_ones_reach_tier1() {
+        for (shape, writes, numeric_writes) in [
+            ("by value", "", ""),
+            (
+                "by cell",
+                "n = n + 1; s = s + 'd'; o = new B(); arr = [1, 2, 3, 4]; flag = !flag; flag = !flag; m = m + 1;",
+                "n = n + 1; m = m + 1;",
+            ),
+        ] {
+            let mixed = format!(
+                "class B {{ v: number = 2; }}\n\
+                 let n = 3; let s = 'abc'; let o = new B(); let arr = [1, 2, 3]; let flag = true; let m = 5;\n\
+                 function make(): () => number {{ return (): number => {{ let t = 0; \
+                   for (let i = 0; i < 3000; i++) {{ t += n; t += s.length; t += o.v; t += arr.length; if (flag) {{ t += 1; }} }} \
+                   return t; }}; }}\n\
+                 const f = make();\n\
+                 for (let r = 0; r < 4; r++) {{ console.log(f()); }}\n\
+                 {writes}\n\
+                 for (let r = 0; r < 3; r++) {{ console.log(f()); }}"
+            );
+            let (plain, jitted, _, _) = tier0_and_jit_closures(&mixed);
+            assert_eq!(plain.1, None, "{shape} mixed: {plain:?}");
+            assert_eq!(plain.0.len(), 7, "{shape} mixed: {plain:?}");
+            assert_eq!(plain, jitted, "{shape} mixed");
+
+            let numeric = format!(
+                "let n = 3; let m = 5;\n\
+                 function make(): () => number {{ return (): number => {{ let t = 0; \
+                   for (let i = 0; i < 3000; i++) {{ t += n; t += m; }} return t; }}; }}\n\
+                 const f = make();\n\
+                 for (let r = 0; r < 4; r++) {{ console.log(f()); }}\n\
+                 {numeric_writes}\n\
+                 for (let r = 0; r < 3; r++) {{ console.log(f()); }}"
+            );
+            let (plain, jitted, defined, osr) = tier0_and_jit_closures(&numeric);
+            assert_eq!(plain.1, None, "{shape} numeric: {plain:?}");
+            assert_eq!(plain.0.len(), 7, "{shape} numeric: {plain:?}");
+            assert!(
+                defined > 0 || osr > 0,
+                "{shape}: the numeric closure must reach Tier 1 (defined {defined}, osr {osr})"
+            );
+            assert_eq!(plain, jitted, "{shape} numeric");
+        }
+    }
+
     const TAGS: &[(&str, &str)] = &[
         ("float", "(2.5 as any)"),
         ("int", "(ii as any)"),

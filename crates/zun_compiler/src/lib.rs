@@ -407,7 +407,9 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // Version 2: method signatures are real blobs (`zun_il::MethodSig`); a version-1
 // cache stores the legacy one-byte `R` rest marker, which the runtime no longer
 // recognizes, so it must be rejected rather than load with rest calls broken.
-const PRELUDE_CACHE_VERSION: u16 = 2;
+// Version 3: `unbox.any` carries a `JitKind` operand; a version-2 cache encodes it
+// without one and would mis-decode.
+const PRELUDE_CACHE_VERSION: u16 = 3;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {

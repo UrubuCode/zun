@@ -245,8 +245,13 @@ define_opcodes! {
     CallBuiltin = 0x75, Imm32, "call.builtin", StackEffect::Call;
     /// Box a typed value into the dynamic Any representation.
     BoxAny = 0x76, None, "box.any", StackEffect::Fixed { pops: 1, pushes: 1 };
-    /// Unbox an Any value, rejecting a mismatched dynamic tag at runtime.
-    UnboxAny = 0x77, None, "unbox.any", StackEffect::Fixed { pops: 1, pushes: 1 };
+    /// Unbox an Any value. The `Imm32` operand is the [`crate::JitKind`] byte
+    /// (`JitKind::to_byte`) of the unboxed value, or `JitKind::Other` (255) when the
+    /// producer does not know it. Tier 0 ignores it (its stack is tagged); Tier 1 types
+    /// its slot with it, coercing a number as Tier 0's `conv` does, keeping the `any`
+    /// for `Other`, and declining to lower the kinds whose mismatch it cannot answer
+    /// the way Tier 0 does.
+    UnboxAny = 0x77, Imm32, "unbox.any", StackEffect::Fixed { pops: 1, pushes: 1 };
     /// Allocate an object backed by a dynamic property dictionary.
     NewDynamic = 0x78, None, "new.dynamic", StackEffect::Fixed { pops: 0, pushes: 1 };
     /// Load the per-realm global singleton.

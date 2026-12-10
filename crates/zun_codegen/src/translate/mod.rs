@@ -754,6 +754,11 @@ impl Translator<'_> {
                 Opcode::Conv => {
                     let target = NumKind::from_imm(imm32(&instr.operand)).ok_or("bad conv kind")?;
                     let (v, from) = stack.pop().ok_or("stack underflow")?;
+                    if from == JitKind::Other {
+                        // An `any` has no machine value to convert: `unbox.any` carries the
+                        // kind that makes it one.
+                        return Err("conv of an any value".into());
+                    }
                     let out = self.convert(v, from, JitKind::Num(target));
                     stack.push((out, JitKind::Num(target)));
                 }
@@ -927,7 +932,7 @@ impl Translator<'_> {
                 Opcode::NewObj => self.op_new_obj(instr, &mut stack)?,
                 Opcode::ArrayLength => self.op_array_length(&mut stack)?,
                 Opcode::NewArray => self.op_new_array(&mut stack)?,
-                Opcode::UnboxAny => self.op_unbox_any(&mut stack, instrs.get(i + 1))?,
+                Opcode::UnboxAny => self.op_unbox_any(instr, instrs.get(i + 1), &mut stack)?,
                 Opcode::CastClass => self.op_cast_class(&mut stack)?,
                 Opcode::BoxAny => self.op_box_any(&mut stack)?,
                 Opcode::LoadArray => {

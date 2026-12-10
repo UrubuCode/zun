@@ -1059,6 +1059,14 @@ fn pushes_function(
     }
 }
 
+/// The `JitKind` an `unbox.any` instruction declares for its result, when `instr` is one.
+fn unbox_any_kind(instr: &zun_il::Instruction) -> Option<JitKind> {
+    match (instr.opcode, instr.operand) {
+        (Opcode::UnboxAny, Operand::Imm32(imm)) => u8::try_from(imm).ok().map(JitKind::from_byte),
+        _ => None,
+    }
+}
+
 /// Whether instruction `instr` pushes a class reference (an `Object`-kind value).
 fn pushes_object(
     module: &Module,
@@ -1238,12 +1246,12 @@ fn producer_of(
     None
 }
 
-/// Each `unbox.any` is lowered by looking at what consumes its result (the
-/// static kind is not in the instruction): `conv` or a branch (truthiness). A bare
-/// `ret` / `stloc` hands the unboxed value on unchanged, which a typed slot cannot
-/// represent, and any other consumer needs a coercion or a throw (`castclass`)
-/// that has no inline form yet.
-/// Mirrors `translate::any::unbox_use`.
+/// An `unbox.any` whose operand says `Other` (the producer did not know the kind)
+/// keeps the `any`, which only a branch reads the same way Tier 0 does (a typed slot
+/// cannot hold what the tag unboxes to, e.g. a function cell becomes a function
+/// value). A typed operand (`Num`, `Bool`, `String`, `Object`, `Array`) needs no
+/// consumer rule: the kind comes from the instruction. Mirrors
+/// `translate::any::op_unbox_any`.
 fn unbox_any_use_rejection(
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
@@ -1255,18 +1263,31 @@ fn unbox_any_use_rejection(
         if instr.opcode != Opcode::UnboxAny || !within.contains(&here) {
             continue;
         }
-        let ok = instrs.get(i + 1).is_some_and(|next| match (next.opcode, next.operand) {
-            (Opcode::Conv, Operand::Imm32(imm)) => zun_il::NumKind::from_imm(imm).is_some(),
-            (Opcode::BranchTrue | Opcode::BranchFalse, _) => true,
-            _ => false,
-        });
-        if !ok {
-            let consumer = instrs
-                .get(i + 1)
-                .map_or("nothing".to_string(), |next| format!("{:?}", next.opcode));
-            return Some(format!(
-                "unbox.any consumed by {consumer}, not a conv or a branch at {here:#06x}"
-            ));
+        match unbox_any_kind(instr) {
+            Some(JitKind::Bool | JitKind::String | JitKind::Object | JitKind::Array | JitKind::Function) => {
+                // The mismatch is reachable (a `string` parameter reached through an `any`
+                // call can hold an `Int`) and Tier 0 fails in the consumer, so matching it
+                // would need a deopt the engine does not have. Mirrors `op_unbox_any`.
+                return Some(format!(
+                    "unbox.any of a {:?} value has no lowered form at {here:#06x}",
+                    unbox_any_kind(instr).expect("matched")
+                ));
+            }
+            Some(JitKind::Other) => {
+                let ok = instrs
+                    .get(i + 1)
+                    .is_some_and(|next| matches!(next.opcode, Opcode::BranchTrue | Opcode::BranchFalse));
+                if !ok {
+                    let consumer = instrs
+                        .get(i + 1)
+                        .map_or("nothing".to_string(), |next| format!("{:?}", next.opcode));
+                    return Some(format!(
+                        "unbox.any of an unknown kind consumed by {consumer}, not a branch at {here:#06x}"
+                    ));
+                }
+            }
+            Some(_) => {}
+            None => return Some(format!("unbox.any without a kind operand at {here:#06x}")),
         }
     }
     None
@@ -1287,6 +1308,9 @@ fn produces_scalar(
             .local_kinds
             .get(slot as usize)
             .is_some_and(|&kind| scalar_kind(kind)),
+        (Opcode::UnboxAny, _) => {
+            matches!(unbox_any_kind(instr), Some(JitKind::Num(_)))
+        }
         (Opcode::LoadField | Opcode::LoadStatic, Operand::Token(token)) => module
             .tables
             .field_defs

@@ -22,7 +22,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             ExprKind::Local(slot) => {
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(*slot)));
             }
-            ExprKind::CellLoad { slot } => self.lower_cell_load(slot),
+            ExprKind::CellLoad { slot } => self.lower_cell_load(slot, e.ty),
             ExprKind::CellRef { slot } => {
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(*slot)));
             }

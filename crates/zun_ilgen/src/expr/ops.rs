@@ -220,7 +220,9 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     Operand::Token(Token::new(TableKind::TypeDef, index + 1)),
                 ));
             } else {
-                self.emit(Instruction::simple(Opcode::UnboxAny));
+                // Only a numeric target is typed: `unbox.any; conv` is the checked form Tier 1
+                // already lowers. `as string` / `as boolean` stay `any` (Tier 0 only).
+                self.emit_unbox_any(numkind_of(e.ty).map(|_| e.ty));
             }
         } else {
             self.expr(value);

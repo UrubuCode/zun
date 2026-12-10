@@ -316,61 +316,58 @@ impl Translator<'_> {
         Ok(any)
     }
 
-    /// `unbox.any`. The result's static kind is only known from its use, so the
-    /// translator reads the instruction after it:
+    /// `unbox.any <kind>`. The operand is the `JitKind` byte of the result, recorded by
+    /// the producer from the static type:
     ///
-    /// - `conv f64`: a number. `Int` converts, `Float` is its bits, `undefined`
-    ///   is `NaN` (all as Tier 0's `convert`); every other tag runs ToNumber in the
+    /// - a number: `Int` converts, `Float` is its bits, `undefined` is `NaN` (all as
+    ///   Tier 0's `convert`); every other tag runs ToNumber in the
     ///   `zun_jit_any_to_number` thunk, as Tier 0 does.
-    /// - `ret` / `stloc` into a scalar slot, `brtrue` / `brfalse`: see
-    ///   [`UnboxUse`].
+    /// - `Other`: the producer did not know the kind. Tier 0 hands on whatever the tag
+    ///   unboxes to (an `Object` tag may be a function cell, which becomes a function
+    ///   value), which a typed slot cannot represent, so the `any` is only kept for the
+    ///   one consumer that reads it the same either way: a branch (truthiness).
+    /// - `Bool`, `String`, `Object`, `Array`, `Function`: refused. The mismatch is
+    ///   reachable (a `string` parameter reached through an `any` call can hold an
+    ///   `Int`), and Tier 0 passes the value on and fails in the *consumer* (for
+    ///   example `length: expected a string`). Matching that needs a deopt back to
+    ///   Tier 0, which the engine does not have; a tag check here would raise a
+    ///   different error.
     ///
     /// A non-`any` operand passes through (Tier 0 pushes it as is).
     pub(crate) fn op_unbox_any(
         &mut self,
-        stack: &mut Vec<Slot>,
+        instr: &zun_il::Instruction,
         next: Option<&zun_il::Instruction>,
+        stack: &mut Vec<Slot>,
     ) -> Result<(), String> {
         let slot = stack.pop().ok_or("stack underflow")?;
         if slot.1 != JitKind::Other {
             stack.push(slot);
             return Ok(());
         }
-        let any = self.any_of(slot)?;
-        match self.unbox_use(next)? {
-            UnboxUse::Num(target) => {
+        let Operand::Imm32(imm) = instr.operand else {
+            return Err("unbox.any without a kind operand".into());
+        };
+        let kind = u8::try_from(imm)
+            .map(JitKind::from_byte)
+            .map_err(|_| format!("unbox.any kind {imm} is not a JitKind"))?;
+        match kind {
+            JitKind::Other => match next.map(|n| n.opcode) {
+                Some(Opcode::BranchTrue | Opcode::BranchFalse) => stack.push(slot),
+                other => {
+                    return Err(format!(
+                        "unbox.any of an unknown kind consumed by {other:?}, not a branch"
+                    ))
+                }
+            },
+            JitKind::Num(target) => {
+                let any = self.any_of(slot)?;
                 let value = self.any_to_num(any, target);
                 stack.push((value, JitKind::Num(target)));
             }
-            UnboxUse::Truthiness => {
-                // `brtrue`/`brfalse` run `is_truthy`, which unboxes first, so the
-                // `any` itself is the operand.
-                stack.push(slot);
-            }
+            other => return Err(format!("unbox.any of a {other:?} value is not lowered")),
         }
         Ok(())
-    }
-
-    /// What the instruction after an `unbox.any` does with its result.
-    pub(crate) fn unbox_use(
-        &self,
-        next: Option<&zun_il::Instruction>,
-    ) -> Result<UnboxUse, String> {
-        let Some(next) = next else {
-            return Err("unbox.any is the last instruction".into());
-        };
-        match (next.opcode, next.operand) {
-            (Opcode::Conv, Operand::Imm32(imm)) if NumKind::from_imm(imm).is_some() => {
-                Ok(UnboxUse::Num(NumKind::from_imm(imm).expect("checked")))
-            }
-            (Opcode::BranchTrue | Opcode::BranchFalse, _) => Ok(UnboxUse::Truthiness),
-            // A bare `unbox.any; ret` / `stloc` hands the unboxed value on unchanged (no
-            // conversion, no check), which a typed slot cannot represent: not lowered.
-            _ => Err(format!(
-                "unbox.any followed by {:?} has no lowered form",
-                next.opcode
-            )),
-        }
     }
 
     /// The cold arm of `unbox.any; conv`: every tag the inline arms do not handle
@@ -834,13 +831,6 @@ impl Translator<'_> {
         self.push_any(stack, any);
         Ok(())
     }
-}
-
-/// How the result of an `unbox.any` is consumed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UnboxUse {
-    Num(NumKind),
-    Truthiness,
 }
 
 /// Convert an integer or bool scalar to the `i64` an `Any::int` carries (sign or

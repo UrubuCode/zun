@@ -61,13 +61,16 @@ use zun_metadata::{BlobHeap, StringHeap, Tables, Token};
 pub const MAGIC: [u8; 4] = *b"ZUNM";
 /// Current format major version. Bump only on breaking layout changes.
 ///
+/// 3: `unbox.any` carries a `JitKind` byte as an `Imm32` operand, so it is five bytes
+/// wide where a major-2 module encoded it in one.
+///
 /// 2: `const.null` carries a `NullKind` immediate, so it is five bytes wide
 /// where a major-1 module encoded it in one. A major-1 code section cannot be
 /// decoded under this version, so the loader rejects it outright rather than
 /// mis-reading the instruction stream.
-pub const FORMAT_MAJOR: u16 = 2;
+pub const FORMAT_MAJOR: u16 = 3;
 /// Oldest format major version this build can read.
-pub const FORMAT_MIN_MAJOR: u16 = 2;
+pub const FORMAT_MIN_MAJOR: u16 = 3;
 /// Current format minor version. Bump on backward-compatible additions.
 pub const FORMAT_MINOR: u16 = 0;
 

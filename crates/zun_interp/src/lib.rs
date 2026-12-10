@@ -765,6 +765,8 @@ impl Interp<'_> {
                     }
                 }
                 Opcode::UnboxAny => {
+                    // The `Imm32` operand is the JitKind byte Tier 1 types its slot with; this
+                    // tier's stack is tagged, so it is decoded and deliberately ignored.
                     let value = pop(stack)?;
                     if let Value::Any(any) = value {
                         let value =

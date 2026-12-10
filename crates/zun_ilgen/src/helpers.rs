@@ -73,3 +73,26 @@ pub(crate) fn field_kind_byte(ty: Ty) -> u8 {
         _ => jitkind_byte(ty),
     }
 }
+
+/// The `JitKind` byte an `unbox.any` carries for a result of static type `ty`.
+///
+/// The byte records the static type whether or not Tier 1 can lower that kind today
+/// (it lowers only numbers; see `op_unbox_any`), because the point is that the IL says
+/// what sema proved. Only kinds whose carrier tag is unambiguous are named: a number
+/// (`Int`/`Float`), a boolean (`Bool`), a string (`String`), a class instance or an
+/// array (`Object`, or `Null` for a null reference). Everything else stays `Other`,
+/// which means "the producer does not know": a function value (it never boxes to an
+/// `Any`, and an `Object` tag may be its cell), the other collection types, `any`,
+/// unions and the rest.
+pub(crate) fn unbox_kind_byte(ty: Ty) -> u8 {
+    use zun_il::JitKind;
+    let kind = match numkind_of(ty) {
+        Some(n) => JitKind::Num(n),
+        None if ty == Ty::Boolean => JitKind::Bool,
+        None if ty == Ty::String => JitKind::String,
+        None if matches!(ty, Ty::Instance(_)) => JitKind::Object,
+        None if ty == Ty::Array => JitKind::Array,
+        None => JitKind::Other,
+    };
+    kind.to_byte()
+}

@@ -79,6 +79,8 @@ pub enum ErrorKind {
     /// A `const.null` immediate is not a `NullKind` (`0` = class reference,
     /// `1` = `any`).
     InvalidNullKind(i32),
+    /// An `unbox.any` immediate is not a `JitKind` byte (`JitKind::to_byte`).
+    InvalidJitKind(i32),
     /// The method's signature blob does not decode.
     MalformedSignature(zun_il::SigError),
     /// The method's signature blob decodes but contradicts its body frame.
@@ -411,6 +413,25 @@ fn verify_stack(
                 return Err(VerifyError {
                     offset: instr.offset,
                     kind: ErrorKind::InvalidNullKind(imm),
+                });
+            }
+        }
+
+        // Validate the `unbox.any` kind immediate: it must be a byte `JitKind::to_byte`
+        // can produce, or a module could claim a kind Tier 1 would silently read as `Other`.
+        if instr.opcode == Opcode::UnboxAny {
+            let Operand::Imm32(imm) = instr.operand else {
+                return Err(VerifyError {
+                    offset: instr.offset,
+                    kind: ErrorKind::BadEncoding,
+                });
+            };
+            let valid = u8::try_from(imm)
+                .is_ok_and(|byte| zun_il::JitKind::from_byte(byte).to_byte() == byte);
+            if !valid {
+                return Err(VerifyError {
+                    offset: instr.offset,
+                    kind: ErrorKind::InvalidJitKind(imm),
                 });
             }
         }

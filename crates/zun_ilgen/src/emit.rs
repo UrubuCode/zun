@@ -353,6 +353,27 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         }
     }
 
+    /// Emit `unbox.any` whose result has the static type `ty` (`None` when the
+    /// producer does not know it). The operand is the `JitKind` byte Tier 1 gives the
+    /// slot, so it is only ever more specific than `Other` where the carrier's tag is
+    /// certain to match (see [`unbox_kind_byte`]); Tier 0 ignores it.
+    pub(super) fn emit_unbox_any(&mut self, ty: Option<Ty>) {
+        let byte = ty.map_or(zun_il::JitKind::Other.to_byte(), unbox_kind_byte);
+        self.emit(Instruction::new(
+            Opcode::UnboxAny,
+            Operand::Imm32(i32::from(byte)),
+        ));
+    }
+
+    /// Emit `unbox.any` of a closure cell object (always a dynamic object made by
+    /// `new.dynamic`).
+    pub(super) fn emit_unbox_cell(&mut self) {
+        self.emit(Instruction::new(
+            Opcode::UnboxAny,
+            Operand::Imm32(i32::from(zun_il::JitKind::Object.to_byte())),
+        ));
+    }
+
     /// Emit a `conv` to `ty` (used by the `as` operator).
     pub(super) fn emit_conv_to(&mut self, ty: Ty) {
         if let Some(kind) = numkind_of(ty) {

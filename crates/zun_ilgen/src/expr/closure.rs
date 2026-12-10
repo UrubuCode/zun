@@ -17,7 +17,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
     pub(super) fn lower_capture_ref(&mut self, environment_slot: &u16) {
         self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(0)));
         self.emit_dynamic_load(&capture_name(*environment_slot));
-        self.emit(Instruction::simple(Opcode::UnboxAny));
+        self.emit_unbox_cell();
     }
 
     /// Store a value into a closure cell, leaving it on the stack.
@@ -26,7 +26,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         self.expr(value);
         self.emit(Instruction::simple(Opcode::BoxAny));
         self.emit_dynamic_store("$value");
-        self.emit(Instruction::simple(Opcode::UnboxAny));
+        self.emit_unbox_any(Some(value.ty));
     }
 
     /// Build the capture environment and create the closure value.
@@ -77,13 +77,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(0)));
         self.emit_dynamic_load(&capture_name(*environment_slot));
         if *mode == CaptureMode::ByCell {
-            self.emit(Instruction::simple(Opcode::UnboxAny));
+            self.emit_unbox_cell();
             self.emit_dynamic_load("$value");
         }
         // A by-value function capture lives in the function slot and
         // `LoadDynamic` already yields `Value::Function`: no unbox.
         if *mode == CaptureMode::ByCell || !matches!(ty, Ty::Function(_)) {
-            self.emit(Instruction::simple(Opcode::UnboxAny));
+            self.emit_unbox_any(Some(*ty));
         }
     }
 
@@ -97,7 +97,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(0)));
         if *mode == CaptureMode::ByCell {
             self.emit_dynamic_load(&capture_name(*environment_slot));
-            self.emit(Instruction::simple(Opcode::UnboxAny));
+            self.emit_unbox_cell();
         }
         self.expr(value);
         self.emit(Instruction::simple(Opcode::BoxAny));
@@ -106,13 +106,13 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         } else {
             self.emit_dynamic_store(&capture_name(*environment_slot));
         }
-        self.emit(Instruction::simple(Opcode::UnboxAny));
+        self.emit_unbox_any(Some(value.ty));
     }
 
     /// Read the value out of a closure cell.
-    pub(super) fn lower_cell_load(&mut self, slot: &hir::LocalSlot) {
+    pub(super) fn lower_cell_load(&mut self, slot: &hir::LocalSlot, ty: Ty) {
         self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(*slot)));
         self.emit_dynamic_load("$value");
-        self.emit(Instruction::simple(Opcode::UnboxAny));
+        self.emit_unbox_any(Some(ty));
     }
 }

@@ -2082,7 +2082,7 @@ fn executes_dynamic_property_il() {
         Instruction::new(Opcode::StoreDynamic, Operand::StringRef(property.0)),
         Instruction::simple(Opcode::Pop),
         Instruction::new(Opcode::LoadDynamic, Operand::StringRef(property.0)),
-        Instruction::simple(Opcode::UnboxAny),
+        Instruction::new(Opcode::UnboxAny, Operand::Imm32(255)),
         Instruction::simple(Opcode::Ret),
     ] {
         encode(&instruction, &mut code);
