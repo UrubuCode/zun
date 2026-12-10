@@ -409,7 +409,11 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // recognizes, so it must be rejected rather than load with rest calls broken.
 // Version 3: `unbox.any` carries a `JitKind` operand; a version-2 cache encodes it
 // without one and would mis-decode.
-const PRELUDE_CACHE_VERSION: u16 = 3;
+// Version 4: `as <type>` records the proved type in the `unbox.any` operand for every
+// type, not only numeric ones. The cache is keyed on the prelude SOURCE fingerprint
+// alone, so a compiler change that alters the emitted bytes needs a bump or an old
+// cache would keep serving the previous (still valid, less informative) module.
+const PRELUDE_CACHE_VERSION: u16 = 4;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {

@@ -220,9 +220,10 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     Operand::Token(Token::new(TableKind::TypeDef, index + 1)),
                 ));
             } else {
-                // Only a numeric target is typed: `unbox.any; conv` is the checked form Tier 1
-                // already lowers. `as string` / `as boolean` stay `any` (Tier 0 only).
-                self.emit_unbox_any(numkind_of(e.ty).map(|_| e.ty));
+                // Record the type sema proved, whatever it is. Which kinds Tier 1 can lower is
+                // Tier 1's business, not the compiler's: a kind it cannot use is treated there
+                // as an opaque `any` slot, exactly as if the byte were `Other`.
+                self.emit_unbox_any(Some(e.ty));
             }
         } else {
             self.expr(value);

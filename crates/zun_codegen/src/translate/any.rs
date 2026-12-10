@@ -354,46 +354,60 @@ impl Translator<'_> {
         let kind = u8::try_from(imm)
             .map(JitKind::from_byte)
             .map_err(|_| format!("unbox.any kind {imm} is not a JitKind"))?;
-        match kind {
-            JitKind::Other => match next.map(|n| n.opcode) {
-                Some(Opcode::BranchTrue | Opcode::BranchFalse) => stack.push(slot),
-                other => {
-                    return Err(format!(
-                        "unbox.any of an unknown kind consumed by {other:?}, not a branch"
-                    ))
-                }
-            },
-            JitKind::Num(target) => {
-                let any = self.any_of(slot)?;
-                let value = self.any_to_num(any, target);
-                stack.push((value, JitKind::Num(target)));
-            }
-            JitKind::String => {
-                // A tag check is complete for a string: `AnyTag::String` carries the string-table
-                // handle, which is the JIT's `String` representation, the exact inverse of
-                // `box_any`. Every other tag (`Null` and `Void` included) deopts: Tier 0
-                // re-executes this `unbox.any` and fails in the consumer as it always did.
+        // The byte states the type sema proved; what Tier 1 does with it is Tier 1's decision.
+        // `Num` and `String` have a lowering. Every other kind (`Bool`, `Object`, `Array`,
+        // `Function`) has none, and "treat the slot as opaque" is a legitimate answer: it is
+        // exactly what the `Other` byte means, so those kinds take the `Other` path below
+        // instead of refusing the method. Keeping this decision here, and not in the compiler,
+        // is what lets `zun_ilgen` record the proved type unconditionally.
+        let mut kind = kind;
+        if kind == JitKind::String {
+            // The guard needs a loop-region translation (a deopt exit) and no other `any`
+            // operand below it. Without those, or if the exit cannot be described (the
+            // failure leaves the function untouched), the slot is opaque like any other.
+            let guardable = self.osr_exit.is_some() && !stack.iter().any(|s| s.1 == JitKind::Other);
+            if guardable {
+                // A tag check is complete for a string: `AnyTag::String` carries the
+                // string-table handle, which is the JIT's `String` representation, the exact
+                // inverse of `box_any`. Every other tag (`Null` and `Void` included) deopts:
+                // Tier 0 re-executes this `unbox.any` and fails in the consumer as it always
+                // did.
                 //
                 // The deopt site is the state BEFORE this instruction popped anything, so its
                 // operand stack is `stack` plus `slot` back on top. Tier 0 re-executes the
                 // `unbox.any` and pops that operand itself; omitting `slot` would leave it
-                // popping one value too many.
-                //
-                // The reconstructed operand is always `Value::Any`; Tier 0's `UnboxAny`
-                // accepts that form and a raw one alike. Any OTHER `any` slot below it is not
-                // covered by that argument (its consumer is unknown), so it is declined.
-                if stack.iter().any(|s| s.1 == JitKind::Other) {
-                    return Err("unbox.any of a String under another any operand has no deopt encoding".into());
-                }
+                // popping one value too many. The reconstructed operand is always
+                // `Value::Any`; Tier 0's `UnboxAny` accepts that form and a raw one alike.
+                // Any OTHER `any` slot below it is not covered by that argument (its consumer
+                // is unknown), which is why `guardable` excludes it.
                 let any = self.any_of(slot)?;
                 let is_string = zun_core::AnyTag::String as i64;
                 let not_string = self.builder.ins().icmp_imm(IntCC::NotEqual, any.tag, is_string);
                 let mut site = stack.clone();
                 site.push(slot);
-                self.emit_deopt_exit(not_string, pc, &site)?;
-                stack.push((any.bits, JitKind::String));
+                if self.emit_deopt_exit(not_string, pc, &site).is_ok() {
+                    stack.push((any.bits, JitKind::String));
+                    return Ok(());
+                }
             }
-            other => return Err(format!("unbox.any of a {other:?} value is not lowered")),
+            kind = JitKind::Other;
+        }
+        match kind {
+            JitKind::Num(target) => {
+                let any = self.any_of(slot)?;
+                let value = self.any_to_num(any, target);
+                stack.push((value, JitKind::Num(target)));
+            }
+            // `Other`, and every kind with no lowering: the carrier stays an `any`, which the
+            // consumer can only use as a branch condition.
+            _ => match next.map(|n| n.opcode) {
+                Some(Opcode::BranchTrue | Opcode::BranchFalse) => stack.push(slot),
+                other => {
+                    return Err(format!(
+                        "unbox.any of an opaque {kind:?} kind consumed by {other:?}, not a branch"
+                    ))
+                }
+            },
         }
         Ok(())
     }

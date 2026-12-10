@@ -1246,13 +1246,13 @@ fn producer_of(
     None
 }
 
-/// An `unbox.any` whose operand says `Other` (the producer did not know the kind)
-/// keeps the `any`, which only a branch reads the same way Tier 0 does (a typed slot
-/// cannot hold what the tag unboxes to, e.g. a function cell becomes a function
-/// value). A typed operand (`Num`, `Bool`, `String`, `Object`, `Array`) needs no
-/// consumer rule: the kind comes from the instruction. Mirrors
-/// `translate::any::op_unbox_any`. `string_deopt` is true only for the loop-region check, where a
-/// `String` unbox compiles with a deopt guard.
+/// The `unbox.any` kind byte states what sema proved; whether Tier 1 can use it is decided
+/// here and in `translate::any::op_unbox_any`, which this mirrors. `Num` is lowered, and so is
+/// `String` where a deopt exit exists (`string_deopt`, true only for the loop-region check).
+/// Every other kind (`Other`, `Bool`, `Object`, `Array`, `Function`, and `String` without a
+/// deopt exit) is an opaque `any` slot, which only a branch reads the same way Tier 0 does (a
+/// typed slot cannot hold what the tag unboxes to, e.g. a function cell becomes a function
+/// value). The compiler never filters kinds by what Tier 1 lowers.
 fn unbox_any_use_rejection(
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
@@ -1265,20 +1265,20 @@ fn unbox_any_use_rejection(
         if instr.opcode != Opcode::UnboxAny || !within.contains(&here) {
             continue;
         }
-        match unbox_any_kind(instr) {
-            // A loop-region translation guards a `String` unbox with a deopt exit; a
-            // whole-method one has no deopt. Mirrors `op_unbox_any`.
-            Some(JitKind::String) if string_deopt => {}
-            Some(JitKind::Bool | JitKind::String | JitKind::Object | JitKind::Array | JitKind::Function) => {
-                // The mismatch is reachable (a `string` parameter reached through an `any`
-                // call can hold an `Int`) and Tier 0 fails in the consumer, so matching it
-                // would need a deopt the engine does not have. Mirrors `op_unbox_any`.
-                return Some(format!(
-                    "unbox.any of a {:?} value has no lowered form at {here:#06x}",
-                    unbox_any_kind(instr).expect("matched")
-                ));
-            }
-            Some(JitKind::Other) => {
+        let kind = match unbox_any_kind(instr) {
+            Some(kind) => kind,
+            None => return Some(format!("unbox.any without a kind operand at {here:#06x}")),
+        };
+        match kind {
+            // `Num` is lowered unconditionally. A loop-region translation also lowers `String`
+            // with a deopt guard; a whole-method one has no deopt exit. Mirrors `op_unbox_any`.
+            JitKind::Num(_) => {}
+            JitKind::String if string_deopt => {}
+            // `Other`, and every kind Tier 1 has no lowering for (`Bool`, `Object`, `Array`,
+            // `Function`, and `String` where no deopt exit exists): the byte states what sema
+            // proved, and Tier 1 treats the slot as an opaque `any`, which is usable only as a
+            // branch condition. Mirrors the opaque arm of `op_unbox_any`.
+            _ => {
                 let ok = instrs
                     .get(i + 1)
                     .is_some_and(|next| matches!(next.opcode, Opcode::BranchTrue | Opcode::BranchFalse));
@@ -1291,8 +1291,6 @@ fn unbox_any_use_rejection(
                     ));
                 }
             }
-            Some(_) => {}
-            None => return Some(format!("unbox.any without a kind operand at {here:#06x}")),
         }
     }
     None
