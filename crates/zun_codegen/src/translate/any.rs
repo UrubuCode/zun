@@ -326,17 +326,20 @@ impl Translator<'_> {
     ///   unboxes to (an `Object` tag may be a function cell, which becomes a function
     ///   value), which a typed slot cannot represent, so the `any` is only kept for the
     ///   one consumer that reads it the same either way: a branch (truthiness).
-    /// - `Bool`, `String`, `Object`, `Array`, `Function`: refused. The mismatch is
+    /// - `String`: a tag check with a deopt exit on mismatch (loop-region translations only;
+    ///   the eligibility mirror refuses it elsewhere, where deopt does not exist).
+    /// - `Bool`, `Object`, `Array`, `Function`: refused. The mismatch is
     ///   reachable (a `string` parameter reached through an `any` call can hold an
     ///   `Int`), and Tier 0 passes the value on and fails in the *consumer* (for
     ///   example `length: expected a string`). Matching that needs a deopt back to
     ///   Tier 0, which the engine does not have; a tag check here would raise a
-    ///   different error.
+    ///   different error. (`String` deopts instead, see above.)
     ///
     /// A non-`any` operand passes through (Tier 0 pushes it as is).
     pub(crate) fn op_unbox_any(
         &mut self,
         instr: &zun_il::Instruction,
+        pc: usize,
         next: Option<&zun_il::Instruction>,
         stack: &mut Vec<Slot>,
     ) -> Result<(), String> {
@@ -364,6 +367,31 @@ impl Translator<'_> {
                 let any = self.any_of(slot)?;
                 let value = self.any_to_num(any, target);
                 stack.push((value, JitKind::Num(target)));
+            }
+            JitKind::String => {
+                // A tag check is complete for a string: `AnyTag::String` carries the string-table
+                // handle, which is the JIT's `String` representation, the exact inverse of
+                // `box_any`. Every other tag (`Null` and `Void` included) deopts: Tier 0
+                // re-executes this `unbox.any` and fails in the consumer as it always did.
+                //
+                // The deopt site is the state BEFORE this instruction popped anything, so its
+                // operand stack is `stack` plus `slot` back on top. Tier 0 re-executes the
+                // `unbox.any` and pops that operand itself; omitting `slot` would leave it
+                // popping one value too many.
+                //
+                // The reconstructed operand is always `Value::Any`; Tier 0's `UnboxAny`
+                // accepts that form and a raw one alike. Any OTHER `any` slot below it is not
+                // covered by that argument (its consumer is unknown), so it is declined.
+                if stack.iter().any(|s| s.1 == JitKind::Other) {
+                    return Err("unbox.any of a String under another any operand has no deopt encoding".into());
+                }
+                let any = self.any_of(slot)?;
+                let is_string = zun_core::AnyTag::String as i64;
+                let not_string = self.builder.ins().icmp_imm(IntCC::NotEqual, any.tag, is_string);
+                let mut site = stack.clone();
+                site.push(slot);
+                self.emit_deopt_exit(not_string, pc, &site)?;
+                stack.push((any.bits, JitKind::String));
             }
             other => return Err(format!("unbox.any of a {other:?} value is not lowered")),
         }

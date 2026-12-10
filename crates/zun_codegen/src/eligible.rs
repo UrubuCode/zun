@@ -948,7 +948,7 @@ pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize)
         .filter(|ty| module.strings.get(ty.name) == "String")
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
-    if let Some(why) = unbox_any_use_rejection(&instrs, start..end) {
+    if let Some(why) = unbox_any_use_rejection(&instrs, start..end, true) {
         return Some(why);
     }
     if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, start..end) {
@@ -1251,10 +1251,12 @@ fn producer_of(
 /// cannot hold what the tag unboxes to, e.g. a function cell becomes a function
 /// value). A typed operand (`Num`, `Bool`, `String`, `Object`, `Array`) needs no
 /// consumer rule: the kind comes from the instruction. Mirrors
-/// `translate::any::op_unbox_any`.
+/// `translate::any::op_unbox_any`. `string_deopt` is true only for the loop-region check, where a
+/// `String` unbox compiles with a deopt guard.
 fn unbox_any_use_rejection(
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
+    string_deopt: bool,
 ) -> Option<String> {
     let mut offset = 0usize;
     for (i, instr) in instrs.iter().enumerate() {
@@ -1264,6 +1266,9 @@ fn unbox_any_use_rejection(
             continue;
         }
         match unbox_any_kind(instr) {
+            // A loop-region translation guards a `String` unbox with a deopt exit; a
+            // whole-method one has no deopt. Mirrors `op_unbox_any`.
+            Some(JitKind::String) if string_deopt => {}
             Some(JitKind::Bool | JitKind::String | JitKind::Object | JitKind::Array | JitKind::Function) => {
                 // The mismatch is reachable (a `string` parameter reached through an `any`
                 // call can hold an `Int`) and Tier 0 fails in the consumer, so matching it
@@ -2008,7 +2013,7 @@ fn method_candidate(
     if let Some(why) = first_unsupported(&instrs) {
         return Err(why);
     }
-    if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX) {
+    if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX, false) {
         return Err(why);
     }
     if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, 0..usize::MAX) {
@@ -2280,7 +2285,7 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
             }
         }
     }
-    if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX) {
+    if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX, false) {
         let why = why.split(" at ").next().unwrap_or(&why).to_string();
         if !out.contains(&why) {
             out.push(why);
