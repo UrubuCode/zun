@@ -132,7 +132,8 @@ pub use ffi::{
     FfiStringReturn, NativeLibrary, NativeLibraryResolver,
 };
 pub use jit_hook::{
-    should_demote, JitHook, OsrLoopReport, OsrLoopStats, OsrRequest, DEOPT_DEMOTION_MIN_DEOPTS,
+    should_demote, should_reject_for_local_kinds, JitHook, OsrLoopReport, OsrLoopStats, OsrRequest,
+    DEOPT_DEMOTION_MIN_DEOPTS, LOCAL_KIND_SKIP_LIMIT,
 };
 pub use native_hook::NativeCallHook;
 pub use verify_module::{

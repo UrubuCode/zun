@@ -26,7 +26,7 @@ pub use any_abi::{
 };
 pub use eligible::{
     eligible_methods, eligible_methods_for_aot, eligible_methods_for_aot_excluding, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
-    loop_region_eligible, loop_region_rejection,
+    loop_region_eligible, loop_region_rejection, region_local_use, RegionLocalUse,
 };
 pub use zun_il::{JitKind, NumKind};
 
@@ -302,6 +302,10 @@ struct OsrEntry {
     deopt_sites: Vec<OsrDeoptSite>,
     /// Words the out buffer must hold: every local, then the largest site stack.
     out_words: usize,
+    /// Which locals the compiled region reads and writes (loop-exit entries only;
+    /// empty vectors otherwise). The OSR entry gate uses this to tell a
+    /// representation disagreement the region would observe from one it cannot.
+    region_locals: eligible::RegionLocalUse,
 }
 
 impl core::fmt::Debug for Jit {
@@ -1329,7 +1333,7 @@ impl Jit {
         }) {
             return Ok(OsrEntryId(index));
         }
-        let region_end = if loop_exit {
+        let region = if loop_exit {
             let (start, end) = eligible::loop_region(zm, method_rid, target_pc).ok_or_else(|| {
                 JitError::Compile {
                     method_rid,
@@ -1340,13 +1344,14 @@ impl Jit {
                 return Err(JitError::Ineligible(method_rid));
             }
             self.prepare_region_callees(zm, method_rid, start, end)?;
-            Some(end)
+            Some((start, end))
         } else {
             if !self.ensure_compiled(zm, method_rid)? {
                 return Err(JitError::Ineligible(method_rid));
             }
             None
         };
+        let region_end = region.map(|(_, end)| end);
         let body = read_body(
             &zm.code,
             zm.tables.method_defs[method_rid as usize - 1].body_offset,
@@ -1360,6 +1365,15 @@ impl Jit {
             .iter()
             .map(|&b| JitKind::from_byte(b))
             .collect();
+        // Which locals the region itself touches. Read from the decoded body over
+        // the region's own byte range; the entry gate needs it to decide whether a
+        // slot whose representation disagrees with the signature is observable.
+        let region_locals = match region {
+            Some((start, end)) => {
+                eligible::region_local_use(body.code, start, end, local_kinds.len())
+            }
+            None => eligible::RegionLocalUse::default(),
+        };
         // An `any` local is two words (tag, payload) in the entry signature and in the
         // packed local buffers. A run-to-the-end entry cannot return one (its shim
         // returns one word); a loop-exit entry returns the resume PC instead.
@@ -1510,6 +1524,7 @@ impl Jit {
             loop_exit,
             deopt_sites,
             out_words,
+            region_locals,
         });
         self.refresh_stack_map_pcs();
         self.refresh_virtual_table();
@@ -1522,6 +1537,13 @@ impl Jit {
         self.osr_entries
             .get(id.0)
             .map(|e| e.sig.param_kinds.as_slice())
+    }
+
+    /// Which locals the compiled region of a loop-exit OSR entry reads and
+    /// writes, in local-index order (see [`eligible::RegionLocalUse`]). Empty
+    /// vectors for a run-to-the-end entry, which compiles the whole body.
+    pub fn osr_region_locals(&self, id: OsrEntryId) -> Option<&eligible::RegionLocalUse> {
+        self.osr_entries.get(id.0).map(|e| &e.region_locals)
     }
 
     /// The return kind of an OSR entry (the method's), `None` for void.

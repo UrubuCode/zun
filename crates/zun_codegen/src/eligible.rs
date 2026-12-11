@@ -2614,3 +2614,91 @@ fn may_raise_unsignalled(instr: &zun_il::Instruction) -> bool {
         _ => false,
     }
 }
+
+/// Which locals a compiled loop region actually touches.
+///
+/// `referenced[i]` is true when the region contains any `ldloc i` or `stloc i`;
+/// `written[i]` is true only for `stloc i`. Both vectors have one entry per
+/// local of the method, so a slot index from the OSR entry signature indexes
+/// them directly.
+///
+/// This is a read over the already-decoded body, not a new analysis: an OSR
+/// entry is compiled for one half-open byte range and the two local opcodes
+/// (`LoadLocal`, `StoreLocal`) are the only ones that carry an
+/// [`Operand::Local`], so the set is exact rather than conservative.
+///
+/// It exists so the OSR entry gate can tell "this slot's representation
+/// disagrees with the compiled entry *and the region uses it*" from "…and the
+/// region never looks at it". Only the second case may be relaxed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegionLocalUse {
+    pub referenced: Vec<bool>,
+    pub written: Vec<bool>,
+}
+
+/// Compute [`RegionLocalUse`] for the half-open byte range `start..end` of
+/// `code`. A local index beyond `local_count` (impossible in a verified body)
+/// is ignored rather than panicking.
+pub fn region_local_use(
+    code: &[u8],
+    start: usize,
+    end: usize,
+    local_count: usize,
+) -> RegionLocalUse {
+    let mut use_ = RegionLocalUse {
+        referenced: vec![false; local_count],
+        written: vec![false; local_count],
+    };
+    let Ok(instrs) = decode_all(code) else {
+        // Undecodable: claim every local is read and written, which refuses
+        // every relaxation. The caller's other gates reject such a body anyway.
+        use_.referenced.iter_mut().for_each(|r| *r = true);
+        use_.written.iter_mut().for_each(|w| *w = true);
+        return use_;
+    };
+    let mut offset = 0usize;
+    for instr in &instrs {
+        let next = offset + instr.encoded_len();
+        if offset >= start && offset < end {
+            if let Operand::Local(slot) = instr.operand {
+                let slot = slot as usize;
+                if slot < local_count {
+                    use_.referenced[slot] = true;
+                    if instr.opcode == Opcode::StoreLocal {
+                        use_.written[slot] = true;
+                    }
+                }
+            }
+        }
+        offset = next;
+    }
+    use_
+}
+
+#[cfg(test)]
+mod region_local_use_tests {
+    use super::*;
+    use zun_il::{encode, Instruction};
+
+    fn body(instrs: &[(Opcode, Operand)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(opcode, operand) in instrs {
+            encode(&Instruction { opcode, operand }, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_region_reports_only_the_locals_inside_it() {
+        // pc 0 (before), pc 3 and pc 6 (inside), pc 9 (after).
+        let code = body(&[
+            (Opcode::LoadLocal, Operand::Local(0)),
+            (Opcode::StoreLocal, Operand::Local(1)),
+            (Opcode::LoadLocal, Operand::Local(2)),
+            (Opcode::LoadLocal, Operand::Local(3)),
+        ]);
+        let use_ = region_local_use(&code, 3, 9, 4);
+        assert_eq!(use_.referenced, vec![false, true, true, false]);
+        assert_eq!(use_.written, vec![false, true, false, false]);
+    }
+}

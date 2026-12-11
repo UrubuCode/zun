@@ -3192,3 +3192,83 @@ a mis-shaped `null` comparison against the result of `clear()` or of an
 out-of-view `GetAny`. **Not changed here**, because fixing it is a new judgement
 about those natives and this case had to be observably inert; it is written down
 so the next pass does not rediscover it.
+
+### FIXED (batch 4, cases 1-3): an OSR entry no longer refuses a loop over a representation the region cannot observe, and a refusal it keeps is paid once
+
+Three commits against one theme: `JitHook::try_loop_osr`'s local-kind gate
+(`crates/zun_vm/src/jit_hook.rs`) refused a loop because the interpreter's
+representation of a local disagreed with the kind the compiled OSR entry
+declares, and the refusal was **not cached**, so the whole OSR parking setup in
+`Interp::loop_backedge` was paid on every back-edge before being turned away.
+A refused loop was therefore measured at about **3x slower than plain
+interpretation** — not merely uncompiled, actively worse than Tier 0.
+
+The cost of the general case, A/B/A on a release build:
+
+```
+let zzq7 = 0;
+for (let i = 0; i < 2_000_000; i++) { zzq7 = zzq7 + i; }     //  105 ms
+const laterNumeric = 1.5;        // one line the loop never touches: 1603 ms
+```
+
+**673x from a declaration after the loop**, because the slot of `laterNumeric`
+holds `Value::Void` while the loop runs and `packs_into(Void, Num(F64))` is
+false. `<main>` essentially always has a later numeric local. After case 1 the
+same probe is 119 ms, inside the spread of the version without the extra line.
+
+**Case 1 — a `Void` slot the region never names.** Codegen now exports, per OSR
+entry, which locals the compiled region reads and which it writes
+(`eligible::region_local_use`, stored on `OsrEntry` and read through
+`Jit::osr_region_locals`). It is a read over the already-decoded body across the
+region's own byte range: `LoadLocal` and `StoreLocal` are the only opcodes that
+carry an `Operand::Local`, so the set is exact. A `Void` slot of a numeric or
+boolean kind that the region never *references* is packed as a zero word and
+restored to `Void` on every exit path. **The rule must not be widened to a slot
+the region reads**: a hoisted `var` read inside the loop would then see `0` where
+Tier 0 shows `undefined`. That constraint is written at the decision
+(`SlotRelax`, `slot_relaxation`) and pinned by
+`jit_hook::slot_relaxation_tests::a_void_slot_the_region_reads_is_refused`.
+Census: **170 / 25 / 123 -> 128 / 20 -> 15**, the five `Void`-against-`Num(F64)`
+lines moving to `osr-enter` with identical identifiers and nothing else changed.
+
+**Case 2 — an object-tagged `Any` where the entry declares `Object`.** Tier 0's
+`mapNew`/`setNew` return `Value::Any(Any::object(..))` while the JIT's row for
+the same native declares `JitKind::Object`. The two tiers disagree only about
+the wrapper, never about the word, and this was settled by reading rather than
+probed: `Any::object(address)`'s payload *is* the managed heap address
+(`zun_core::any_value`), `pack_value` for `Object`/`Array` is
+`v.as_object().addr()`, and `Value::as_object` unwraps an object-tagged `Any` to
+`Obj::from_addr(payload)` — the same `u64`. Rooting is the same mechanism:
+`any_abi::collect_native_roots` roots an `Object`-kinded word as
+`Obj::from_addr(word)`, and for an `any` carrier `append_managed_root` roots the
+payload of the one managed tag (`AnyTag::MANAGED_REFERENCE == AnyTag::Object`)
+as the same `Obj`, into the same `RootArray`. Inside the region the slot is an
+`Object` value and gets `declare_value_needs_stack_map` like any other.
+The relaxation additionally requires the region **never to write** the slot, so
+the out word is the same object (relocated or not) and re-wrapping it in
+`Any::object` on exit reproduces Tier 0's value exactly instead of guessing
+which wrapper a `stloc` would have left. Census: **170 / 25 / 128 -> 141 /
+15 -> 2**, the thirteen `Any`-against-`Object` lines moving to `osr-enter` with
+identical identifiers.
+
+**Deliberate deviation from the brief:** the arm went into `slot_relaxation`,
+not into `packs_into`. `packs_into` is shared with `try_call`, the whole-method
+entry path, which has no region information and therefore no soundness argument
+for the exit representation; an arm there would have relaxed that path silently.
+
+**Case 3 — a repeated local-kind skip is cached.** `OsrLoopStats` gained
+`local_kind_skips`, a **consecutive** run reset to 0 on every successful
+transfer, and a *sibling* policy `should_reject_for_local_kinds` /
+`LOCAL_KIND_SKIP_LIMIT = 8` beside `should_demote` / `DEOPT_DEMOTION_MIN_DEOPTS`.
+A sibling rather than an extension of the existing predicate because the input
+has a different shape: a deopt is a completed native run, so a ratio over
+`transfers` is meaningful, while a local-kind refusal never completes anything
+and never appears in `transfers`. **The figure 8 is chosen, not measured**, like
+`DEOPT_DEMOTION_MIN_DEOPTS`; it must be above 1 because a representation can
+legitimately settle after the first iterations, and after demotion the worst case
+is Tier 0 plus 8 refusals. The two remaining `Str`-against-`Other` skips
+(`packs_into`: "a string would be interned on every call") are a deliberate
+refusal and are left in place; they now cost 8 back-edges instead of all of them.
+Census: unchanged, by design — the `osr-skip` line is still reported once per
+loop, on the first refusal, and now states the policy rather than the outcome so
+that one deduplicated line stays true whether or not the limit is reached.

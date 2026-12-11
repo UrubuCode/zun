@@ -77,6 +77,11 @@ pub struct OsrLoopStats {
     pub transfers: u64,
     /// The subset of `transfers` that ended in a deoptimisation.
     pub deopts: u64,
+    /// Consecutive back-edges refused by the local-kind gate since the last
+    /// successful transfer (see [`LOCAL_KIND_SKIP_LIMIT`]). Reset to 0 whenever
+    /// the loop does enter natively, because a slot that only settles after a
+    /// few iterations must not be judged on the iterations before it did.
+    pub local_kind_skips: u64,
 }
 
 /// One loop's counts and whether it has been demoted (observability).
@@ -111,6 +116,38 @@ pub fn should_demote(stats: OsrLoopStats) -> bool {
     stats.deopts >= DEOPT_DEMOTION_MIN_DEOPTS && stats.deopts.saturating_mul(2) >= stats.transfers
 }
 
+/// Consecutive local-kind refusals after which the loop is demoted to a cached
+/// `Rejected` instead of being re-tested on every back-edge.
+///
+/// This is the sibling of [`DEOPT_DEMOTION_MIN_DEOPTS`], not a second use of it,
+/// because the input has a different shape: a deopt is a *completed* native run,
+/// so a ratio over transfers is meaningful, whereas a local-kind refusal never
+/// completes anything and therefore never appears in `transfers`. A consecutive
+/// run is the only ratio available.
+///
+/// The cost it bounds is real and was measured on `analytic.ts`: a refused
+/// back-edge pays the whole OSR parking setup in `Interp::loop_backedge` before
+/// being turned away, which made such a loop about **3x slower than plain
+/// interpretation** — so these loops were not merely uncompiled, they were worse
+/// than Tier 0. After demotion the worst case is Tier 0 plus `N` refusals.
+///
+/// `N` must still be above 1, because a representation can legitimately settle
+/// after the first iterations (a slot assigned inside the loop body is `Void` on
+/// the first back-edge and a number on the next), and demoting on the first
+/// refusal would lose those loops permanently.
+///
+/// **The figure 8 is chosen, not measured**, like
+/// [`DEOPT_DEMOTION_MIN_DEOPTS`]: it is the same order as that bound, and it is
+/// large enough to outlast a loop whose locals settle in the first handful of
+/// iterations.
+pub const LOCAL_KIND_SKIP_LIMIT: u64 = 8;
+
+/// The local-kind policy: demote once the gate has refused this many back-edges
+/// in a row without a successful transfer in between.
+pub fn should_reject_for_local_kinds(stats: OsrLoopStats) -> bool {
+    stats.local_kind_skips >= LOCAL_KIND_SKIP_LIMIT
+}
+
 /// Cached result of the loop-OSR gate for one `(method, header)`.
 enum OsrLoop {
     /// The entry, its local kinds, the out buffer size in words, and its deopt-site
@@ -120,8 +157,50 @@ enum OsrLoop {
         Vec<JitKind>,
         usize,
         Vec<zun_codegen::OsrDeoptSite>,
+        /// Which locals the compiled region reads and writes, so the entry gate
+        /// can tell an unobservable representation disagreement from a real one.
+        zun_codegen::RegionLocalUse,
     ),
     Rejected,
+}
+
+/// A local slot admitted into an OSR entry although its interpreter
+/// representation does not [`packs_into`] the kind the compiled entry declares.
+///
+/// **Both variants rest on the region provably not observing the difference**,
+/// which is why each one carries its own region condition and why the original
+/// value (not the compiled entry's idea of it) is put back on exit. Widening
+/// either rule to a slot the region *does* observe is a miscompile, not a
+/// relaxation: a hoisted `var` read inside the loop would then see `0` where
+/// Tier 0 shows `undefined`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotRelax {
+    /// The slot still holds `Void` (never assigned yet) and the region contains
+    /// no `ldloc`/`stloc` for it at all. A zero word goes in — a void slot
+    /// carries no pointer, so there is no GC hazard — and `Void` goes back on
+    /// exit, so the slot is bit-for-bit what Tier 0 had.
+    UnusedVoid,
+    /// The slot holds an object-tagged `Any` where the entry declares a managed
+    /// reference (`Object`/`Array`), and the region never *writes* the slot.
+    ///
+    /// Tier 0 and Tier 1 disagree only about the wrapper, never about the word:
+    /// `Any::object(address)`'s payload *is* the managed heap address
+    /// (`zun_core::any_value`), `pack_value` for `Object`/`Array` is
+    /// `v.as_object().addr()`, and `Value::as_object` unwraps an object-tagged
+    /// `Any` to `Obj::from_addr(payload)` — so the packed `u64` is literally the
+    /// same. Rooting is the same mechanism too: `collect_native_roots` roots an
+    /// `Object`-kinded word as `Obj::from_addr(word)`, and for an `any` carrier
+    /// `append_managed_root` roots the payload of exactly the one managed tag
+    /// (`AnyTag::MANAGED_REFERENCE == AnyTag::Object`) as the same `Obj`, into
+    /// the same `RootArray`. Inside the compiled region the slot is an `Object`
+    /// value and gets `declare_value_needs_stack_map` like any other, which does
+    /// not depend on what the interpreter's wrapper was.
+    ///
+    /// Requiring the region not to write the slot is what makes the exit
+    /// unambiguous: the out word is then the same object (relocated or not), so
+    /// re-wrapping it in `Any::object` reproduces Tier 0's value exactly rather
+    /// than guessing which wrapper a `stloc` would have left.
+    UnwrittenAnyObject,
 }
 
 impl core::fmt::Debug for JitHook<'_> {
@@ -496,7 +575,11 @@ impl<'a> JitHook<'a> {
             *late = Some("the compiled OSR entry reports no out buffer size".to_string());
             return OsrLoop::Rejected;
         };
-        OsrLoop::Ready(id, kinds, out_words, sites.to_vec())
+        let Some(region_locals) = jit.osr_region_locals(id).cloned() else {
+            *late = Some("the compiled OSR entry reports no region local use".to_string());
+            return OsrLoop::Rejected;
+        };
+        OsrLoop::Ready(id, kinds, out_words, sites.to_vec(), region_locals)
     }
 
     fn is_osr_patchpoint_allowed(&self, method_rid: u32, target_pc: usize) -> bool {
@@ -686,7 +769,8 @@ impl CallHook for JitHook<'_> {
             self.osr_loops.borrow_mut().insert(key, verdict);
         }
         let loops = self.osr_loops.borrow();
-        let Some(OsrLoop::Ready(id, kinds, out_words, sites)) = loops.get(&key) else {
+        let Some(OsrLoop::Ready(id, kinds, out_words, sites, region_locals)) = loops.get(&key)
+        else {
             // `build_osr_loop` reports a `Rejected` verdict itself, except for the
             // module top level, which it suppresses. Say that one here.
             if method_rid == 0 {
@@ -712,26 +796,50 @@ impl CallHook for JitHook<'_> {
             );
             return None;
         }
-        // Refuse (without caching) if a local does not hold a value of its
-        // declared scalar kind, e.g. a not-yet-initialized slot: unpacking it
-        // back would silently change its type.
-        if let Some((slot, (value, &kind))) = locals
-            .iter()
-            .zip(kinds)
-            .enumerate()
-            .find(|(_, (v, &k))| !packs_into(v, k))
-        {
-            // Not cached, so this is re-tested on every back-edge: the loop keeps
-            // paying the OSR entry check and never runs natively. The trace is
-            // deduplicated per loop so it says so once instead of per iteration.
+        // Refuse if a local does not hold a value of its declared scalar kind:
+        // unpacking it back would silently change its type. A slot the compiled
+        // region provably cannot observe is admitted instead, under one of the
+        // [`SlotRelax`] rules, and restored on exit.
+        let mut relaxed: Vec<(usize, SlotRelax)> = Vec::new();
+        let mut mismatch: Option<(usize, String, JitKind)> = None;
+        for (slot, (value, &kind)) in locals.iter().zip(kinds).enumerate() {
+            if packs_into(value, kind) {
+                continue;
+            }
+            match slot_relaxation(value, kind, slot, region_locals) {
+                Some(relax) => relaxed.push((slot, relax)),
+                None => {
+                    mismatch = Some((slot, value_shape(value), kind));
+                    break;
+                }
+            }
+        }
+        if let Some((slot, shape, kind)) = mismatch {
+            drop(loops);
+            let skips = {
+                let mut all = self.osr_loop_stats.borrow_mut();
+                let s = all.entry(key).or_default();
+                s.local_kind_skips += 1;
+                *s
+            };
+            // Stop paying for the refusal. Until this existed the check ran on
+            // every back-edge, after the full parking setup, which is slower
+            // than never trying at all.
+            if should_reject_for_local_kinds(skips) {
+                self.osr_loops.borrow_mut().insert(key, OsrLoop::Rejected);
+            }
+            // Reported on the first refusal, and once only: the policy is stated
+            // instead of the outcome so that the single deduplicated line stays
+            // true whether or not the loop goes on to reach the limit. A second
+            // line for the demotion would double the `osr-skip` census.
             self.trace_osr_skip(
                 method_rid,
                 header_pc,
                 "local-kind",
                 &format!(
-                    "local {slot} holds {} but the compiled entry declares {kind:?} \
-                     (re-tested on every back-edge, not cached)",
-                    value_shape(value)
+                    "local {slot} holds {shape} but the compiled entry declares {kind:?} \
+                     (demoted to a cached rejection after {LOCAL_KIND_SKIP_LIMIT} \
+                     consecutive refusals)"
                 ),
             );
             return None;
@@ -745,7 +853,23 @@ impl CallHook for JitHook<'_> {
             );
             return None;
         };
-        let packed = pack_words(locals, kinds, unsafe { &mut *heap });
+        let packed = if relaxed.is_empty() {
+            pack_words(locals, kinds, unsafe { &mut *heap })
+        } else {
+            // A relaxed slot packs a stand-in whose word is what the compiled
+            // entry expects (`pack_value` reads `Void` through `as_number`,
+            // which is not the zero this rule promises). The copy is dropped
+            // immediately: `locals` stays the rooted storage.
+            let mut substituted = locals.to_vec();
+            for &(slot, relax) in &relaxed {
+                if relax == SlotRelax::UnusedVoid {
+                    if let Some(zero) = zero_value_for(kinds[slot]) {
+                        substituted[slot] = zero;
+                    }
+                }
+            }
+            pack_words(&substituted, kinds, unsafe { &mut *heap })
+        };
         // Locals, then room for the largest deopt-site operand stack.
         let mut out = vec![0u64; *out_words];
         let jit = self.jit.borrow();
@@ -775,6 +899,12 @@ impl CallHook for JitHook<'_> {
             .zip(unpack_words(&out[..local_words], kinds, unsafe { &*heap }))
         {
             *slot = value;
+        }
+        // Undo the stand-ins on every exit path (normal, deopt and throw alike):
+        // the slot must hold what Tier 0 would have, not the compiled entry's
+        // packed view of it.
+        for &(slot, relax) in &relaxed {
+            locals[slot] = restore_relaxed_slot(relax, locals[slot].clone());
         }
         if resume != zun_codegen::OSR_THROW {
             if let Some(site_stack) = zun_codegen::OsrDeoptSite::stack_at(sites, resume) {
@@ -808,6 +938,10 @@ impl CallHook for JitHook<'_> {
             let s = all.entry(key).or_default();
             s.transfers += 1;
             s.deopts += u64::from(deopted);
+            // The local-kind counter is a *consecutive* run: a loop whose slots
+            // settle after the first iterations must not carry those refusals
+            // towards its demotion limit.
+            s.local_kind_skips = 0;
             *s
         };
         if deopted && should_demote(stats) {
@@ -903,6 +1037,81 @@ pub(crate) fn packs_into(value: &Value, kind: JitKind) -> bool {
     }
 }
 
+/// Whether slot `slot` may be admitted despite `!packs_into(value, kind)`, and
+/// under which rule. `None` means refuse, which is the pre-existing behaviour.
+///
+/// Every arm here must be justified by `region` — the only reason any of this is
+/// sound is that the compiled region cannot tell the difference. Do not add an
+/// arm that does not consult it.
+fn slot_relaxation(
+    value: &Value,
+    kind: JitKind,
+    slot: usize,
+    region: &zun_codegen::RegionLocalUse,
+) -> Option<SlotRelax> {
+    let referenced = region.referenced.get(slot).copied().unwrap_or(true);
+    match value {
+        // A later-declared numeric local is `Void` until its declaration runs.
+        // `<main>` almost always has one, so before this rule the first hot loop
+        // of a typical program was refused on a slot it never names.
+        Value::Void if !referenced && zero_value_for(kind).is_some() => {
+            Some(SlotRelax::UnusedVoid)
+        }
+        // Tier 0's `mapNew`/`setNew` (and every dynamic read) hand back an
+        // object-tagged `Any`, while the JIT's row for the same native declares
+        // `Object`. Same address, same rooting; see `SlotRelax`.
+        Value::Any(any)
+            if any.tag() == zun_core::AnyTag::Object
+                && matches!(kind, JitKind::Object | JitKind::Array)
+                && !region.written.get(slot).copied().unwrap_or(true) =>
+        {
+            Some(SlotRelax::UnwrittenAnyObject)
+        }
+        _ => None,
+    }
+}
+
+/// The value whose packed word is a zero of `kind`, for a slot the region never
+/// reads. `None` for a kind whose zero word is not a value the interpreter can
+/// name without allocating or interning (`String`), and for the kinds that
+/// already pack a `Void` on their own (`Object`/`Array`/`Other`).
+fn zero_value_for(kind: JitKind) -> Option<Value> {
+    match kind {
+        JitKind::Num(n @ (NumKind::F64 | NumKind::F32)) => Some(Value::Float(0.0, n)),
+        JitKind::Num(n) => Some(Value::Int(0, n)),
+        JitKind::Bool => Some(Value::Bool(false)),
+        _ => None,
+    }
+}
+
+/// Put back what Tier 0 had in a slot admitted by [`slot_relaxation`], given the
+/// word the entry wrote out for it (already unpacked as `unpacked`).
+fn restore_relaxed_slot(relax: SlotRelax, unpacked: Value) -> Value {
+    match relax {
+        // The region never named the slot, so the entry only copied the zero
+        // word through. `undefined` is what the interpreter must still see.
+        SlotRelax::UnusedVoid => {
+            debug_assert!(matches!(
+                unpacked,
+                Value::Float(_, _) | Value::Int(_, _) | Value::Bool(false)
+            ));
+            Value::Void
+        }
+        // The region never wrote the slot, so this is the same object the
+        // interpreter put in; the word is taken from the out buffer rather than
+        // from the entry value so a relocation during the region is honoured.
+        SlotRelax::UnwrittenAnyObject => match unpacked {
+            Value::Object(object) => {
+                Value::Any(zun_core::Any::object(object.addr() as usize))
+            }
+            // A zero handle came back: `unpack_value` reads that as `null`, and
+            // an `Any`-shaped slot says so with the `Null` tag.
+            Value::Null => Value::Any(zun_core::Any::null()),
+            other => other,
+        },
+    }
+}
+
 /// A value's representation, for the `osr-skip` trace: the variant name and the
 /// numeric kind, never the payload (a trace must not print program data).
 fn value_shape(value: &Value) -> String {
@@ -937,7 +1146,15 @@ pub(crate) fn pack_value(v: &Value, k: JitKind, heap: &mut zun_gc::Heap) -> u64 
         JitKind::Bool => matches!(v, Value::Bool(true)) as u64,
         // `null` (and a missing value) is the zero handle: a nullable class reference.
         JitKind::Object | JitKind::Array if matches!(v, Value::Null | Value::Void) => 0,
-        JitKind::Object | JitKind::Array => v.as_object().addr() as u64,
+        // An object-tagged `Any` packs as the managed address it carries, which
+        // is bit-for-bit what a `Value::Object` in the same slot packs as. Stated
+        // explicitly rather than left to `as_object`, whose unwrap exists for an
+        // unrelated reason (a dynamic-get result reaching a typed receiver) and
+        // whose other arm panics.
+        JitKind::Object | JitKind::Array => match v {
+            Value::Any(any) => any.as_object().unwrap_or(0) as u64,
+            _ => v.as_object().addr() as u64,
+        },
         JitKind::String => match v {
             Value::Str(value) => heap.intern_string(value.clone()) as u64,
             _ => 0,
@@ -1078,7 +1295,37 @@ mod demotion_policy_tests {
     use super::*;
 
     fn stats(transfers: u64, deopts: u64) -> OsrLoopStats {
-        OsrLoopStats { transfers, deopts }
+        OsrLoopStats {
+            transfers,
+            deopts,
+            local_kind_skips: 0,
+        }
+    }
+
+    #[test]
+    fn a_local_kind_refusal_is_cached_only_after_the_limit() {
+        let mut stats = OsrLoopStats::default();
+        for _ in 1..LOCAL_KIND_SKIP_LIMIT {
+            stats.local_kind_skips += 1;
+            assert!(
+                !should_reject_for_local_kinds(stats),
+                "a loop whose locals may still settle must not be demoted"
+            );
+        }
+        stats.local_kind_skips += 1;
+        assert!(should_reject_for_local_kinds(stats));
+    }
+
+    #[test]
+    fn the_deopt_policy_ignores_local_kind_refusals() {
+        // The two policies are siblings, not one counter: a refused back-edge is
+        // not a transfer, so it must not move the ping-pong verdict.
+        let stats = OsrLoopStats {
+            transfers: 0,
+            deopts: 0,
+            local_kind_skips: 1_000,
+        };
+        assert!(!should_demote(stats));
     }
 
     #[test]
@@ -1092,5 +1339,145 @@ mod demotion_policy_tests {
         assert!(!should_demote(stats(1_000_000, 8)));
         assert!(!should_demote(stats(1_000_000, 499_999)));
         assert!(should_demote(stats(1_000_000, 500_000)));
+    }
+}
+
+#[cfg(test)]
+mod slot_relaxation_tests {
+    use super::*;
+
+    fn region(referenced: &[bool], written: &[bool]) -> zun_codegen::RegionLocalUse {
+        zun_codegen::RegionLocalUse {
+            referenced: referenced.to_vec(),
+            written: written.to_vec(),
+        }
+    }
+
+    #[test]
+    fn an_untouched_void_numeric_slot_is_admitted() {
+        let r = region(&[false], &[false]);
+        assert_eq!(
+            slot_relaxation(&Value::Void, JitKind::Num(NumKind::F64), 0, &r),
+            Some(SlotRelax::UnusedVoid)
+        );
+        // Restored as `undefined`, not as the zero that was packed.
+        assert!(matches!(
+            restore_relaxed_slot(SlotRelax::UnusedVoid, Value::Float(0.0, NumKind::F64)),
+            Value::Void
+        ));
+    }
+
+    #[test]
+    fn a_void_slot_the_region_reads_is_refused() {
+        // The whole soundness of the rule. A hoisted `var` read inside the loop
+        // would otherwise see `0` where Tier 0 shows `undefined`.
+        let r = region(&[true], &[false]);
+        assert_eq!(
+            slot_relaxation(&Value::Void, JitKind::Num(NumKind::F64), 0, &r),
+            None
+        );
+    }
+
+    #[test]
+    fn a_slot_outside_the_regions_table_is_treated_as_referenced() {
+        let r = region(&[], &[]);
+        assert_eq!(
+            slot_relaxation(&Value::Void, JitKind::Num(NumKind::F64), 3, &r),
+            None
+        );
+    }
+
+    #[test]
+    fn a_void_slot_of_a_kind_with_no_zero_value_is_refused() {
+        let r = region(&[false], &[false]);
+        assert_eq!(
+            slot_relaxation(&Value::Void, JitKind::String, 0, &r),
+            None,
+            "a zero string handle is not `undefined`"
+        );
+    }
+}
+
+#[cfg(test)]
+mod any_object_slot_tests {
+    use super::*;
+
+    fn region(referenced: &[bool], written: &[bool]) -> zun_codegen::RegionLocalUse {
+        zun_codegen::RegionLocalUse {
+            referenced: referenced.to_vec(),
+            written: written.to_vec(),
+        }
+    }
+
+    #[test]
+    fn an_unwritten_object_tagged_any_is_admitted_into_a_managed_slot() {
+        let r = region(&[true], &[false]);
+        let value = Value::Any(zun_core::Any::object(0x1000));
+        for kind in [JitKind::Object, JitKind::Array] {
+            assert_eq!(
+                slot_relaxation(&value, kind, 0, &r),
+                Some(SlotRelax::UnwrittenAnyObject),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_packed_word_is_the_same_as_a_plain_object_reference() {
+        // The soundness claim, as a check rather than a reading: the two
+        // representations of one address produce the identical slot word.
+        let mut heap = zun_gc::Heap::new();
+        let address = 0x2000usize;
+        let wrapped = Value::Any(zun_core::Any::object(address));
+        let plain = Value::Object(unsafe { zun_gc::Obj::from_addr(address as *mut u64) });
+        for kind in [JitKind::Object, JitKind::Array] {
+            assert_eq!(
+                pack_value(&wrapped, kind, &mut heap),
+                pack_value(&plain, kind, &mut heap)
+            );
+            assert_eq!(pack_value(&wrapped, kind, &mut heap), address as u64);
+        }
+    }
+
+    #[test]
+    fn a_written_slot_is_refused() {
+        let r = region(&[true], &[true]);
+        assert_eq!(
+            slot_relaxation(
+                &Value::Any(zun_core::Any::object(0x1000)),
+                JitKind::Object,
+                0,
+                &r
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_non_object_tagged_any_is_refused() {
+        let r = region(&[true], &[false]);
+        for any in [
+            zun_core::Any::null(),
+            zun_core::Any::int(7),
+            zun_core::Any::string(0),
+        ] {
+            assert_eq!(
+                slot_relaxation(&Value::Any(any), JitKind::Object, 0, &r),
+                None,
+                "{any:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_any_wrapper_comes_back_on_exit() {
+        let restored = restore_relaxed_slot(
+            SlotRelax::UnwrittenAnyObject,
+            Value::Object(unsafe { zun_gc::Obj::from_addr(0x3000 as *mut u64) }),
+        );
+        match restored {
+            Value::Any(any) => assert_eq!(any.as_object(), Some(0x3000)),
+            other => panic!("expected an object-tagged Any, found {other:?}"),
+        }
     }
 }
