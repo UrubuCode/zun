@@ -55,6 +55,22 @@ impl Checker<'_> {
                     // Mirror the new value to the realm global store so
                     // function bodies (which read it via `globalGet`)
                     // observe it.
+                    //
+                    // `ZUN_MIRROR_TRACE=1` reports every site that gets a
+                    // mirror. The mirror is a `box.any` plus a `globalSet`
+                    // builtin call emitted *beside* the plain store, so a
+                    // module-scope loop that assigns a mirrored name pays it on
+                    // every iteration.
+                    // It was only findable by disassembling, and it is worth
+                    // 680x on a 2M-iteration top-level loop: whether a name is
+                    // mirrored depends on `globals_read_in_functions`, which is
+                    // a word scan (`collect_identifier_words`) over the source
+                    // text of every function span, the prelude's included, so a
+                    // top-level name that merely *appears* as an identifier word
+                    // anywhere gets a mirror. Renaming `sum` to `zzq7` removes
+                    // it. This line names the cause instead of leaving it to be
+                    // rediscovered.
+                    trace_mirror(&text);
                     let boxed_slot = cx.boxed.contains(&slot);
                     let make_read = || hir::Expr {
                         kind: if boxed_slot {
@@ -803,5 +819,33 @@ impl Checker<'_> {
                 self.poison(span)
             }
         }
+    }
+}
+
+/// `ZUN_MIRROR_TRACE=1`: report each module-scope binding whose writes also
+/// write the realm global store, once per name.
+///
+/// The mirror is invisible in the source and in any diagnostic; before this it
+/// could only be found by disassembling `<main>` and recognising the
+/// `const.str` / `box.any` / `call.builtin` triple inside the loop body. See
+/// the comment at the call site for why a name gets a mirror at all.
+fn trace_mirror(name: &str) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static REPORTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    if std::env::var_os("ZUN_MIRROR_TRACE").is_none_or(|v| v.is_empty() || v == "0") {
+        return;
+    }
+    let reported = REPORTED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut reported = match reported.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if reported.insert(name.to_string()) {
+        eprintln!(
+            "[sema] realm-store mirror on `{name}`: every module-scope write to it \
+             also emits box.any + a globalSet builtin, because the name appears as \
+             an identifier word inside some function body (globals_read_in_functions)"
+        );
     }
 }

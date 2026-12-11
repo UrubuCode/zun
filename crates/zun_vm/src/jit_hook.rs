@@ -57,6 +57,10 @@ pub struct JitHook<'a> {
     /// `ZUN_JIT_TRACE` set: report hot methods that are not eligible (read once;
     /// `try_call` is on the call path). `None` when tracing is off.
     method_trace: Option<MethodTrace>,
+    /// `(method_rid, header_pc, tag)` of the OSR declines already reported by
+    /// [`JitHook::trace_osr_skip`], so a decline that is re-tested on every
+    /// back-edge prints one line instead of one per iteration.
+    osr_skips_reported: RefCell<std::collections::HashSet<(u32, usize, &'static str)>>,
 }
 
 /// State for explaining whole-method ineligibility under `ZUN_JIT_TRACE`.
@@ -169,6 +173,7 @@ impl<'a> JitHook<'a> {
                     reasons: RefCell::new(None),
                     reported: RefCell::new(Default::default()),
                 }),
+            osr_skips_reported: RefCell::new(Default::default()),
         }
     }
 
@@ -343,6 +348,73 @@ impl<'a> JitHook<'a> {
             "rejected by the OSR build for an unreported reason".to_string()
         };
         eprintln!("[jit] loop {name}@{header_pc:#06x} stays interpreted: {reason}");
+    }
+
+    /// `ZUN_JIT_TRACE=1`: say on stderr why an **already built** OSR entry was
+    /// not entered on this back-edge.
+    ///
+    /// These declines used to print nothing, which made silence ambiguous: a
+    /// loop that is compiled and a loop that is refused on every single
+    /// back-edge both produced no output, and `bench/README.md` read the silence
+    /// as "compiled". Measured over `../rts/bench/analytic.ts`, **20 loops**
+    /// were in the second state and said nothing about it; 13 of those hold an
+    /// `Any` in a local the compiled entry declares `Object`.
+    ///
+    /// The prefix is `[jit] osr-skip`, deliberately distinct from the
+    /// `[jit] loop` lines that `build_osr_loop` emits, because the JIT census
+    /// counts `[jit] loop` lines and a shared prefix would change its baseline.
+    /// `what` is a stable short tag: the message is printed once per
+    /// (method, header, tag), so a per-back-edge decline reports once rather
+    /// than once per iteration.
+    fn trace_osr_skip(&self, method_rid: u32, header_pc: usize, what: &'static str, why: &str) {
+        self.trace_osr_note("osr-skip", method_rid, header_pc, what, why);
+    }
+
+    /// One deduplicated `[jit] <prefix> <name>@<pc>: <why>` line.
+    fn trace_osr_note(
+        &self,
+        prefix: &str,
+        method_rid: u32,
+        header_pc: usize,
+        what: &'static str,
+        why: &str,
+    ) {
+        if std::env::var_os("ZUN_JIT_TRACE").is_none_or(|v| v.is_empty() || v == "0") {
+            return;
+        }
+        if !self
+            .osr_skips_reported
+            .borrow_mut()
+            .insert((method_rid, header_pc, what))
+        {
+            return;
+        }
+        let name = self
+            .module
+            .tables
+            .method_defs
+            .get((method_rid as usize).wrapping_sub(1))
+            .map(|m| self.module.strings.get(m.name).to_string())
+            .unwrap_or_else(|| "<module>".to_string());
+        eprintln!("[jit] {prefix} {name}@{header_pc:#06x}: {why}");
+    }
+
+    /// `ZUN_JIT_TRACE=1`: say, once per loop, that OSR actually ran it natively.
+    ///
+    /// The positive half of the same problem. With only declines reported,
+    /// silence meant either "compiled" or "nothing ever asked", and both the
+    /// benchmark notes and an audit read it as the former. A loop that reached
+    /// native code now says so, so the three states are distinguishable from
+    /// the trace alone. Prefix `[jit] osr-enter`: distinct from `[jit] loop`,
+    /// which the JIT census counts.
+    fn trace_osr_entered(&self, method_rid: u32, header_pc: usize) {
+        self.trace_osr_note(
+            "osr-enter",
+            method_rid,
+            header_pc,
+            "entered",
+            "entered natively via OSR",
+        );
     }
 
     fn build_osr_loop(&self, method_rid: u32, header_pc: usize) -> OsrLoop {
@@ -596,6 +668,8 @@ impl CallHook for JitHook<'_> {
     ) -> Option<usize> {
         let key = (method_rid, header_pc);
         if matches!(self.osr_loops.borrow().get(&key), Some(OsrLoop::Rejected)) {
+            // Deliberately silent: the verdict was reported when it was reached,
+            // and this arm runs once per back-edge for the rest of the program.
             return None;
         }
         if !self.osr_loops.borrow().contains_key(&key) {
@@ -606,25 +680,71 @@ impl CallHook for JitHook<'_> {
                 *c
             };
             if count < u64::from(self.threshold.max(1)) {
-                return None; // stay interpreted while cold
+                return None; // stay interpreted while cold: not a decline
             }
             let verdict = self.build_osr_loop(method_rid, header_pc);
             self.osr_loops.borrow_mut().insert(key, verdict);
         }
         let loops = self.osr_loops.borrow();
         let Some(OsrLoop::Ready(id, kinds, out_words, sites)) = loops.get(&key) else {
+            // `build_osr_loop` reports a `Rejected` verdict itself, except for the
+            // module top level, which it suppresses. Say that one here.
+            if method_rid == 0 {
+                self.trace_osr_skip(
+                    method_rid,
+                    header_pc,
+                    "no-patchpoint",
+                    "the module top level has no OSR patchpoint",
+                );
+            }
             return None;
         };
         if kinds.len() != locals.len() {
+            self.trace_osr_skip(
+                method_rid,
+                header_pc,
+                "local-count",
+                &format!(
+                    "the compiled OSR entry declares {} locals, the frame has {}",
+                    kinds.len(),
+                    locals.len()
+                ),
+            );
             return None;
         }
         // Refuse (without caching) if a local does not hold a value of its
         // declared scalar kind, e.g. a not-yet-initialized slot: unpacking it
         // back would silently change its type.
-        if !locals.iter().zip(kinds).all(|(v, &k)| packs_into(v, k)) {
+        if let Some((slot, (value, &kind))) = locals
+            .iter()
+            .zip(kinds)
+            .enumerate()
+            .find(|(_, (v, &k))| !packs_into(v, k))
+        {
+            // Not cached, so this is re-tested on every back-edge: the loop keeps
+            // paying the OSR entry check and never runs natively. The trace is
+            // deduplicated per loop so it says so once instead of per iteration.
+            self.trace_osr_skip(
+                method_rid,
+                header_pc,
+                "local-kind",
+                &format!(
+                    "local {slot} holds {} but the compiled entry declares {kind:?} \
+                     (re-tested on every back-edge, not cached)",
+                    value_shape(value)
+                ),
+            );
             return None;
         }
-        let heap = zun_gc::current_heap_ptr()?;
+        let Some(heap) = zun_gc::current_heap_ptr() else {
+            self.trace_osr_skip(
+                method_rid,
+                header_pc,
+                "no-heap",
+                "no current heap is installed for this thread",
+            );
+            return None;
+        };
         let packed = pack_words(locals, kinds, unsafe { &mut *heap });
         // Locals, then room for the largest deopt-site operand stack.
         let mut out = vec![0u64; *out_words];
@@ -633,10 +753,16 @@ impl CallHook for JitHook<'_> {
             jit.call_osr_loop_packed_with_heap(*id, &packed, &mut out, &mut *heap)
         } {
             Ok(resume) => resume,
-            Err(_) => {
+            Err(error) => {
                 drop(jit);
                 drop(loops);
                 self.osr_loops.borrow_mut().insert(key, OsrLoop::Rejected);
+                self.trace_osr_skip(
+                    method_rid,
+                    header_pc,
+                    "entry-failed",
+                    &format!("the compiled OSR entry could not be called: {error:?}"),
+                );
                 return None;
             }
         };
@@ -688,7 +814,17 @@ impl CallHook for JitHook<'_> {
             // Ping-pong: the same action as the rejection above. The loop stays
             // interpreted from here on.
             self.osr_loops.borrow_mut().insert(key, OsrLoop::Rejected);
+            self.trace_osr_skip(
+                method_rid,
+                header_pc,
+                "demoted",
+                &format!(
+                    "demoted after ping-pong: {} transfers, {} of them deopts",
+                    stats.transfers, stats.deopts
+                ),
+            );
         }
+        self.trace_osr_entered(method_rid, header_pc);
         Some(resume as usize)
     }
 
@@ -764,6 +900,33 @@ pub(crate) fn packs_into(value: &Value, kind: JitKind) -> bool {
         (_, JitKind::Other) => true,
         (_, JitKind::Function) => true,
         _ => false,
+    }
+}
+
+/// A value's representation, for the `osr-skip` trace: the variant name and the
+/// numeric kind, never the payload (a trace must not print program data).
+fn value_shape(value: &Value) -> String {
+    match value {
+        Value::Float(_, n) => format!("Float({n:?})"),
+        Value::Int(_, n) => format!("Int({n:?})"),
+        Value::Bool(_) => "Bool".to_string(),
+        Value::Str(_) => "Str".to_string(),
+        Value::Object(_) => "Object".to_string(),
+        Value::Null => "Null".to_string(),
+        Value::Void => "Void (uninitialized slot)".to_string(),
+        other => ValueKindName(other).to_string(),
+    }
+}
+
+/// `Display` for the variant name of a `Value` the match above does not list.
+#[derive(Debug)]
+struct ValueKindName<'a>(&'a Value);
+
+impl std::fmt::Display for ValueKindName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let debug = format!("{:?}", self.0);
+        let name = debug.split(['(', ' ', '{']).next().unwrap_or("?");
+        f.write_str(name)
     }
 }
 

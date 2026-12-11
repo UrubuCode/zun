@@ -47,8 +47,76 @@ interpreter cannot do that; 786 ns is what interpreting it looked like. So the
 2.4x is OSR overhead and whatever the OSR entry's local kinds cost -- **not
 interpretation**.
 
-`ZUN_JIT_TRACE=1` prints nothing for `compute.ts`, which is the confirmation
-rather than a puzzle: the trace reports declines, and there is no decline.
+`ZUN_JIT_TRACE=1` prints nothing for `compute.ts`. **That was read here as the
+confirmation ("the trace reports declines, and there is no decline"), and the
+inference was unsound.** The trace only reported the declines reached while
+*building* an OSR entry; every decline taken *after* a build -- a local that
+does not pack into its declared kind (re-tested on every back-edge and not
+cached), the ping-pong demotion, a failing OSR entry call, a local-count
+mismatch -- printed nothing at all. Silence therefore covered both "compiled"
+and "refused on every single iteration", and the per-iteration numbers above
+are the only thing that distinguished them.
+
+Fixed 2026-12-10, in two halves:
+
+- those declines now print a line prefixed `[jit] osr-skip`, once per (method,
+  loop header, reason) so a per-back-edge refusal reports once instead of two
+  million times;
+- and a loop that *does* reach native code now says so, once, as
+  `[jit] osr-enter`. Silence no longer has to be interpreted at all.
+
+Both prefixes are deliberately **not** `[jit] loop`, which `build_osr_loop`
+uses and which the JIT census counts; the census is unchanged at 175 loops /
+25 methods with an identical identifier list.
+
+Measured over a patched `../rts/bench/analytic.ts`: **118 loops `osr-enter`,
+20 loops `osr-skip`** -- 20 loops that were built, counted as compiled by
+anyone reading the old silence, and then refused on *every* back-edge. 13 of
+them hold an `Any` in a local whose compiled entry declares `Object`, 5 hold an
+uninitialized slot against an `f64`, 2 hold a `Str` against `Other`. None of
+that was visible before.
+
+### The realm-store mirror, and `ZUN_MIRROR_TRACE=1`
+
+A top-level `let` whose name appears as an identifier word anywhere inside any
+function body -- the prelude's included -- gets its writes *mirrored* to the
+realm global store, so the loop body carries a `const.str` + `box.any` +
+`globalSet` builtin call on top of the plain store. Measured on a 2M-iteration
+top-level loop, release build, A/B/A:
+
+```
+let sum  = 0; …   2046 ms
+let zzq7 = 0; …      3 ms
+let sum  = 0; …   2130 ms
+```
+
+**680x, from the variable's name alone.** The cause is
+`collect_identifier_words` in `crates/zun_sema/src/check/mod.rs` (a word scan
+over the source text of every function span) feeding `globals_read_in_functions`,
+which `check/expr/assign.rs` consults. `sum` occurs in the prelude; `zzq7` does
+not.
+
+Re-measured 2026-12-10 end to end (`zun run` of the `.zm`, A/B/A): 1687 /
+66 / 1652 ms, which is the same effect with ~60 ms of process start-up in it.
+**And `[jit] osr-enter` settles what the silence could not: both loops are
+entered natively via OSR** (`<main>@0x0045` and `<main>@0x0035`). There is no
+hidden OSR decline here -- the whole factor is the mirror's `box.any` plus a
+`globalSet` host call executed inside the compiled loop, once per iteration.
+An earlier reading of this file blamed two silent OSR declines; that was a
+guess, and the instrument contradicts it.
+
+It used to be findable only by disassembling `<main>` and recognising the
+triple. `ZUN_MIRROR_TRACE=1` now names each mirrored binding at compile time:
+
+```
+[sema] realm-store mirror on `sum`: every module-scope write to it also emits
+box.any + a globalSet builtin, because the name appears as an identifier word
+inside some function body (globals_read_in_functions)
+```
+
+The fix is its own stage (the analysis is whole-program; see the reverted
+attempt below). Measure with a name the prelude does not use, or the mirror is
+what you are measuring.
 
 What remains true from the old finding: whole-method eligibility of `<main>` is
 still refused (a module body almost always contains a dynamic op, and the std
