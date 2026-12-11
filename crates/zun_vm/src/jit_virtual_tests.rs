@@ -319,3 +319,39 @@ fn a_caller_compiles_when_the_static_callee_of_its_virtual_call_is_not() {
     assert_eq!(plain, jitted);
     assert_eq!(defined, [true, false], "run compiles, Bad.step is bridged");
 }
+
+/// The OSR analogue of `a_caller_compiles_when_the_static_callee_of_its_virtual_call_is_not`:
+/// the method around the loop is ineligible (the `castclass` after it needs the
+/// exception bridge), so the loop can only run natively through an OSR entry, and
+/// the static callee of the loop's `callvirt` is the uncompilable `Bad.step`.
+///
+/// `prepare_region_callees` used to refuse the whole region for that, which is the
+/// residue the drift entry on the name-based virtual-callee gate names: the
+/// whole-method rule had already been relaxed to let the static callee keep a null
+/// slot, and the OSR path was left conservative. The loop now compiles and every
+/// call goes through the null-slot cold path, with Tier 0's answers.
+#[test]
+fn an_osr_loop_compiles_when_the_static_callee_of_its_virtual_call_is_not() {
+    let src = format!(
+        "{COLLISION}\
+        function run(b: Bad, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + b.step(k); }} \
+            const q: any = b; return t + (q as Bad).step(0) * 0; }}\n\
+        for (let r = 0; r < 4; r++) {{ console.log(run(new Bad(), 300)); }}"
+    );
+    let module = zun_compiler::compile_with_oxc(&src, true).expect("compiles");
+    let loaded = crate::load(&module.write()).expect("loads");
+    let mut plain = CaptureOutput::default();
+    zun_interp::run_with(&loaded, &mut plain, None).expect("tier 0 runs");
+    let jit = unsafe { zun_codegen::Jit::new_bridged(&loaded, bridge_config()) }.expect("jit");
+    let hook = crate::JitHook::with_threshold(jit, &loaded, 2);
+    let mut out = CaptureOutput::default();
+    {
+        let _bridge = BridgeScope::enter(&loaded, None, &mut out);
+        zun_interp::run_with(&loaded, &mut out, Some(&hook)).expect("jit runs");
+    }
+    assert_eq!(plain.lines, vec!["74850"; 4]);
+    assert_eq!(plain.lines, out.lines);
+    assert!(!hook.jit_is_defined(method_rid(&loaded, "", "run")), "run is only OSR-compiled");
+    assert!(!hook.jit_is_defined(method_rid(&loaded, "Bad", "step")), "Bad.step keeps a null slot");
+    assert!(hook.osr_transfers() > 0, "the loop must have run natively");
+}

@@ -1810,18 +1810,21 @@ let t = 0;
         assert_eq!(plain, jitted);
     }
 
-    /// A virtual call whose static callee is not compiled would dispatch through a null vtable
-    /// entry for its own receivers, so such a loop must stay interpreted (and answer as Tier 0
-    /// does).
+    /// A virtual call whose static callee is not compiled used to keep the loop
+    /// interpreted: its own receivers would dispatch through a null vtable entry.
+    /// Since the call site tests the slot (`zun_jit_call_virtual`), a null slot is a
+    /// cold path to the interpreter rather than a call into address zero, which is
+    /// what the whole-method rule already relies on. The loop now runs natively and
+    /// must still answer exactly as Tier 0 does.
     #[test]
-    fn a_loop_calling_an_uncompiled_virtual_method_stays_interpreted() {
+    fn a_loop_calling_an_uncompiled_virtual_method_runs_natively_through_the_bridge() {
         let src = "class D { v: number = 1; s: string = ''; step(i: number): number { this.s = 'k' + i; return this.v; } }\n\
             function run(d: D, n: number): number { let a = 0; for (let k = 0; k < n; k++) { a = a + d.step(k); } \
                 const q: any = d; return a + (q as D).v * 0; }\n\
             for (let r = 0; r < 4; r++) { console.log(run(new D(), 300)); }";
         let (plain, jitted, defined, osr) = tier0_and_jit(src, "run");
-        assert!(!defined);
-        assert_eq!(osr, 0, "the loop must not run natively");
+        assert!(!defined, "run casts to a class, so it is only OSR-compiled");
+        assert!(osr > 0, "the loop must run natively");
         assert_eq!(plain.0, vec!["300"; 4], "{plain:?}");
         assert_eq!(plain, jitted);
     }

@@ -1298,14 +1298,19 @@ impl Jit {
                 // With a bridge an ineligible implementation keeps a null slot, and the
                 // call site dispatches it through the interpreter (as eligibility assumes).
             }
-            // The static callee is the one the slots of its own receivers hold, so it must be
-            // compiled (as the whole-method rule requires); only its same-named siblings may
-            // keep a null slot.
-            if self.bridge_enabled
-                && (!self.eligible.contains(&rid) || !self.ensure_compiled(zm, rid)?)
-            {
+            // The static callee needs no more than its same-named siblings: with a
+            // bridge its slot may stay null too, and the call site dispatches a null
+            // slot through the interpreter. What it does have to be is marshalable by
+            // the packed-value ABI, because its signature is the one that cold path
+            // marshals. This mirrors `CalleeKind::VirtualStatic` in
+            // `eligible::analyze`, which the whole-method rule was relaxed to in
+            // `66df8fca` while this OSR path was left requiring a compiled callee.
+            //
+            // Without a bridge the refusal stands, and the loop above has already
+            // issued it: a null slot is only safe where there is a cold path to take.
+            if self.bridge_enabled && !eligible::bridge_marshalable(zm, rid) {
                 return Err(refuse(
-                    "the static callee of a virtual call in the loop is not compiled".into(),
+                    "the static callee of a virtual call in the loop cannot be bridged".into(),
                 ));
             }
         }
