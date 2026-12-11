@@ -6,9 +6,25 @@
 //! Heap operations (strings, objects, fields, `callvirt`, and unsupported
 //! builtins) stay on the interpreter; float remainder is compiled through the
 //! `zun_jit_math_fmod` libcall. Numeric array loads are a
-//! narrow read-only exception. Eligibility is a
-//! whole-call-graph fixpoint, so a JIT frame never calls back into the
-//! interpreter.
+//! narrow read-only exception.
+//!
+//! Corrected 2026-12-10, because the two sentences this paragraph used to end
+//! with were both stale:
+//!
+//! - **"a dynamic op taints the method" is no longer true.** `LoadDynamic` and
+//!   `StoreDynamic` are admitted (they lower to one call into the interpreter's
+//!   own arms, `translate/dynamic.rs`), as are `LoadFunction`, `CallIndirect`
+//!   and any `CallBuiltin` the generic builtin bridge can carry. What a dynamic
+//!   op does require is the JIT-to-interp bridge, checked in `method_candidate`
+//!   / `eligible_impl`.
+//! - **"a JIT frame never calls back into the interpreter" is no longer true**,
+//!   and stopped being the design: eligibility is a whole-call-graph fixpoint
+//!   *over the unbridged part*, and with a bridge configured a compiled method
+//!   may call an ineligible, non-throwing callee through it
+//!   (`Jit::new_bridged`, `docs/design/jit-interp-bridge.md`).
+//!
+//! Eligibility is still all-or-nothing per method; a loop inside an ineligible
+//! method reaches Tier 1 only through OSR (`JitHook::try_loop_osr`).
 
 use std::collections::{HashMap, HashSet};
 use zun_il::{decode_all, JitKind, Opcode, Operand};

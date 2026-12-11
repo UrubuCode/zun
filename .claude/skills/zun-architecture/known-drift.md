@@ -48,24 +48,78 @@ harness without one never finishes.
 
 ## Concept-level (decides whether the premise is exercised)
 
-- **OPEN - Tiering reach.** Eligibility is all-or-nothing per method
-  (`crates/zun_codegen/src/eligible.rs`), any dynamic op taints the method, and the
-  module top level never JITs (about 297x slower than the same loop in a function,
-  see `bench/README.md`). Most real programs therefore run in Tier 0. The fix is
-  the deferred foundation (JIT the module entry / OSR out of any frame), not a
-  local heuristic: the "drop the realm-store mirror for unread bindings" heuristic
-  was tried and reverted because the analysis is whole-program.
+- **PARTLY FIXED - Tiering reach.** Corrected 2026-12-10; two of this entry's
+  three claims were stale and had already cost work.
+  - **Stale: "about 297x".** `bench/README.md:27-50` records the top-level loop
+    being OSR-compiled out of the module entry frame as of 2026-12-01, at about
+    **2.4x** the in-function loop (6.5 ns vs 2.7 ns per iteration), not 297x.
+  - **Stale: "any dynamic op taints the method".** `eligible.rs:118-126` admits
+    `LoadDynamic`, `StoreDynamic`, `LoadFunction` and `CallIndirect`, and any
+    `CallBuiltin` the generic builtin bridge can carry. A dynamic op requires
+    the JIT-to-interp *bridge*, it does not taint the method. (The module doc at
+    `eligible.rs:1-11` said the same two stale things and also claimed "a JIT
+    frame never calls back into the interpreter", which the bridge contradicts;
+    fixed in the same change.)
+  - **Still true:** eligibility is all-or-nothing per method, and whole-method
+    eligibility of `<main>` is still refused, so a top-level loop reaches
+    Tier 1 only through OSR.
+  - **The open residue is the realm-store mirror**, and it is worth far more
+    than the 2.4x above. `collect_identifier_words`
+    (`crates/zun_sema/src/check/mod.rs:325-352`) scans the **source text** of
+    every function span, the prelude's included, so any top-level name that
+    appears as an identifier word anywhere gets a mirror on every write
+    (`check/expr/assign.rs:32-38`): a `const.str` + `box.any` + `globalSet`
+    builtin call beside the plain store. Measured on a 2M-iteration top-level
+    loop, release, A/B/A: `let sum` 2046 ms, `let zzq7` 3 ms, `let sum`
+    2130 ms. **680x from the variable's name alone.** Re-measured 2026-12-10
+    end to end: 1687 / 66 / 1652 ms.
+    **The mirror is the whole factor, and it is not an OSR problem.** The new
+    `[jit] osr-enter` line shows both loops entering native code via OSR
+    (`<main>@0x0045`, `<main>@0x0035`), so the cost is the `box.any` plus a
+    `globalSet` host call running *inside* the compiled loop, once per
+    iteration. Blaming it on silent OSR declines (as this session first did)
+    was a guess the instrument contradicts.
+    The reverted
+    "drop the mirror for unread bindings" attempt is at `bench/README.md:68-72`;
+    the analysis is whole-program, so this is its own stage.
+    `ZUN_MIRROR_TRACE=1` now names each mirrored binding at compile time, so
+    the next measurement does not need a disassembly to find it.
 - **OPEN - Type erasure.** Generics, unions, interfaces and structural types erase
   to `Any`. The typed fixed-layout world covers simple classes and numeric kinds.
-- **OPEN - Tier 0 does metadata lookups per access.** Field access and virtual
-  calls resolve through `self.types.get_field` / `resolve_virtual` in
-  `crates/zun_interp/src/lib.rs` instead of a pre-resolved slot.
+- **NOT DRIFT (recorded so audits stop reporting it) - "Tier 0 does metadata
+  lookups per access".** Checked 2026-12-10 by reading the three functions the
+  entry named, and the claim does not survive it. `get_field` is
+  `self.fields.get(rid).copied().flatten()` over a `Vec<Option<FieldLayout>>`
+  built at load (`crates/zun_types/src/lib.rs:251-253`); `resolve_virtual` is
+  two `Vec` indexes and a null filter (`:278-289`); and a method's instructions
+  are pre-decoded once per body into `(Instruction, size)` pairs plus a dense
+  offset→index map (`crates/zun_interp/src/decoded.rs`). That **is** a
+  pre-resolved table, which is what the entry asked for. Quickening the token
+  into the decoded instruction would remove one array index per access; it is an
+  optimisation, not an invariant, and **nobody has profiled it**, so there is no
+  evidence it is worth anything. Do not reopen this without a profile.
 
 ## Invariant-level
 
-- **OPEN - Verifier checks stack height only.** `zun_verify::ErrorKind` has no
-  type-mismatch or bad-token error; `StackValueKind` tracking is not implemented.
-  A wrongly typed `ldfld` verifies, so the JIT trusts the compiler.
+- **PARTLY FIXED - Verifier checks stack height only.** Token *existence* landed
+  2026-12-10. `ErrorKind::BadToken { table, rid }` is reported when a token
+  operand does not name a live row of a table its opcode allows;
+  `Opcode::token_tables()` and `Opcode::allows_null_token()`
+  (`crates/zun_il/src/opcode.rs`, beside the master table, pinned against the
+  operand kind by `token_tables_agree_with_operand_kind`) say which tables, and
+  the module side passes a bounds closure the way `catch_type_exists` is passed
+  (`crates/zun_vm/src/verify_module.rs`). Fixtures: `_Valid` / `_Invalid_BadToken`
+  per family in `crates/zun_verify/src/tests.rs`, a meta-test that every
+  token-bearing opcode rejects a dangling token, and `crates/zun_vm/tests/
+  verify_tokens.rs` for the real `verify_module` path.
+  **Sanctioned sentinel, allowed by design:** RID 0 on `call.indirect` and
+  `call.indirect.rest` is the erased dynamic callee (`zun_ilgen` emits
+  `Token::null(MethodDef)` for `DYNAMIC_FUNCTION`/`DYNAMIC_PREDICATE` and
+  `Token::null(MemberRef)` for `DYNAMIC_REDUCER`; `resolve_call_effect` gives the
+  null form its own arity). It is the only one; every other opcode rejects RID 0.
+  **Still open: types.** `StackValueKind` tracking is not implemented, so a
+  wrongly *typed* `ldfld` still verifies and the JIT still trusts the compiler
+  for that. A typed stack is its own project.
 - **OPEN - No redirectable JIT entry.** No atomic entry cell exists in
   `zun_codegen` or `zun_vm/src/jit_hook.rs`; tiering uses `RefCell<HashMap>`
   counters, and compiled-to-compiled calls bind `func_ids` directly, so recompiling
@@ -2496,6 +2550,20 @@ all (stays ~8.9 s), because the builtin `decoratorAccessGet` shares the name.
 `get`, `set`, `next`, `value` and `add` are exactly the names ordinary typed
 code uses most, so the over-approximation lands on the common case.
 
+**Corrected 2026-12-10: that cost claim is superseded by `98f4fd8e` ("a null
+virtual slot bridges to the interpreter instead of vetoing the caller").** With
+a bridge configured, an ineligible same-named implementation keeps a null vtable
+slot and the call site dispatches it through the interpreter instead of
+refusing the region, so a common method name no longer forfeits the loop on its
+own. Re-measure before quoting the ~8.9 s figure.
+
+**The residue is `crates/zun_codegen/src/lib.rs:1296-1303`:** the *static*
+callee of a virtual call in the region must itself be eligible and compiled
+("the static callee of a virtual call in the loop is not compiled"), even with
+the bridge, because the receivers of its own class hold its slot. Only its
+same-named siblings may keep a null slot. That one method is still a hard gate
+on the whole region.
+
 The precise rule is a class-hierarchy walk, and it is only sound if a
 structurally-typed receiver cannot reach an implementation outside the walked
 hierarchy. That is unsettled, and it is the same question the shape/slot work
@@ -2661,6 +2729,50 @@ across the suite once and record which tests actually reach Tier 1 today. That
 is also the honest baseline for scoring the bridge, which should convert some
 of those silent skips into real coverage.
 
+### 2026-12-10: the other half of this — five tests asserted `!is_compiled`
+
+The mirror-image failure, and it had gone red. Five tests asserted "this must
+stay in Tier 0" after the engine passed them, and while red they hid any real
+failure in the same two files.
+
+Renamed and inverted:
+
+- `equivalence_number_and_array_methods.rs`:
+  `string_source_methods_use_interpreter_fallback` →
+  `string_source_methods_are_jit_equivalent`, and
+  `string_is_empty_uses_interpreter_fallback` →
+  `string_is_empty_is_jit_equivalent`. Both now assert
+  `jit.is_compiled(entry)` and tier agreement through
+  `assert_tier0_or_jit_equivalent` (which also sweeps the string table after
+  every interning). File 42/0.
+- `equivalence_dynamic_fallback.rs`:
+  `nullish_coalescing_uses_the_interpreter_fallback_boundary` →
+  `nullish_coalescing_is_jit_equivalent`, asserting `is_compiled` plus
+  `assert_equivalent`. File 45/0.
+
+**And a distinction worth keeping, because two of the five were not what they
+looked like.** `default_parameter_…` and `method_default_parameter_…` failed
+their `!jit.is_compiled` assertion but are **not** compiled: `is_compiled` is
+"eligible AND not cached-failed", so straight after `Jit::new` — which compiles
+nothing — it answers `true` for anything eligibility admits. Eligibility had
+widened; translation still refuses them with `call argument: an any value meets
+a Num(F64) slot` (the omitted argument is materialized as a boxed `any` against
+an `f64` parameter slot). Asserting `is_compiled` there would have been a test
+that passes by being more wrong. They are now
+`default_parameter_call_is_eligible_but_declines_translation` and its method
+sibling: they call `ensure_compiled`, assert it errs, assert `!is_compiled`
+*after* the attempt, and pin the decline reason. **A test that reads
+`is_compiled` from a `Jit::new` is asking about eligibility, not about
+compilation.**
+
+The remaining stale siblings were counted rather than estimated: **125 tests**
+across `crates/zun_codegen/tests/equivalence_*.rs` still assert
+`!jit.is_compiled`, the largest groups being
+`equivalence_number_and_array_methods` (40),
+`equivalence_dynamic_fallback` (34) and `equivalence_array_set_ops` (21). Every
+one will go stale the same way. That is the audit this section already asked
+for, from the other direction.
+
 ### NEW OPEN - a runtime tag mismatch is reported as corrupt IL
 
 `convert()` at `crates/zun_interp/src/stack.rs:525` turns any non-numeric
@@ -2751,3 +2863,57 @@ contradicting a reading:**
 - `cargo test -p zun_compiler` compiles every `crates/zun_prelude/builtin/*.zun`
   via `standard_library_source_is_compilable_by_zun`, in seconds. It is the cheap
   prelude gate; use it instead of the ~5-minute `zun_cli` link.
+
+## 2026-12-10: the OSR trace was silent on declines, so silence read as "compiled"
+
+`JitHook::try_loop_osr` (`crates/zun_vm/src/jit_hook.rs`) had **eight** exits
+returning `None`. `build_osr_loop` reported the ones it reached itself
+(`[jit] loop … stays interpreted: …`), but every decline taken *after* a
+successful build printed nothing. So a loop that was compiled and a loop that
+was refused on every single back-edge produced identical output: none. The
+inference "the trace reports declines, and there is no decline, therefore it is
+compiled" was written into `bench/README.md:44-45` and acted on.
+
+Every exit, and what it does now:
+
+| exit | traces? |
+|---|---|
+| cached `OsrLoop::Rejected` | no, deliberately — the verdict was reported when reached, and this arm runs once per back-edge forever |
+| below the hotness threshold | no — cold is not a decline |
+| verdict is not `Ready` | `build_osr_loop` reports it, **except** `method_rid == 0`, which it suppressed; that one is now `osr-skip no-patchpoint` |
+| `kinds.len() != locals.len()` | new: `osr-skip local-count` |
+| a local does not `packs_into` its declared kind | new: `osr-skip local-kind`, naming the slot, the value's representation and the declared kind, **and saying that it is not cached** |
+| no current heap | new: `osr-skip no-heap` |
+| the compiled OSR entry call errored | new: `osr-skip entry-failed`, with the error |
+| `should_demote` ping-pong | new: `osr-skip demoted`, with the transfer/deopt counts |
+
+And the positive half, because silence had to stop needing interpretation at
+all: a loop that **does** reach native code says so once, as
+`[jit] osr-enter <name>@<pc>`.
+
+**Measured over a patched `../rts/bench/analytic.ts`: 118 `osr-enter`, 20
+`osr-skip`.** Those 20 loops were built, counted as compiled by anyone reading
+the old silence, and then refused on *every* back-edge: 13 hold an `Any` in a
+local whose compiled entry declares `Object`, 5 hold an uninitialized slot
+against an `f64`, 2 hold a `Str` against `Other`. That is a worthwhile target
+in itself and nothing had reported it.
+
+**Output format is load-bearing.** The prefix is `[jit] osr-skip`, not
+`[jit] loop`: the JIT census counts `[jit] loop` lines, and a shared prefix
+would have moved its baseline. Lines are deduplicated per
+`(method_rid, header_pc, tag)`, so a decline re-tested on every back-edge prints
+once instead of two million times.
+
+**The `packs_into` exit is the interesting one**: it is not cached, so the loop
+re-runs the whole OSR entry check, fails it and falls back, on every single
+iteration, forever. Nothing said so, and it is 20 of the benchmark's loops.
+
+Not fixed here, and a separate cause: the realm-store mirror. See the
+"Tiering reach" entry at the top of this file for the 680x measurement, and
+`ZUN_MIRROR_TRACE=1` for the diagnostic that now names it. Note that the 680x
+program's loop *is* `osr-enter`ed, so the mirror and these silent declines are
+two different problems; conflating them was the first mistake this entry
+corrects.
+
+**Census unchanged**: 175 `[jit] loop` / 25 `[jit] method`, identifier lists
+byte-identical before and after, because both new lines use their own prefix.
