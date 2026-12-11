@@ -2,7 +2,7 @@
 //!
 //! `print` is listed first so its registry id is 0 (the implicit builtin).
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 
 fn print_line(args: &[NativeArg], sink: &mut dyn Sink) -> Result<NativeValue, NativeError> {
     sink.println(&args[0].display());
@@ -27,24 +27,28 @@ pub const MODULE: crate::Module = crate::Module {
             name: "print",
             params: &[Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: print_line,
         },
         NativeFn {
             name: "println",
             params: &[Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: print_line,
         },
         NativeFn {
             name: "eprint",
             params: &[Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: eprint_line,
         },
         NativeFn {
             name: "eprintln",
             params: &[Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: eprint_line,
         },
     ],

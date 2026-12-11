@@ -8,7 +8,7 @@
 //! (`crate::math::f16_round` and `crate::math::js_random`), so there is no
 //! second implementation of either.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 use crate::math::{f16round_late, random_late};
 
@@ -22,6 +22,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "f16roundNumber",
             params: &[F64],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: f16round_late,
         },
         // `Math.random()`: a float in [0, 1).
@@ -29,6 +30,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "randomNumber",
             params: &[],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: random_late,
         },
     ],

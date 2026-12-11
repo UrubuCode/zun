@@ -1,5 +1,15 @@
 # Array built-ins: optimization audit
 
+> **Stale name, 2026-12-11.** `eligible.rs::math_builtin` no longer exists. The
+> "cannot raise" judgement it held is now `zun_natives::Effects::can_raise`,
+> declared on each `NativeFn` row and read by `eligible.rs::builtin_cannot_raise`;
+> `allocation_builtin` now reads `Effects::allocates`. Where this document says
+> "add a `math_builtin` entry", set `effects: Effects::CANNOT_RAISE` on the
+> native instead, and update the frozen `LEGACY_MATH_BUILTINS` gate list in
+> `eligible.rs::invariant_tests` in the same commit. Nothing else in the
+> analysis below changes.
+
+
 Scope: `Array.prototype.*`, `Array.*`, array iterators. Read-only audit; every item below was verified in code unless marked "not confirmed". Paths are relative to `crates/`.
 
 ## Summary

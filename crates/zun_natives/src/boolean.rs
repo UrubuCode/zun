@@ -1,7 +1,7 @@
 //! `zun:boolean` — the `Boolean` wrapper surface: JS truthiness coercion and
 //! the primitive `boolean.toString()` rendering.
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 
 /// ECMAScript truthiness of a single argument, mirroring the interpreter's
 /// `is_truthy` (used for `if`/`&&` on dynamic callback results): `false`,
@@ -63,12 +63,14 @@ pub const MODULE: crate::Module = crate::Module {
             name: "booleanCoerce",
             params: &[Opaque],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: truthy,
         },
         NativeFn {
             name: "booleanToString",
             params: &[Bool],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: to_string,
         },
     ],

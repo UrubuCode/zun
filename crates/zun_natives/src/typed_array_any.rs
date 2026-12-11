@@ -14,7 +14,7 @@
 //! appended last in [`crate::MODULES`] so every existing dispatch id stays
 //! stable.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "typed-array intrinsic requires an interpreter heap");
 
@@ -37,6 +37,7 @@ macro_rules! typed_array_any_module {
                         name: concat!($native, "GetAny"),
                         params: &[$view_ty, U64],
                         ret: Opaque,
+                        effects: Effects::DEFAULT,
                         imp: unavailable,
                     },
                 )+
@@ -46,6 +47,7 @@ macro_rules! typed_array_any_module {
                     name: "numberToIndex",
                     params: &[F64],
                     ret: U64,
+                    effects: Effects::DEFAULT,
                     imp: unavailable,
                 },
             ],

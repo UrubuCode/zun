@@ -6,7 +6,7 @@
 //! compiler-free runtime) it throws the same "code generation from strings
 //! disallowed" error as `new Function`.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "codegen intrinsic requires an interpreter heap");
 
@@ -24,6 +24,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "indirectEval",
             params: &[Opaque],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

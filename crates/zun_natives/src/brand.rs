@@ -3,7 +3,7 @@
 //! Serviced on the interpreter floor: the answer reads the operand's run-time
 //! type from the managed heap.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "brand intrinsic requires an interpreter heap");
 
@@ -23,6 +23,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "hasPrivateBrand",
             params: &[Opaque, U32, Str],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

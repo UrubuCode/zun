@@ -1,5 +1,15 @@
 # Number and Boolean: optimization audit
 
+> **Stale name, 2026-12-11.** `eligible.rs::math_builtin` no longer exists. The
+> "cannot raise" judgement it held is now `zun_natives::Effects::can_raise`,
+> declared on each `NativeFn` row and read by `eligible.rs::builtin_cannot_raise`;
+> `allocation_builtin` now reads `Effects::allocates`. Where this document says
+> "add a `math_builtin` entry", set `effects: Effects::CANNOT_RAISE` on the
+> native instead, and update the frozen `LEGACY_MATH_BUILTINS` gate list in
+> `eligible.rs::invariant_tests` in the same commit. Nothing else in the
+> analysis below changes.
+
+
 ## Summary
 - The instance formatters (`toFixed`/`toExponential`/`toPrecision`/`toString(radix)`) are Tier0-only. They box the argument to `Any` and are formatted via a name-string `match` in the interpreter.
 - `Number.isNaN`/`isFinite`/`isInteger`/`isSafeInteger` and `Boolean(x)` take an `Opaque` argument, which forces `Any` marshaling. They are not JIT-lowered, even though the typed `isNaN`/`isFinite` variants are.

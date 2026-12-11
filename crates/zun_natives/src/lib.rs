@@ -312,8 +312,59 @@ pub trait Sink {
 /// The implementation of a native function: neutral args in, neutral value out.
 pub type Imp = fn(&[NativeArg], &mut dyn Sink) -> Result<NativeValue, NativeError>;
 
-/// One native function: its name, signature, and implementation, together. Its
-/// dispatch id is assigned by position in the registry, not stored here.
+/// What calling a native can do besides returning its value.
+///
+/// This is a *declared property of the native*, read by consumers such as JIT
+/// eligibility. Before it existed, the same knowledge lived in hand-written
+/// name lists in `zun_codegen`, which is the drift it closes: the table that
+/// owns the native owns the answer.
+///
+/// The two flags are conservative in opposite directions, so each says which
+/// way its own default errs:
+///
+/// - `can_raise` defaults to `true`. A caller that trusts a wrong `false` emits
+///   code that cannot signal a throw the interpreter would have raised, so the
+///   unsafe direction is "claims it cannot raise". The default therefore claims
+///   nothing.
+/// - `allocates` defaults to `false`, and is a positive declaration rather than
+///   a conservative one. Its only consumer rejects compilation when it is set,
+///   so a missing mark costs nothing but a wrong one costs lost compilation.
+///   The exact set is pinned by a test rather than by a default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effects {
+    /// Whether a call can raise a JS error. Compiled code may not be able to
+    /// signal one through the pending-exception channel, so a native inside a
+    /// protected region with this set stays on Tier 0.
+    pub can_raise: bool,
+    /// Whether a call allocates a managed object as its result.
+    pub allocates: bool,
+}
+
+impl Effects {
+    /// Says nothing: assume a call can raise, and do not claim it allocates.
+    /// Every native carries this unless its row states otherwise.
+    pub const DEFAULT: Self = Self {
+        can_raise: true,
+        allocates: false,
+    };
+
+    /// A total numeric intrinsic: it returns a value for every input in its
+    /// declared signature and raises nothing.
+    pub const CANNOT_RAISE: Self = Self {
+        can_raise: false,
+        allocates: false,
+    };
+
+    /// Allocates a managed object as its result.
+    pub const ALLOCATES: Self = Self {
+        can_raise: true,
+        allocates: true,
+    };
+}
+
+/// One native function: its name, signature, effects, and implementation,
+/// together. Its dispatch id is assigned by position in the registry, not
+/// stored here.
 pub struct NativeFn {
     /// The name as imported in Zun.
     pub name: &'static str,
@@ -321,6 +372,8 @@ pub struct NativeFn {
     pub params: &'static [NativeTy],
     /// Return type.
     pub ret: NativeTy,
+    /// What a call can do besides return its value; see [`Effects`].
+    pub effects: Effects,
     /// The runtime implementation.
     pub imp: Imp,
 }

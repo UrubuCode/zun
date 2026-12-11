@@ -10,7 +10,7 @@
 //! stays in control. Read-only ambient state (`env`/`cwd`/args/tty) is read
 //! straight from the OS, like the clock in `zun:time`.
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 
 /// Read one line from stdin without its trailing newline; `""` at end-of-input.
 fn stdin_line(_: &[NativeArg], sink: &mut dyn Sink) -> Result<NativeValue, NativeError> {
@@ -108,66 +108,77 @@ pub const MODULE: crate::Module = crate::Module {
             name: "stdinLine",
             params: &[],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: stdin_line,
         },
         NativeFn {
             name: "stdoutWrite",
             params: &[Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: stdout_write,
         },
         NativeFn {
             name: "stderrWrite",
             params: &[Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: stderr_write,
         },
         NativeFn {
             name: "exitProcess",
             params: &[I64],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: exit_process,
         },
         NativeFn {
             name: "envGet",
             params: &[Str],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: env_get,
         },
         NativeFn {
             name: "envHas",
             params: &[Str],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: env_has,
         },
         NativeFn {
             name: "cwd",
             params: &[],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: cwd,
         },
         NativeFn {
             name: "argCount",
             params: &[],
             ret: I64,
+            effects: Effects::DEFAULT,
             imp: arg_count,
         },
         NativeFn {
             name: "argAt",
             params: &[I64],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: arg_at,
         },
         NativeFn {
             name: "isTty",
             params: &[],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: is_tty,
         },
         NativeFn {
             name: "cryptoRandomU64",
             params: &[],
             ret: I64,
+            effects: Effects::DEFAULT,
             imp: crypto_random_u64,
         },
     ],

@@ -8,7 +8,7 @@
 //! `Object.getOwnPropertyDescriptor(globalThis, name)` reports the specified
 //! attributes. Serviced on the interpreter floor.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "realm intrinsic requires an interpreter heap");
 
@@ -28,6 +28,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "globalDefineBuiltin",
             params: &[Str, Opaque, Bool, Bool],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

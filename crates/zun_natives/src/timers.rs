@@ -14,7 +14,7 @@
 //! function), dispatched on by the interpreter floor. A handle is a `number`
 //! (`F64`) — the scheduler [`TaskId`] it names.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "timer intrinsic requires an interpreter heap and scheduler");
 
@@ -29,6 +29,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "setTimeout",
             params: &[Opaque, F64],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `setInterval(cb, ms)` → numeric handle (repeats).
@@ -36,18 +37,21 @@ pub const MODULE: crate::Module = crate::Module {
             name: "setInterval",
             params: &[Opaque, F64],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "clearTimeout",
             params: &[F64],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "clearInterval",
             params: &[F64],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `queueMicrotask(cb)` → enqueue a microtask directly.
@@ -55,6 +59,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "queueMicrotask",
             params: &[Opaque],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `setImmediate(cb)` → a 0-delay macrotask; returns a numeric handle.
@@ -62,6 +67,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "setImmediate",
             params: &[Opaque],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `setTimeout(cb, ms, ...args)` / `setInterval(cb, ms, ...args)`: the extra
@@ -70,12 +76,14 @@ pub const MODULE: crate::Module = crate::Module {
             name: "setTimeoutArgs",
             params: &[Opaque, F64, Array],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "setIntervalArgs",
             params: &[Opaque, F64, Array],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

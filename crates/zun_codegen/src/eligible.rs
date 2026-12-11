@@ -384,6 +384,8 @@ fn exception_regions_jit_safe(
     throw_count >= 1 || call_in_try
 }
 
+/// Whether the instruction is a `CallBuiltin` of a native declared to allocate
+/// its result ([`zun_natives::Effects::allocates`]).
 fn allocation_builtin(instr: &zun_il::Instruction) -> bool {
     if instr.opcode != Opcode::CallBuiltin {
         return false;
@@ -391,59 +393,16 @@ fn allocation_builtin(instr: &zun_il::Instruction) -> bool {
     let Operand::Imm32(id) = instr.operand else {
         return false;
     };
-    matches!(
-        zun_natives::by_id(id as u32).map(|f| f.name),
-        Some("mapNew" | "setNew")
-    )
+    zun_natives::by_id(id as u32).is_some_and(|f| f.effects.allocates)
 }
 
-fn math_builtin(instr: &zun_il::Instruction) -> bool {
+/// Whether the `CallBuiltin`'s native is declared unable to raise
+/// ([`zun_natives::Effects::can_raise`]).
+fn builtin_cannot_raise(instr: &zun_il::Instruction) -> bool {
     let Operand::Imm32(id) = instr.operand else {
         return false;
     };
-    matches!(
-        zun_natives::by_id(id as u32).map(|f| f.name),
-        Some(
-            "abs"
-                | "sqrt"
-                | "cbrtNumber"
-                | "min"
-                | "max"
-                | "sqrtNumber"
-                | "minNumber"
-                | "maxNumber"
-                | "floor"
-                | "ceil"
-                | "round"
-                | "truncNumber"
-                | "floorNumber"
-                | "ceilNumber"
-                | "roundNumber"
-                | "powNumber"
-                | "sinNumber"
-                | "cosNumber"
-                | "expNumber"
-                | "logNumber"
-                | "log10Number"
-                | "log2Number"
-                | "expm1Number"
-                | "log1pNumber"
-                | "sinhNumber"
-                | "coshNumber"
-                | "tanhNumber"
-                | "tanNumber"
-                | "atan2Number"
-                | "hypotNumber"
-                | "signNumber"
-                | "isFinite"
-                | "isNaN"
-                | "isNegativeZero"
-                | "isSafeInteger"
-                | "asinhNumber"
-                | "acoshNumber"
-                | "atanhNumber"
-        )
-    )
+    zun_natives::by_id(id as u32).is_some_and(|f| !f.effects.can_raise)
 }
 
 /// Whether a field (by FieldDef token RID) has a JIT-representable type, i.e.
@@ -2339,6 +2298,115 @@ mod invariant_tests {
     use super::*;
     use zun_il::{Instruction, Opcode, Operand};
 
+    /// The names `eligible.rs` used to hold in `math_builtin`, verbatim as of
+    /// `797b5788`. This list is frozen on purpose: it is the transcription gate
+    /// for moving the "cannot raise" judgement into `zun_natives::Effects`.
+    /// Moving a native in or out of it is a *new judgement about that native*
+    /// and does not belong in that move; change it only in a commit that argues
+    /// the reclassification.
+    const LEGACY_MATH_BUILTINS: &[&str] = &[
+        "abs",
+        "sqrt",
+        "cbrtNumber",
+        "min",
+        "max",
+        "sqrtNumber",
+        "minNumber",
+        "maxNumber",
+        "floor",
+        "ceil",
+        "round",
+        "truncNumber",
+        "floorNumber",
+        "ceilNumber",
+        "roundNumber",
+        "powNumber",
+        "sinNumber",
+        "cosNumber",
+        "expNumber",
+        "logNumber",
+        "log10Number",
+        "log2Number",
+        "expm1Number",
+        "log1pNumber",
+        "sinhNumber",
+        "coshNumber",
+        "tanhNumber",
+        "tanNumber",
+        "atan2Number",
+        "hypotNumber",
+        "signNumber",
+        "isFinite",
+        "isNaN",
+        "isNegativeZero",
+        "isSafeInteger",
+        "asinhNumber",
+        "acoshNumber",
+        "atanhNumber",
+    ];
+
+    /// The names `eligible.rs` used to hold in `allocation_builtin`, verbatim as
+    /// of `797b5788`. Frozen for the same reason as `LEGACY_MATH_BUILTINS`.
+    const LEGACY_ALLOCATION_BUILTINS: &[&str] = &["mapNew", "setNew"];
+
+    /// Every native in the registry, in dispatch-id order.
+    fn all_natives() -> Vec<&'static zun_natives::NativeFn> {
+        (0u32..)
+            .map_while(zun_natives::by_id)
+            .collect::<Vec<_>>()
+    }
+
+    /// The set of natives declared unable to raise must be exactly the old
+    /// hand-written `math_builtin` list.
+    ///
+    /// A machine check, not care: the move touched 660 table rows. A slip
+    /// towards "cannot raise" is an unsignalled throw inside a `try` (unsafe);
+    /// a slip the other way is lost compilation (safe, but silent). Both fail
+    /// here.
+    #[test]
+    fn the_cannot_raise_set_is_exactly_the_old_math_list() {
+        let mut declared: Vec<&str> = all_natives()
+            .iter()
+            .filter(|f| !f.effects.can_raise)
+            .map(|f| f.name)
+            .collect();
+        declared.sort_unstable();
+        declared.dedup();
+        let mut expected: Vec<&str> = LEGACY_MATH_BUILTINS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(declared, expected);
+        // Every name in the old list must still name a native, or the set
+        // comparison above could pass by both sides missing it.
+        for name in LEGACY_MATH_BUILTINS {
+            assert!(
+                all_natives().iter().any(|f| f.name == *name),
+                "no native named {name}"
+            );
+        }
+    }
+
+    /// The set of natives declared to allocate must be exactly the old
+    /// hand-written `allocation_builtin` list.
+    #[test]
+    fn the_allocates_set_is_exactly_the_old_allocation_list() {
+        let mut declared: Vec<&str> = all_natives()
+            .iter()
+            .filter(|f| f.effects.allocates)
+            .map(|f| f.name)
+            .collect();
+        declared.sort_unstable();
+        declared.dedup();
+        let mut expected: Vec<&str> = LEGACY_ALLOCATION_BUILTINS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(declared, expected);
+        for name in LEGACY_ALLOCATION_BUILTINS {
+            assert!(
+                all_natives().iter().any(|f| f.name == *name),
+                "no native named {name}"
+            );
+        }
+    }
+
     /// D5 invariant: every builtin the eligibility predicates admit must have a
     /// lowering the translator will actually pick. A builtin is either
     /// *specialised* (a `builtin_desc` descriptor or one of the hand-lowered
@@ -2448,14 +2516,14 @@ fn any_aware(op: Opcode) -> bool {
 /// length, a frozen or non-extensible array) that the lowered code does not signal
 /// through the pending-exception channel. Outside a protected region that is a known
 /// gap of those lowerings; inside one it would turn "caught" into "not raised", so a
-/// method with one in a `try` stays on Tier 0. Float and integer math builtins cannot
-/// raise; every other builtin is treated as able to.
+/// method with one in a `try` stays on Tier 0. Whether a builtin can raise is the
+/// native's own declared [`zun_natives::Effects`], not a list kept here.
 fn may_raise_unsignalled(instr: &zun_il::Instruction) -> bool {
     match instr.opcode {
         Opcode::NewArray | Opcode::StoreArray | Opcode::ArrayPush | Opcode::ArrayPop => true,
         // A bridged builtin signals its throw through the pending channel, so a
         // handler around one still catches what Tier 0 raised.
-        Opcode::CallBuiltin => !math_builtin(instr) && !is_bridged_builtin(instr),
+        Opcode::CallBuiltin => !builtin_cannot_raise(instr) && !is_bridged_builtin(instr),
         _ => false,
     }
 }

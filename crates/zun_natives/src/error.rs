@@ -9,7 +9,7 @@
 //! access to the frame stack and so returns an empty trace (the `Error` getter
 //! still renders its `name`/`message` header on top of it).
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 
 /// Heap-free fallback (see the module note): no frame stack is reachable here,
 /// so the captured trace is empty.
@@ -28,6 +28,7 @@ pub const MODULE: crate::Module = crate::Module {
         name: "captureStackTrace",
         params: &[],
         ret: Str,
+        effects: Effects::DEFAULT,
         imp: capture_stack_trace,
     }],
 };

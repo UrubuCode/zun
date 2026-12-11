@@ -1,6 +1,6 @@
 //! `time` group of `zun:core` — clocks.
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 
 fn now_millis(_: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError> {
     let ms = std::time::SystemTime::now()
@@ -17,6 +17,7 @@ pub const MODULE: crate::Module = crate::Module {
         name: "nowMillis",
         params: &[],
         ret: I64,
+        effects: Effects::DEFAULT,
         imp: now_millis,
     }],
 };

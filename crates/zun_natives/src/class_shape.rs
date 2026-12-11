@@ -4,7 +4,7 @@
 //! Serviced on the interpreter floor: the answer edits the managed prototype
 //! object a class owns.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "classShape intrinsic requires an interpreter heap");
 
@@ -22,6 +22,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "nullPrototype",
             params: &[U32],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `dynamicBase(classRid, name)`: record that the class whose metadata
@@ -32,6 +33,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "dynamicBase",
             params: &[U32, Str],
             ret: Void,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

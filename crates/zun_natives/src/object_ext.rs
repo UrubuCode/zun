@@ -4,7 +4,7 @@
 //! Serviced on the interpreter floor: they read the managed heap and can
 //! re-enter the interpreter to run a script-installed method.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "object intrinsic requires an interpreter heap");
 
@@ -24,6 +24,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "objectProtoCall",
             params: &[Opaque, Str, Opaque],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

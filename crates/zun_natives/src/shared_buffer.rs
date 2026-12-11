@@ -2,7 +2,7 @@
 //!
 //! Serviced on the interpreter floor: the brand lives on the managed buffer.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "sharedBuffer intrinsic requires an interpreter heap");
 
@@ -18,6 +18,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "bufferMarkShared",
             params: &[Buffer],
             ret: Buffer,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

@@ -15,7 +15,7 @@
 //!
 //! The wire format is defined once in `zun_core::serde`.
 
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "serialize/deserialize require an interpreter heap");
 
@@ -31,6 +31,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "serialize",
             params: &[Opaque],
             ret: U8Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
@@ -40,6 +41,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "deserialize",
             params: &[U8Array],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

@@ -1,4 +1,4 @@
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "managed array intrinsic requires an interpreter heap");
 
@@ -18,6 +18,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayAt",
             params: &[Array, F64],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `findLast(cb)` / `findLastIndex(cb)` — reverse iteration, callback
@@ -26,12 +27,14 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayFindLast",
             params: &[Array, Function],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayFindLastIndex",
             params: &[Array, Function],
             ret: I32,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `flat(depth=1)` — recursively flattens nested arrays up to `depth`
@@ -40,6 +43,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayFlat",
             params: &[Array, F64],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `flatMap(cb)` — `map(cb)` then a single flatten level.
@@ -47,6 +51,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayFlatMap",
             params: &[Array, Function],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // Iterator helpers. For this floor each returns a fresh managed Array
@@ -56,18 +61,21 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayKeys",
             params: &[Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayValues",
             params: &[Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayEntries",
             params: &[Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `splice(start, deleteCount, ...items)` — deletes and inserts the items
@@ -77,24 +85,28 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayFill",
             params: &[Array, Opaque, Opaque, Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayCopyWithin",
             params: &[Array, Opaque, Opaque, Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arraySpliceArgs",
             params: &[Array, Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arraySpliceInsert",
             params: &[Array, U64, U64, Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // No-initial-value `reduce`/`reduceRight`: seed from the first/last
@@ -103,12 +115,14 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayReduceNoInit",
             params: &[Array, Function],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayReduceRightNoInit",
             params: &[Array, Function],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `Array.isArray(x)`.
@@ -116,6 +130,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayIsArray",
             params: &[Opaque],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `Array.from(arrayLike_or_iterable, mapFn?)`. v1 accepts a managed Array
@@ -125,18 +140,21 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayFrom",
             params: &[Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayDestructure",
             params: &[Opaque, U32],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayFromMapped",
             params: &[Opaque, Function],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `arraySpreadAppend(target, source)` appends every element of the
@@ -148,6 +166,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arraySpreadAppend",
             params: &[Array, Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `arraySlice(source, start)` returns a fresh managed Array holding the
@@ -158,6 +177,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arraySlice",
             params: &[Array, U64],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `coalesceUndefined(value, fallback)` returns `fallback` when `value`
@@ -167,6 +187,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "coalesceUndefined",
             params: &[Opaque, Opaque],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `objectRest(source, excludedKeys)` returns a fresh dynamic object
@@ -176,6 +197,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "objectRest",
             params: &[Opaque, Array],
             ret: DynamicObject,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // ES2023 change-array-by-copy methods (NUCLEUS #7 remaining). Each
@@ -189,18 +211,21 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayToSorted",
             params: &[Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayToSortedBy",
             params: &[Array, Function],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayToReversed",
             params: &[Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `with(index, value)` — a copy with `index` replaced; a negative
@@ -210,6 +235,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayWith",
             params: &[Array, I64, Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `toSpliced(start, deleteCount, ...items)` — a copy with the splice
@@ -218,6 +244,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayToSpliced",
             params: &[Array, U64, U64, Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `group(cb)` / `groupToMap(cb)` (array grouping proposal). `group`
@@ -228,12 +255,14 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayGroup",
             params: &[Array, Function],
             ret: DynamicObject,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayGroupToMap",
             params: &[Array, Function],
             ret: Map,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `concat(...items)` - the receiver followed by each gathered item;
@@ -243,6 +272,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayConcat",
             params: &[Array, Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `slice(start?, end?)` with ECMAScript relative-index clamping, and the
@@ -251,36 +281,42 @@ pub const MODULE: crate::Module = crate::Module {
             name: "methodCallSpread",
             params: &[Opaque, Opaque, Array],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arraySliceArgs",
             params: &[Array, Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arraySliceRange",
             params: &[Array, F64, F64],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayIndexOf",
             params: &[Array, Opaque, F64],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayLastIndexOf",
             params: &[Array, Opaque, F64],
             ret: F64,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayIncludes",
             params: &[Array, Opaque, F64],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // In-place `reverse()`, returning the receiver.
@@ -288,6 +324,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayReverse",
             params: &[Array],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `anyIsUndefined(value)` — whether the value reads as `undefined`.
@@ -297,60 +334,70 @@ pub const MODULE: crate::Module = crate::Module {
             name: "anyIsUndefined",
             params: &[Opaque],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "destructOpen",
             params: &[Opaque],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "destructStep",
             params: &[Opaque, F64],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "destructRest",
             params: &[Opaque, U64],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "destructFinish",
             params: &[Opaque, Bool],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayLikePush",
             params: &[Opaque, Array],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayLikeFill",
             params: &[Opaque, Array],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayLikeReverse",
             params: &[Opaque, Array],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayLikePop",
             params: &[Opaque],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "arrayFromArrayLike",
             params: &[Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `CreateListFromArrayLike` for an argument list (`Reflect.apply`,
@@ -360,6 +407,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "arrayFromArgumentList",
             params: &[Opaque],
             ret: Array,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

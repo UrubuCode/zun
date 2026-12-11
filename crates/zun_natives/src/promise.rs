@@ -1,4 +1,4 @@
-use crate::{NativeFn, NativeTy::*};
+use crate::{Effects, NativeFn, NativeTy::*};
 
 unavailable_stub!(unavailable, "Promise intrinsic requires an interpreter heap");
 
@@ -9,6 +9,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "promiseNew",
             params: &[],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `Promise.withResolvers()` → `{ promise, resolve, reject }` as a
@@ -18,36 +19,42 @@ pub const MODULE: crate::Module = crate::Module {
             name: "promiseWithResolvers",
             params: &[],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseResolve",
             params: &[Promise, Opaque],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseReject",
             params: &[Promise, Str],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseState",
             params: &[Promise],
             ret: U8,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseResult",
             params: &[Promise],
             ret: Opaque,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseIsReady",
             params: &[Promise],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // Chaining surface. Callbacks arrive as raw values (a function, or
@@ -57,18 +64,21 @@ pub const MODULE: crate::Module = crate::Module {
             name: "promiseThen",
             params: &[Promise, Opaque, Opaque],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseCatch",
             params: &[Promise, Opaque],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseFinally",
             params: &[Promise, Opaque],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // Statics `Promise.*`.
@@ -76,36 +86,42 @@ pub const MODULE: crate::Module = crate::Module {
             name: "promiseResolveStatic",
             params: &[Opaque],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseRejectStatic",
             params: &[Opaque],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseAll",
             params: &[Array],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseAllSettled",
             params: &[Array],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseRace",
             params: &[Array],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         NativeFn {
             name: "promiseAny",
             params: &[Array],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
         // `new Promise(executor)`: build a pending promise plus its resolve/reject
@@ -118,6 +134,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "promiseNewExecutor",
             params: &[Opaque],
             ret: Promise,
+            effects: Effects::DEFAULT,
             imp: unavailable,
         },
     ],

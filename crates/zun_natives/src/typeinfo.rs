@@ -10,7 +10,7 @@
 //! are ever dispatched outside that floor; they classify everything they can
 //! from the neutral value alone and treat every managed reference as `object`.
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 
 /// Heap-free `typeof` classification (see the module note). A managed object
 /// reference cannot be refined to `bigint` here, so it reports `object`.
@@ -60,6 +60,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "typeofAny",
             params: &[Opaque],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: typeof_any,
         },
         NativeFn {
@@ -67,6 +68,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "objectToStringTag",
             params: &[Opaque],
             ret: Str,
+            effects: Effects::DEFAULT,
             imp: object_to_string_tag,
         },
         NativeFn {
@@ -76,6 +78,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "instanceofClass",
             params: &[Opaque, U32],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: instanceof_class,
         },
         NativeFn {
@@ -88,6 +91,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "instanceofDynamic",
             params: &[Opaque, Opaque],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: instanceof_class,
         },
         NativeFn {
@@ -97,6 +101,7 @@ pub const MODULE: crate::Module = crate::Module {
             name: "instanceofBuiltin",
             params: &[Opaque, Str],
             ret: Bool,
+            effects: Effects::DEFAULT,
             imp: instanceof_class,
         },
     ],

@@ -13,7 +13,7 @@
 //!
 //! Deferred: a `net` capability gate, true non-blocking I/O on the event loop.
 
-use crate::{NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
+use crate::{Effects, NativeArg, NativeError, NativeFn, NativeTy::*, NativeValue, Sink};
 use std::io::Read;
 
 /// First line of the blob when the request failed at the transport level.
@@ -88,6 +88,7 @@ pub const MODULE: crate::Module = crate::Module {
         name: "httpFetch",
         params: &[Str, Str, Str, Str],
         ret: Str,
+        effects: Effects::DEFAULT,
         imp: http_fetch,
     }],
 };
