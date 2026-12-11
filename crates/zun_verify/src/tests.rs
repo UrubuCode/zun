@@ -60,7 +60,7 @@ fn resolver(opcode: Opcode, operand: &Operand) -> Option<(u8, u8)> {
 }
 
 fn check(code: &[u8], info: MethodInfo) -> Result<(), VerifyError> {
-    verify(code, info, &resolver)
+    verify(code, info, &resolver, crate::ANY_TOKEN_EXISTS)
 }
 
 const VOID: MethodInfo = MethodInfo {
@@ -814,7 +814,7 @@ fn fixture_invalid_unknown_call_arity() {
         Instruction::simple(Opcode::Ret),
     ]);
     assert_eq!(
-        verify(&code, RETURNS, &decline).unwrap_err().kind,
+        verify(&code, RETURNS, &decline, crate::ANY_TOKEN_EXISTS).unwrap_err().kind,
         ErrorKind::UnknownCallArity
     );
 }
@@ -836,7 +836,7 @@ fn fixture_valid_static_field_stack_effects() {
         Instruction::simple(Opcode::Ret),
     ]);
     let resolve = |_: Opcode, _: &Operand| Some((0, 1));
-    assert_eq!(verify(&code, VOID, &resolve), Ok(()));
+    assert_eq!(verify(&code, VOID, &resolve, crate::ANY_TOKEN_EXISTS), Ok(()));
 }
 
 #[test]
@@ -850,7 +850,7 @@ fn fixture_invalid_static_store_underflow() {
     ]);
     let resolve = |_: Opcode, _: &Operand| Some((0, 1));
     assert!(matches!(
-        verify(&code, VOID, &resolve),
+        verify(&code, VOID, &resolve, crate::ANY_TOKEN_EXISTS),
         Err(VerifyError {
             kind: ErrorKind::StackUnderflow,
             ..
@@ -869,7 +869,7 @@ fn fixture_invalid_static_load_return_height() {
     ]);
     let resolve = |_: Opcode, _: &Operand| Some((0, 1));
     assert!(matches!(
-        verify(&code, VOID, &resolve),
+        verify(&code, VOID, &resolve, crate::ANY_TOKEN_EXISTS),
         Err(VerifyError {
             kind: ErrorKind::BadReturnHeight { .. },
             ..
@@ -902,7 +902,7 @@ fn fixture_valid_handler_region_accepts_error_type() {
         }],
     );
     let body = zun_module::read_body(&section, body_offset).unwrap();
-    assert_eq!(verify_body(&body, VOID, &resolver, &|_| true), Ok(()));
+    assert_eq!(verify_body(&body, VOID, &resolver, &|_| true, crate::ANY_TOKEN_EXISTS), Ok(()));
 }
 
 #[test]
@@ -930,7 +930,7 @@ fn fixture_valid_handler_region_accepts_catch_all() {
         }],
     );
     let body = zun_module::read_body(&section, body_offset).unwrap();
-    assert_eq!(verify_body(&body, VOID, &resolver, &|_| true), Ok(()));
+    assert_eq!(verify_body(&body, VOID, &resolver, &|_| true, crate::ANY_TOKEN_EXISTS), Ok(()));
 }
 
 #[test]
@@ -965,7 +965,7 @@ fn fixture_invalid_handler_crossing_is_rejected() {
     );
     let body = zun_module::read_body(&section, body_offset).unwrap();
     assert!(matches!(
-        verify_body(&body, VOID, &resolver, &|_| true),
+        verify_body(&body, VOID, &resolver, &|_| true, crate::ANY_TOKEN_EXISTS),
         Err(VerifyError {
             kind: ErrorKind::InvalidHandlerRegion,
             ..
@@ -995,7 +995,7 @@ fn fixture_invalid_catch_type_is_rejected() {
     );
     let body = zun_module::read_body(&section, body_offset).unwrap();
     assert!(matches!(
-        verify_body(&body, VOID, &resolver, &|_| false),
+        verify_body(&body, VOID, &resolver, &|_| false, crate::ANY_TOKEN_EXISTS),
         Err(VerifyError {
             kind: ErrorKind::InvalidCatchType,
             ..
@@ -1269,6 +1269,266 @@ mod signature_gate {
         assert_eq!(
             verify_signature(&sig, &body),
             Err(ErrorKind::SignatureMismatch(SignatureField::RestWithoutParam))
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Token existence (`ErrorKind::BadToken`).
+//
+// `check` above passes `ANY_TOKEN_EXISTS`, so every fixture before this point
+// is unaffected. These use `check_tokens`, whose tables hold exactly two rows
+// each, so rid 1 and 2 exist and rid 3 does not.
+// ---------------------------------------------------------------------------
+
+/// Two rows in every metadata table: rid 1 and 2 exist, rid 3 does not.
+fn two_rows(token: Token) -> bool {
+    token.table().is_some() && (1..=2).contains(&token.rid())
+}
+
+fn check_tokens(code: &[u8], info: MethodInfo) -> Result<(), VerifyError> {
+    verify(code, info, &resolver, &two_rows)
+}
+
+/// A `BadToken` naming `table` and `rid`, for comparing against.
+fn bad_token(table: TableKind, rid: u32) -> ErrorKind {
+    ErrorKind::BadToken {
+        table: Some(table as u8),
+        rid,
+    }
+}
+
+#[test]
+fn fixture_valid_type_token_names_an_existing_row() {
+    let code = asm(&[
+        Instruction::new(Opcode::NewObj, Operand::Token(Token::new(TableKind::TypeDef, 2))),
+        Instruction::new(
+            Opcode::CastClass,
+            Operand::Token(Token::new(TableKind::TypeDef, 1)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(check_tokens(&code, RETURNS), Ok(()));
+}
+
+#[test]
+fn fixture_invalid_bad_token_newobj_past_the_type_table() {
+    let code = asm(&[
+        Instruction::new(Opcode::NewObj, Operand::Token(Token::new(TableKind::TypeDef, 3))),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::TypeDef, 3)
+    );
+}
+
+#[test]
+fn fixture_invalid_bad_token_castclass_names_the_wrong_table() {
+    // A field token where a type is required: `castclass`'s tables are
+    // TypeDef/TypeRef, so this is rejected even though FieldDef rid 1 exists.
+    let code = asm(&[
+        Instruction::new(Opcode::ConstNull, Operand::Imm32(0)),
+        Instruction::new(
+            Opcode::CastClass,
+            Operand::Token(Token::new(TableKind::FieldDef, 1)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::FieldDef, 1)
+    );
+}
+
+#[test]
+fn fixture_valid_field_token_names_an_existing_row() {
+    let code = asm(&[
+        Instruction::new(
+            Opcode::LoadStatic,
+            Operand::Token(Token::new(TableKind::FieldDef, 1)),
+        ),
+        Instruction::new(
+            Opcode::LoadField,
+            Operand::Token(Token::new(TableKind::FieldDef, 2)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(check_tokens(&code, RETURNS), Ok(()));
+}
+
+#[test]
+fn fixture_invalid_bad_token_ldfld_past_the_field_table() {
+    let code = asm(&[
+        Instruction::new(Opcode::ConstNull, Operand::Imm32(0)),
+        Instruction::new(
+            Opcode::LoadField,
+            Operand::Token(Token::new(TableKind::FieldDef, 7)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::FieldDef, 7)
+    );
+}
+
+#[test]
+fn fixture_invalid_bad_token_stfld_with_a_null_rid() {
+    // `stfld` does not sanction a null token; only the indirect-call family does.
+    let code = asm(&[
+        Instruction::new(Opcode::ConstNull, Operand::Imm32(0)),
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(
+            Opcode::StoreField,
+            Operand::Token(Token::null(TableKind::FieldDef)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::FieldDef, 0)
+    );
+}
+
+#[test]
+fn fixture_valid_method_token_names_an_existing_row() {
+    let code = asm(&[
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(Opcode::Call, Operand::Token(Token::new(TableKind::MethodDef, 1))),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(check_tokens(&code, RETURNS), Ok(()));
+}
+
+#[test]
+fn fixture_invalid_bad_token_call_past_the_method_table() {
+    let code = asm(&[
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(Opcode::Call, Operand::Token(Token::new(TableKind::MethodDef, 9))),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::MethodDef, 9)
+    );
+}
+
+#[test]
+fn fixture_invalid_bad_token_ldftn_past_the_method_table() {
+    let code = asm(&[
+        Instruction::new(
+            Opcode::LoadFunction,
+            Operand::Token(Token::new(TableKind::MethodDef, 3)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::MethodDef, 3)
+    );
+}
+
+#[test]
+fn fixture_invalid_bad_token_callrest_past_the_method_table() {
+    // The `TokenImm32` operand shape is checked too, not only bare `Token`.
+    let code = asm(&[
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(
+            Opcode::CallRest,
+            Operand::TokenImm32(Token::new(TableKind::MethodDef, 4), 1),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::MethodDef, 4)
+    );
+}
+
+/// The sanctioned sentinel: `call.indirect` with rid 0 is the erased dynamic
+/// callee (`zun_ilgen` emits `Token::null(MethodDef)` for `DYNAMIC_FUNCTION`
+/// and `Token::null(MemberRef)` for `DYNAMIC_REDUCER`). 4a must not reject it.
+#[test]
+fn fixture_valid_call_indirect_null_token_is_a_sanctioned_sentinel() {
+    for table in [TableKind::MethodDef, TableKind::MemberRef] {
+        let args = if table == TableKind::MemberRef { 3 } else { 2 };
+        let mut instrs = Vec::new();
+        for _ in 0..args {
+            instrs.push(Instruction::new(Opcode::ConstI32, Operand::Imm32(1)));
+        }
+        instrs.push(Instruction::new(
+            Opcode::CallIndirect,
+            Operand::Token(Token::null(table)),
+        ));
+        instrs.push(Instruction::simple(Opcode::Ret));
+        assert_eq!(
+            check_tokens(&asm(&instrs), RETURNS),
+            Ok(()),
+            "call.indirect with a null {table:?} token"
+        );
+    }
+}
+
+#[test]
+fn fixture_valid_call_indirect_rest_null_token_is_a_sanctioned_sentinel() {
+    // `call.indirect.rest` pops `count` arguments plus the callee handle.
+    let code = asm(&[
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(
+            Opcode::CallIndirectRest,
+            Operand::TokenImm32(Token::null(TableKind::MethodDef), 1),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(check_tokens(&code, RETURNS), Ok(()));
+}
+
+/// A non-null `call.indirect` token is still checked: the sentinel is rid 0,
+/// not the whole opcode.
+#[test]
+fn fixture_invalid_bad_token_call_indirect_with_a_dangling_rid() {
+    let code = asm(&[
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(1)),
+        Instruction::new(
+            Opcode::CallIndirect,
+            Operand::Token(Token::new(TableKind::MethodDef, 5)),
+        ),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    assert_eq!(
+        check_tokens(&code, RETURNS).unwrap_err().kind,
+        bad_token(TableKind::MethodDef, 5)
+    );
+}
+
+/// Every token-bearing opcode is covered by a `BadToken` case, so a new one
+/// cannot be added without a fixture. The list is the opcodes whose
+/// `token_tables()` is non-empty, which `zun_il` pins against the operand kind.
+#[test]
+fn every_token_bearing_opcode_rejects_a_dangling_token() {
+    for &op in Opcode::ALL {
+        let tables = op.token_tables();
+        if tables.is_empty() {
+            continue;
+        }
+        // RID 99 exists in no table, and `two_rows` says so.
+        let token = Token::new(tables[0], 99);
+        let operand = match op.operand() {
+            zun_il::OperandKind::Token => Operand::Token(token),
+            zun_il::OperandKind::TokenImm32 => Operand::TokenImm32(token, 0),
+            other => panic!("{}: token tables but operand {other:?}", op.mnemonic()),
+        };
+        let offset = 0;
+        assert_eq!(
+            super::check_token(op, &operand, offset, &two_rows)
+                .unwrap_err()
+                .kind,
+            bad_token(tables[0], 99),
+            "{} accepted a dangling token",
+            op.mnemonic()
         );
     }
 }

@@ -22,7 +22,7 @@ fn resolver(_: Opcode, _: &Operand) -> Option<(u8, u8)> {
 }
 
 fn check(code: &[u8], info: MethodInfo) -> Result<(), VerifyError> {
-    zun_verify::verify(code, info, &resolver)
+    zun_verify::verify(code, info, &resolver, zun_verify::ANY_TOKEN_EXISTS)
 }
 
 const VOID: MethodInfo = MethodInfo {

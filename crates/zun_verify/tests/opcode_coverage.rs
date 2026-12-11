@@ -197,6 +197,7 @@ fn check(code: &[u8], returns_value: bool) -> Result<(), VerifyError> {
             returns_value,
         },
         &resolver,
+        zun_verify::ANY_TOKEN_EXISTS,
     )
 }
 
@@ -204,7 +205,21 @@ fn check(code: &[u8], returns_value: bool) -> Result<(), VerifyError> {
 ///
 /// The smallest valid values: slot 0 is in range, a branch displacement of 0
 /// targets the next instruction, and the token only has to parse, since the
-/// verifier resolves tokens solely for the call family.
+/// verifier now also checks that a token names a row of a table the opcode
+/// allows, so the table below is stated by hand — reading
+/// `Opcode::token_tables()` here would make the fixture agree with the thing it
+/// checks, which is the same reason `SHAPES` restates every arity.
+fn token_table_for(op: Opcode) -> TableKind {
+    match op {
+        Opcode::NewObj | Opcode::CastClass => TableKind::TypeDef,
+        Opcode::LoadField | Opcode::StoreField | Opcode::LoadStatic | Opcode::StoreStatic => {
+            TableKind::FieldDef
+        }
+        _ => TableKind::MethodDef,
+    }
+}
+
+/// A well-formed operand of the shape `op` expects.
 fn operand_for(op: Opcode) -> Operand {
     // `const.null`'s immediate is a `NullKind`, not a `NumKind`: the verifier
     // rejects any other value, so the generic `Imm32` below would not be valid.
@@ -216,8 +231,8 @@ fn operand_for(op: Opcode) -> Operand {
         OperandKind::Imm32 => Operand::Imm32(NumKind::I32.to_imm()),
         OperandKind::Imm64 => Operand::Imm64(0),
         OperandKind::Float64 => Operand::Float64(0.0),
-        OperandKind::Token => Operand::Token(Token::new(TableKind::MethodDef, 1)),
-        OperandKind::TokenImm32 => Operand::TokenImm32(Token::new(TableKind::MethodDef, 1), 1),
+        OperandKind::Token => Operand::Token(Token::new(token_table_for(op), 1)),
+        OperandKind::TokenImm32 => Operand::TokenImm32(Token::new(token_table_for(op), 1), 1),
         OperandKind::Local => Operand::Local(0),
         OperandKind::StringRef => Operand::StringRef(0),
         OperandKind::Branch => Operand::Branch(0),

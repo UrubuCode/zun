@@ -1211,9 +1211,30 @@ mod tests {
                 local_count: body.local_count,
                 returns_value: body.returns_value,
             };
-            zun_verify::verify(body.code, info, &|opcode, _| {
-                matches!(opcode, zun_il::Opcode::Call | zun_il::Opcode::CallVirt).then_some((0, 1))
-            })
+            // Token existence is checked against the trimmed module's own
+            // tables: trimming drops bodies, so a token left pointing past a
+            // table would be exactly this test's business.
+            let token_exists = |token: zun_metadata::Token| {
+                let rows = match token.table() {
+                    Some(zun_metadata::TableKind::TypeDef) => trimmed.tables.type_defs.len(),
+                    Some(zun_metadata::TableKind::TypeRef) => trimmed.tables.type_refs.len(),
+                    Some(zun_metadata::TableKind::MethodDef) => trimmed.tables.method_defs.len(),
+                    Some(zun_metadata::TableKind::FieldDef) => trimmed.tables.field_defs.len(),
+                    Some(zun_metadata::TableKind::MemberRef) => trimmed.tables.member_refs.len(),
+                    Some(zun_metadata::TableKind::ModuleRef) => trimmed.tables.module_refs.len(),
+                    None => return false,
+                };
+                (1..=rows as u32).contains(&token.rid())
+            };
+            zun_verify::verify(
+                body.code,
+                info,
+                &|opcode, _| {
+                    matches!(opcode, zun_il::Opcode::Call | zun_il::Opcode::CallVirt)
+                        .then_some((0, 1))
+                },
+                &token_exists,
+            )
             .expect("trimmed module remains verifiable");
         }
     }

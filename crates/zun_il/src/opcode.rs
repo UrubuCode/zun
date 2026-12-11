@@ -13,6 +13,8 @@
 //!
 //! [`Token`]: zun_metadata::Token
 
+use zun_metadata::TableKind;
+
 /// The shape of the bytes that follow an opcode in the instruction stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperandKind {
@@ -430,9 +432,82 @@ define_opcodes! {
     AsyncGenStart = 0xB0, None, "async.gen.start", StackEffect::Fixed { pops: 0, pushes: 0 };
 }
 
+/// Which metadata tables a token operand may name, and where a null token is a
+/// sanctioned sentinel.
+///
+/// This lives beside the master table rather than in the verifier so there is
+/// one answer, read by whoever needs it. It is *not* a second copy of the
+/// opcode's arity or operand decoding: the operand kind still comes from the
+/// row, and `token_tables_agree_with_operand_kind` pins the two together.
+impl Opcode {
+    /// The metadata tables a token operand of this opcode is allowed to name.
+    ///
+    /// Empty for an opcode that carries no token. The sets are deliberately the
+    /// union of the "def" and "ref" tables for each family: `zun_ilgen` emits
+    /// the def form, and the module linker rewrites a cross-module reference
+    /// into the ref form.
+    pub const fn token_tables(self) -> &'static [TableKind] {
+        use Opcode::*;
+        const TYPES: &[TableKind] = &[TableKind::TypeDef, TableKind::TypeRef];
+        const FIELDS: &[TableKind] = &[TableKind::FieldDef, TableKind::MemberRef];
+        const METHODS: &[TableKind] = &[TableKind::MethodDef, TableKind::MemberRef];
+        match self {
+            NewObj | CastClass => TYPES,
+            LoadField | StoreField | LoadStatic | StoreStatic => FIELDS,
+            Call | CallVirt | LoadFunction | MakeClosure | CallIndirect | CallRest
+            | CallRestArray | CallRestArrayFixed | CallVirtRest | CallVirtRestArray
+            | CallVirtRestArrayFixed | CallIndirectRest => METHODS,
+            _ => &[],
+        }
+    }
+
+    /// Whether a token with RID 0 ("null token") is a sanctioned sentinel for
+    /// this opcode rather than a dangling reference.
+    ///
+    /// The indirect-call family uses it for an erased dynamic callee: `zun_ilgen`
+    /// emits `Token::null(MethodDef)` for `DYNAMIC_FUNCTION`/`DYNAMIC_PREDICATE`
+    /// and `Token::null(MemberRef)` for `DYNAMIC_REDUCER`, and
+    /// `zun_module::resolve_call_effect` gives the null form its own arity.
+    pub const fn allows_null_token(self) -> bool {
+        matches!(self, Opcode::CallIndirect | Opcode::CallIndirectRest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Opcode, OperandKind};
+
+    /// An opcode carries a token exactly when it declares the tables that token
+    /// may name. Without this the two could drift and a new token-bearing opcode
+    /// would be admitted with no existence check at all.
+    #[test]
+    fn token_tables_agree_with_operand_kind() {
+        for &op in Opcode::ALL {
+            let carries_token = matches!(
+                op.operand(),
+                OperandKind::Token | OperandKind::TokenImm32
+            );
+            assert_eq!(
+                carries_token,
+                !op.token_tables().is_empty(),
+                "{}: operand {:?} but token_tables() {:?}",
+                op.mnemonic(),
+                op.operand(),
+                op.token_tables()
+            );
+        }
+    }
+
+    /// A null token is sanctioned only where a real sentinel exists.
+    #[test]
+    fn only_indirect_calls_sanction_a_null_token() {
+        let sanctioned: Vec<&str> = Opcode::ALL
+            .iter()
+            .filter(|op| op.allows_null_token())
+            .map(|op| op.mnemonic())
+            .collect();
+        assert_eq!(sanctioned, ["call.indirect", "call.indirect.rest"]);
+    }
 
     #[test]
     fn byte_roundtrip_for_all() {

@@ -11,9 +11,13 @@
 //! - the stack is empty when control leaves via `ret` (phase-1 rule; values are
 //!   returned through a dedicated slot later) — except a single return value,
 //!   which `ret` may leave;
-//! - local-slot accesses are within the frame's declared `local_count`.
+//! - local-slot accesses are within the frame's declared `local_count`;
+//! - every token operand names an existing row of a table its opcode allows
+//!   ([`zun_il::Opcode::token_tables`]), with the indirect-call family's RID 0
+//!   sentinel as the one sanctioned exception.
 //!
-//! This is a stack-*height* analysis; full type tracking (StackValueKind) lands
+//! This is a stack-*height* analysis plus token *existence*; full type tracking
+//! (StackValueKind) lands
 //! with the type system. It grows alongside the IL: every opcode must declare a
 //! [`StackEffect`], so a new instruction cannot be added without teaching the
 //! verifier about it.
@@ -76,6 +80,20 @@ pub enum ErrorKind {
     InvalidHandlerRegion,
     /// A catch token is not an `Error` type or one of its derived types.
     InvalidCatchType,
+    /// A token operand does not name an existing row of a table the opcode
+    /// allows ([`zun_il::Opcode::token_tables`]).
+    ///
+    /// Existence only: what *kind* of row it is beyond the table is the job of
+    /// the type tracking that is still future work. Before this check a token
+    /// naming a row that does not exist passed verification, and both tiers
+    /// then trusted it.
+    BadToken {
+        /// The token's table discriminant, or `None` when it is not a known table.
+        table: Option<u8>,
+        /// The token's row id. `0` is a dangling token unless the opcode
+        /// sanctions it ([`zun_il::Opcode::allows_null_token`]).
+        rid: u32,
+    },
     /// A `const.null` immediate is not a `NullKind` (`0` = class reference,
     /// `1` = `any`).
     InvalidNullKind(i32),
@@ -165,14 +183,16 @@ pub fn verify_signature(
 /// Verify a framed method body, including its exception regions.
 ///
 /// `is_error_type` is supplied by the metadata/type system because the
-/// verifier deliberately does not own class inheritance information.
+/// verifier deliberately does not own class inheritance information, and so is
+/// `token_exists`, which answers whether a token names a live metadata row.
 pub fn verify_body(
     body: &zun_module::MethodBody<'_>,
     info: MethodInfo,
     resolve: &CallResolver<'_>,
     is_error_type: &dyn Fn(zun_metadata::Token) -> bool,
+    token_exists: &TokenExists<'_>,
 ) -> Result<(), VerifyError> {
-    verify(body.code, info, resolve)?;
+    verify(body.code, info, resolve, token_exists)?;
     let mut boundaries = std::collections::BTreeSet::new();
     let mut pos = 0usize;
     while pos < body.code.len() {
@@ -282,11 +302,72 @@ fn first_crossing(regions: impl Iterator<Item = (usize, u32, u32)>) -> Option<us
 /// resolver can serve `call`, `callvirt`, `newobj`, and `call.builtin`.
 pub type CallResolver<'a> = dyn Fn(Opcode, &Operand) -> Option<(u8, u8)> + 'a;
 
-/// Verify `code` under `info`, resolving call arities with `resolve`.
+/// Answers whether a metadata token names an existing row of its own table.
+///
+/// Supplied by the module side, like `is_error_type`, because the verifier
+/// deliberately does not own the metadata tables. `ANY_TOKEN_EXISTS` is the
+/// identity answer for hand-written IL that has no module behind it.
+pub type TokenExists<'a> = dyn Fn(zun_metadata::Token) -> bool + 'a;
+
+/// A [`TokenExists`] for code verified without metadata (unit-test IL and
+/// fixtures). Every token is taken to exist, so the existence check is a no-op;
+/// a real module must pass a resolver that reads its tables.
+pub const ANY_TOKEN_EXISTS: &TokenExists<'static> = &|_| true;
+
+/// Check a single instruction's token operand, if it has one.
+fn check_token(
+    opcode: Opcode,
+    operand: &Operand,
+    offset: usize,
+    token_exists: &TokenExists<'_>,
+) -> Result<(), VerifyError> {
+    let tables = opcode.token_tables();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let token = match operand {
+        Operand::Token(token) => *token,
+        Operand::TokenImm32(token, _) => *token,
+        // The operand shape disagrees with the opcode's declared kind, which is
+        // the decoder's business, not this check's.
+        _ => return Ok(()),
+    };
+    let bad = || {
+        Err(VerifyError {
+            offset,
+            kind: ErrorKind::BadToken {
+                table: token.table().map(|t| t as u8),
+                rid: token.rid(),
+            },
+        })
+    };
+    let Some(table) = token.table() else {
+        return bad();
+    };
+    if !tables.contains(&table) {
+        return bad();
+    }
+    if token.rid() == 0 {
+        // A null token is a dangling reference unless the opcode sanctions it.
+        return if opcode.allows_null_token() {
+            Ok(())
+        } else {
+            bad()
+        };
+    }
+    if !token_exists(token) {
+        return bad();
+    }
+    Ok(())
+}
+
+/// Verify `code` under `info`, resolving call arities with `resolve` and token
+/// existence with `token_exists`.
 pub fn verify(
     code: &[u8],
     info: MethodInfo,
     resolve: &CallResolver<'_>,
+    token_exists: &TokenExists<'_>,
 ) -> Result<(), VerifyError> {
     // Pass 1: decode every instruction, recording the stack effect and the set
     // of valid instruction-start offsets.
@@ -313,7 +394,7 @@ pub fn verify(
     let targets = resolve_targets(&instrs, &offset_to_index, code_len)?;
 
     // Pass 3: abstract stack-height propagation from the entry.
-    verify_stack(&instrs, &targets, info, resolve)
+    verify_stack(&instrs, &targets, info, resolve, token_exists)
 }
 
 struct DecodedInstr {
@@ -360,6 +441,7 @@ fn verify_stack(
     targets: &Targets,
     info: MethodInfo,
     resolve: &CallResolver<'_>,
+    token_exists: &TokenExists<'_>,
 ) -> Result<(), VerifyError> {
     // Stack height on entry to each instruction; None = not yet reached.
     let mut entry_height: Vec<Option<usize>> = vec![None; instrs.len()];
@@ -400,6 +482,11 @@ fn verify_stack(
                 });
             }
         }
+
+        // Validate a token operand: it must name an existing row of a table the
+        // opcode allows. Done per reachable instruction, like the local-slot and
+        // immediate checks, so an unreachable blob is not rejected for it.
+        check_token(instr.opcode, &instr.operand, instr.offset, token_exists)?;
 
         // Validate the `const.null` kind immediate.
         if instr.opcode == Opcode::ConstNull {

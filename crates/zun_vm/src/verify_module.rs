@@ -113,7 +113,24 @@ fn verify_module_with(
             token.table() == Some(zun_metadata::TableKind::TypeDef)
                 && (1..=module.tables.type_defs.len() as u32).contains(&token.rid())
         };
-        verify_body(&body, info, &resolve, &catch_type_exists).map_err(|error| ModuleVerifyError {
+        // Token existence: every token operand must name a live row of one of
+        // the tables its opcode allows (`Opcode::token_tables`). A token naming
+        // a row that does not exist used to verify, and both tiers trusted it.
+        // `TableKind::ModuleRef` is listed for completeness even though no
+        // opcode's token set names it today.
+        let token_exists = |token: zun_metadata::Token| {
+            let rows = match token.table() {
+                Some(zun_metadata::TableKind::TypeDef) => module.tables.type_defs.len(),
+                Some(zun_metadata::TableKind::TypeRef) => module.tables.type_refs.len(),
+                Some(zun_metadata::TableKind::MethodDef) => module.tables.method_defs.len(),
+                Some(zun_metadata::TableKind::FieldDef) => module.tables.field_defs.len(),
+                Some(zun_metadata::TableKind::MemberRef) => module.tables.member_refs.len(),
+                Some(zun_metadata::TableKind::ModuleRef) => module.tables.module_refs.len(),
+                None => return false,
+            };
+            (1..=rows as u32).contains(&token.rid())
+        };
+        verify_body(&body, info, &resolve, &catch_type_exists, &token_exists).map_err(|error| ModuleVerifyError {
             method_rid: rid,
             method_name: module.strings.get(method.name).to_string(),
             error,
