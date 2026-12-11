@@ -26,6 +26,7 @@
 //! Eligibility is still all-or-nothing per method; a loop inside an ineligible
 //! method reaches Tier 1 only through OSR (`JitHook::try_loop_osr`).
 
+use crate::translate::builtins_table::{hand_lowering_of, HandLowering};
 use std::collections::{HashMap, HashSet};
 use zun_il::{decode_all, JitKind, Opcode, Operand};
 use zun_module::{read_body, Module};
@@ -810,7 +811,7 @@ fn any_array_return_only(
  /// Whether a method's signature can cross the bridge's packed-value ABI. Every
 /// kind can: a scalar or reference is one word, an `any` two (tag, payload), and
 /// an `any` result comes back in a carrier after the arguments.
-fn bridge_marshalable(module: &Module, rid: u32) -> bool {
+pub(crate) fn bridge_marshalable(module: &Module, rid: u32) -> bool {
     let Some(method) = module.tables.method_defs.get(rid as usize - 1) else {
         return false;
     };
@@ -924,6 +925,9 @@ pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize)
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
     if let Some(why) = unbox_any_use_rejection(&instrs, start..end, true) {
+        return Some(why);
+    }
+    if let Some(why) = typed_element_get_rejection(&instrs, start..end) {
         return Some(why);
     }
     if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, start..end) {
@@ -1129,7 +1133,7 @@ fn is_array_iterator_local(
                 && matches!(
                     (instrs[i - 1].opcode, instrs[i - 1].operand),
                     (Opcode::CallBuiltin, Operand::Imm32(id))
-                        if zun_natives::by_id(id as u32).map(|f| f.name) == Some("arrayIteratorNew")
+                        if hand_lowering_of(id as u32) == Some(HandLowering::ArrayIteratorNew)
                 );
             if !from_new {
                 return false;
@@ -1169,8 +1173,8 @@ fn pushes_any(
         (Opcode::LoadArray, _) => array_load_is_any(body, instrs, index),
         (Opcode::CallBuiltin, Operand::Imm32(id)) => {
             matches!(
-                zun_natives::by_id(id as u32).map(|f| f.name),
-                Some("mapGet" | "arrayIteratorNext")
+                hand_lowering_of(id as u32),
+                Some(HandLowering::MapGet | HandLowering::ArrayIteratorNext)
             ) || is_bridged_builtin(instr)
         }
         _ => false,
@@ -1228,6 +1232,73 @@ fn producer_of(
             return Some(k);
         }
         depth = depth - pushes + pops;
+    }
+    None
+}
+
+/// Why an integer-element typed-array read inside `within` has no lowered form,
+/// or `None` when every one of them is in the shape Tier 1 can answer.
+///
+/// `translate::builtins_table::integer_element_read_as_number` explains the
+/// shape: the lowered read is the element as a `number`, with `NaN` for a read
+/// outside the view, because no value of the element type can stand for Tier 0's
+/// `undefined` — the old `-1`-as-the-element-type sentinel is an ordinary
+/// element value, and as an index a valid one, so `t[a[i]]` answered a miss with
+/// a real element from the wrong place.
+///
+/// `NaN` matches Tier 0 only after the `conv f64` the checker emits right after
+/// the read (`zun_sema::check::expr::element_reads::narrow_element_read`): Tier 0
+/// reads `undefined`, which that `conv` turns into `NaN`. Where there is no such
+/// `conv` — the checker undid the widening because the consumer wants the
+/// integer element type (`zun_sema::numeric_literals::narrow_js_number`), or the
+/// read came straight from the `zun:core` intrinsic — Tier 1 has nothing to
+/// answer a miss with and the method or region stays interpreted. A `conv` that
+/// is also a branch target is refused too: control could reach it carrying
+/// another value, so it is not this read's consumer alone.
+fn typed_element_get_rejection(
+    instrs: &[zun_il::Instruction],
+    within: std::ops::Range<usize>,
+) -> Option<String> {
+    let mut targets: HashSet<usize> = HashSet::new();
+    let mut offset = 0usize;
+    for instr in instrs {
+        let next = offset + instr.encoded_len();
+        if let Operand::Branch(displacement) = instr.operand {
+            let target = next as i64 + i64::from(displacement);
+            if target >= 0 {
+                targets.insert(target as usize);
+            }
+        }
+        offset = next;
+    }
+    let mut offset = 0usize;
+    for (i, instr) in instrs.iter().enumerate() {
+        let here = offset;
+        let next = offset + instr.encoded_len();
+        offset = next;
+        let (Opcode::CallBuiltin, Operand::Imm32(id)) = (instr.opcode, instr.operand) else {
+            continue;
+        };
+        if !within.contains(&here) {
+            continue;
+        }
+        let Some(native) = zun_natives::by_id(id as u32) else {
+            continue;
+        };
+        if !crate::translate::builtins_table::integer_element_read_as_number(native.name) {
+            continue;
+        }
+        let widened = instrs.get(i + 1).is_some_and(|consumer| {
+            consumer.opcode == Opcode::Conv
+                && matches!(consumer.operand, Operand::Imm32(imm)
+                    if zun_il::NumKind::from_imm(imm) == Some(zun_il::NumKind::F64))
+        }) && !targets.contains(&next);
+        if !widened {
+            return Some(format!(
+                "{} is only lowered as a number read: no conv f64 consumes it at {here:#06x}",
+                native.name
+            ));
+        }
     }
     None
 }
@@ -1561,8 +1632,11 @@ fn any_operand_forms_rejection(
                 let Operand::Imm32(id) = instr.operand else {
                     continue;
                 };
-                let name = zun_natives::by_id(id as u32).map(|f| f.name);
-                if matches!(name, Some("arrayIteratorDone" | "arrayIteratorNext")) {
+                let shape = hand_lowering_of(id as u32);
+                if matches!(
+                    shape,
+                    Some(HandLowering::ArrayIteratorDone | HandLowering::ArrayIteratorNext)
+                ) {
                     if !producer_of(module, instrs, i, 0)
                         .is_some_and(|p| is_array_iterator_local(body, instrs, &instrs[p]))
                     {
@@ -1572,7 +1646,10 @@ fn any_operand_forms_rejection(
                     }
                     continue;
                 }
-                if matches!(name, Some("mapGet" | "mapClear" | "setClear")) {
+                if matches!(
+                    shape,
+                    Some(HandLowering::MapGet | HandLowering::MapClear | HandLowering::SetClear)
+                ) {
                     continue;
                 }
                 if is_bridged_builtin(instr) {
@@ -1635,9 +1712,9 @@ fn any_operand_forms_rejection(
                     }
                     continue;
                 }
-                let Some((_, arg_count, _, _, _)) =
-                    crate::translate::builtins_table::builtin_desc(name)
-                else {
+                let Some((_, arg_count, _, _, _)) = crate::translate::builtins_table::builtin_desc(
+                    zun_natives::by_id(id as u32).map(|f| f.name),
+                ) else {
                     continue;
                 };
                 for depth in 0..arg_count {
@@ -2008,6 +2085,9 @@ fn method_candidate(
     if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX, false) {
         return Err(why);
     }
+    if let Some(why) = typed_element_get_rejection(&instrs, 0..usize::MAX) {
+        return Err(why);
+    }
     if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, 0..usize::MAX) {
         return Err(why);
     }
@@ -2278,6 +2358,13 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
         }
     }
     if let Some(why) = unbox_any_use_rejection(&instrs, 0..usize::MAX, false) {
+        let why = why.split(" at ").next().unwrap_or(&why).to_string();
+        if !out.contains(&why) {
+            out.push(why);
+        }
+    }
+    if let Some(why) = typed_element_get_rejection(&instrs, 0..usize::MAX) {
+        // Without the offset, so the census groups methods by the form.
         let why = why.split(" at ").next().unwrap_or(&why).to_string();
         if !out.contains(&why) {
             out.push(why);

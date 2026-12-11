@@ -900,8 +900,12 @@ fn builtin_desc_binary(name: Option<&str>) -> Option<BuiltinDesc> {
             "zun_jit_u8_array_get",
             2,
             types::I64,
-            JitKind::Num(NumKind::U8),
-            types::I8,
+            // The element as a `number`, not as a `u8`: the thunk answers an
+            // out-of-range read with `NaN`, the only value in range of the
+            // result that Tier 0's `undefined` also becomes. See
+            // `thunks::buffers::zun_jit_u8_array_get`.
+            JitKind::Num(NumKind::F64),
+            types::F64,
         ),
         Some("u8ArraySet") => (
             "zun_jit_u8_array_set",
@@ -914,8 +918,8 @@ fn builtin_desc_binary(name: Option<&str>) -> Option<BuiltinDesc> {
             "zun_jit_u16_array_get",
             2,
             types::I64,
-            JitKind::Num(NumKind::U16),
-            types::I16,
+            JitKind::Num(NumKind::F64),
+            types::F64,
         ),
         Some("u16ArraySet") => (
             "zun_jit_u16_array_set",
@@ -928,8 +932,8 @@ fn builtin_desc_binary(name: Option<&str>) -> Option<BuiltinDesc> {
             "zun_jit_u32_array_get",
             2,
             types::I64,
-            JitKind::Num(NumKind::U32),
-            types::I32,
+            JitKind::Num(NumKind::F64),
+            types::F64,
         ),
         Some("u32ArraySet") => (
             "zun_jit_u32_array_set",
@@ -956,16 +960,65 @@ fn builtin_desc_binary(name: Option<&str>) -> Option<BuiltinDesc> {
     })
 }
 
-/// The builtins `op_call_builtin` lowers by hand rather than through a
-/// [`builtin_desc`] row.
-pub(crate) const HAND_LOWERED_BUILTINS: &[&str] = &[
-    "mapClear",
-    "setClear",
-    "mapGet",
-    "arrayIteratorNew",
-    "arrayIteratorDone",
-    "arrayIteratorNext",
-];
+/// Declares the hand-written lowerings: the builtins `op_call_builtin` emits
+/// itself rather than through a [`builtin_desc`] row or the generic bridge.
+///
+/// One row per builtin, and the name is written once. From it come the
+/// [`HandLowering`] shape, the name list the invariant test walks, and the
+/// `name -> shape` lookup that both the translator's dispatch and every
+/// eligibility check keyed on one of these builtins read. Those checks used to
+/// spell the names again, four times over: a renamed native would have stopped
+/// matching in one place and gone on matching in another, with no diagnostic.
+///
+/// The shape is **not** the builtin's effects (those are declared on the native,
+/// `zun_natives::Effects`). It answers "which lowering does `op_call_builtin`
+/// emit for this builtin", which is what the eligibility checks need to know.
+macro_rules! declare_hand_lowerings {
+    ($($name:literal => $variant:ident),+ $(,)?) => {
+        /// The shape of a builtin's hand-written lowering. Two shapes are not
+        /// named per builtin because they cover a whole family generated from
+        /// the typed-element master table.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum HandLowering {
+            $($variant,)+
+            /// `<kind>ArrayGetAny`: an element as an `any`, `undefined` outside
+            /// the view.
+            TypedArrayGetAny,
+            /// `numberToIndex`, lowered inline.
+            NumberToIndex,
+        }
+
+        /// The individually-named hand-lowered builtins, for the invariant test
+        /// that every one of them is a registered native.
+        pub(crate) const HAND_LOWERED_BUILTINS: &[&str] = &[$($name),+];
+
+        /// The lowering shape `op_call_builtin` emits for `name`, or `None` when
+        /// it is not hand-lowered.
+        pub(crate) fn hand_lowering(name: &str) -> Option<HandLowering> {
+            Some(match name {
+                $($name => HandLowering::$variant,)+
+                NUMBER_TO_INDEX => HandLowering::NumberToIndex,
+                _ if TYPED_ARRAY_GET_ANY.contains(&name) => HandLowering::TypedArrayGetAny,
+                _ => return None,
+            })
+        }
+    };
+}
+
+declare_hand_lowerings! {
+    "mapClear" => MapClear,
+    "setClear" => SetClear,
+    "mapGet" => MapGet,
+    "arrayIteratorNew" => ArrayIteratorNew,
+    "arrayIteratorDone" => ArrayIteratorDone,
+    "arrayIteratorNext" => ArrayIteratorNext,
+}
+
+/// The lowering shape of the builtin a `CallBuiltin` names, or `None` when it has
+/// none. The one way to ask that question from an id.
+pub(crate) fn hand_lowering_of(id: u32) -> Option<HandLowering> {
+    hand_lowering(zun_natives::by_id(id)?.name)
+}
 
 /// Generates [`TYPED_ARRAY_GET_ANY`] from the typed-element master table, so a
 /// kind cannot have a `<kind>ArrayGetAny` native without a lowering here.
@@ -984,10 +1037,57 @@ macro_rules! typed_array_get_any_names {
         /// outside the view). `op_call_builtin` lowers them by hand through the
         /// carrier thunk `zun_jit_typed_array_get_any`.
         pub(crate) const TYPED_ARRAY_GET_ANY: &[&str] = &[$(concat!($native, "GetAny")),+];
+
+        /// Every typed `<kind>ArrayGet` with the element type the native
+        /// declares, generated from the same master table so a new kind cannot
+        /// escape [`integer_element_read_as_number`].
+        const TYPED_ARRAY_GET: &[(&str, zun_natives::NativeTy)] =
+            &[$((concat!($native, "Get"), zun_natives::NativeTy::$elem_native)),+];
     };
 }
 
 zun_core::typed_element_table!(typed_array_get_any_names);
+
+/// Whether `name` is a typed-array element read whose specialised lowering
+/// yields a `number` where the native declares an **integer** element.
+///
+/// Those rows answer a read outside the view with `NaN`: no value of the element
+/// type can stand for Tier 0's `undefined`, and the sentinel they used to answer
+/// with (`-1` reinterpreted as the element type, so `255`/`65535`/`4294967295`)
+/// is an ordinary element value and, as an index, a valid one. `NaN` agrees with
+/// Tier 0 only once the `conv f64` the checker emits after the read has run, so
+/// eligibility admits exactly that shape
+/// (`eligible::typed_element_get_rejection`). Derived from the master table and
+/// the row's own result kind — there is no name list here.
+///
+/// `f64ArrayGet` is deliberately *not* one of these. Its element already is a
+/// `number`, so the checker emits no `conv`, and the rule would refuse every
+/// `Float64Array` read instead of narrowing one. It answers a miss with `NaN`
+/// where Tier 0 answers `undefined`, which is a divergence of its own — a
+/// visibly wrong value rather than a plausible one, and one that needs a bounds
+/// guard with a deopt exit, not this rule.
+pub(crate) fn integer_element_read_as_number(name: &str) -> bool {
+    use zun_natives::NativeTy;
+    let declared_integer = TYPED_ARRAY_GET.iter().any(|&(get, element)| {
+        get == name
+            && matches!(
+                element,
+                NativeTy::I8
+                    | NativeTy::I16
+                    | NativeTy::I32
+                    | NativeTy::I64
+                    | NativeTy::U8
+                    | NativeTy::U16
+                    | NativeTy::U32
+                    | NativeTy::U64
+            )
+    });
+    declared_integer
+        && matches!(
+            builtin_desc(Some(name)),
+            Some((_, _, _, JitKind::Num(NumKind::F64), _))
+        )
+}
 
 /// `numberToIndex(x)`: a `number` as an element index, `NaN` being out of range. Lowered
 /// inline by `op_call_builtin` as `select(x is NaN, u64::MAX, fcvt_to_sint_sat(x))`, the
@@ -997,9 +1097,7 @@ pub(crate) const NUMBER_TO_INDEX: &str = "numberToIndex";
 /// Whether `op_call_builtin` lowers `name` by hand rather than through a
 /// [`builtin_desc`] row or the generic bridge.
 pub(crate) fn is_hand_lowered(name: &str) -> bool {
-    HAND_LOWERED_BUILTINS.contains(&name)
-        || TYPED_ARRAY_GET_ANY.contains(&name)
-        || name == NUMBER_TO_INDEX
+    hand_lowering(name).is_some()
 }
 
 /// Whether `name` has a specialised lowering: a typed helper call with a typed

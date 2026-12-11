@@ -1,11 +1,11 @@
 //! The `CallBuiltin` opcode: lowering of native builtins to imported JIT
 //! helpers. Extracted from `translate/mod.rs`; the descriptor data lives in
-//! `builtins_table.rs` and is read here via `builtin_desc`. The name matches
-//! here are NOT an opcode table — they read the `zun_natives::by_id` name the
-//! dispatcher already resolved, special-casing the few builtins whose lowering
-//! is not a straight descriptor-driven helper call.
+//! `builtins_table.rs` and is read here via `builtin_desc`. The few builtins
+//! whose lowering is not a straight descriptor-driven helper call are dispatched
+//! on their declared `HandLowering` shape, so this file holds no builtin names:
+//! the names live once, in `declare_hand_lowerings!`.
 
-use super::builtins_table::builtin_desc;
+use super::builtins_table::{builtin_desc, hand_lowering_of, HandLowering};
 use super::*;
 
 impl Translator<'_> {
@@ -24,9 +24,10 @@ impl Translator<'_> {
             Operand::Imm32(id) => id as u32,
             _ => return Err("builtin operand".into()),
         };
-        if let Some(helper_name) = match zun_natives::by_id(id).map(|f| f.name) {
-            Some("mapClear") => Some("zun_jit_map_clear"),
-            Some("setClear") => Some("zun_jit_set_clear"),
+        let shape = hand_lowering_of(id);
+        if let Some(helper_name) = match shape {
+            Some(HandLowering::MapClear) => Some("zun_jit_map_clear"),
+            Some(HandLowering::SetClear) => Some("zun_jit_set_clear"),
             _ => None,
         } {
             let (receiver, kind) = stack.pop().ok_or("clear receiver")?;
@@ -53,21 +54,15 @@ impl Translator<'_> {
             self.push_any_const(stack, AnyConst::Undef);
             return Ok(());
         }
-        match zun_natives::by_id(id).map(|f| f.name) {
-            Some("arrayIteratorNew") => return self.emit_array_iterator_new(stack),
-            Some("arrayIteratorDone") => return self.emit_array_iterator_done(stack),
-            Some("arrayIteratorNext") => return self.emit_array_iterator_next(stack),
+        match shape {
+            Some(HandLowering::ArrayIteratorNew) => return self.emit_array_iterator_new(stack),
+            Some(HandLowering::ArrayIteratorDone) => return self.emit_array_iterator_done(stack),
+            Some(HandLowering::ArrayIteratorNext) => return self.emit_array_iterator_next(stack),
+            Some(HandLowering::TypedArrayGetAny) => return self.emit_typed_array_get_any(stack),
+            Some(HandLowering::NumberToIndex) => return self.emit_number_to_index(stack),
             _ => {}
         }
-        if zun_natives::by_id(id)
-            .is_some_and(|f| super::builtins_table::TYPED_ARRAY_GET_ANY.contains(&f.name))
-        {
-            return self.emit_typed_array_get_any(stack);
-        }
-        if zun_natives::by_id(id).is_some_and(|f| f.name == super::builtins_table::NUMBER_TO_INDEX) {
-            return self.emit_number_to_index(stack);
-        }
-        if zun_natives::by_id(id).map(|f| f.name) == Some("mapGet") {
+        if shape == Some(HandLowering::MapGet) {
             if stack.len() < 2 {
                 return Err("mapGet requires two arguments".into());
             }

@@ -250,3 +250,39 @@ fn heap_layouts_are_published_once_per_heap_not_per_call() {
         "a second call republished the layouts"
     );
 }
+
+/// An integer-element typed-array read has one lowered form: the element as a
+/// `number`, `NaN` outside the view, consumed by the `conv f64` the checker emits
+/// after it. A reader that keeps the integer element type has no `conv`, and
+/// nothing in the element type can stand for Tier 0's `undefined` — the sentinel
+/// that used to try (`255` for a `u8`) is an ordinary element value, and a valid
+/// index. So the integer-returning reader stays on Tier 0 while the
+/// `number`-returning one compiles.
+#[test]
+fn an_integer_element_read_without_its_conv_is_refused() {
+    let module = zun_compiler::compile(
+        r#"import { u8ArrayGet } from "zun:core";
+        function asElement(view: Uint8Array, index: u64): u8 { return u8ArrayGet(view, index); }
+        function asNumber(view: Uint8Array, index: u64): number { return u8ArrayGet(view, index); }
+        function main(): u64 { return 0; }"#,
+    )
+    .expect("compile");
+    let rid = |name: &str| {
+        module
+            .tables
+            .method_defs
+            .iter()
+            .position(|method| module.strings.get(method.name) == name)
+            .map(|index| index as u32 + 1)
+            .expect("method")
+    };
+    let jit = zun_codegen::Jit::compile(&module).expect("jit builds");
+    assert!(
+        jit.is_compiled(rid("asNumber")),
+        "the read the checker widens to a number is lowered"
+    );
+    assert!(
+        !jit.is_compiled(rid("asElement")),
+        "a read kept at its integer element type cannot report a miss"
+    );
+}

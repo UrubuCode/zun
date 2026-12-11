@@ -318,10 +318,15 @@ fn data_view_scalar_writes_use_width_specific_abis() {
     assert_eq!(heap.data_view_get_f64(view, 8, true), Some(2.5));
 }
 
+/// The reader returns `number`, not `u8`: the lowered integer element read is the
+/// element as a `number` (`NaN` for a read outside the view, the only value that
+/// agrees with Tier 0's `undefined`), so Tier 1 admits it only where the checker's
+/// `conv f64` consumes it. A `u8`-returning reader is a bare `u8ArrayGet` and is
+/// refused — `an_integer_element_read_without_its_conv_is_refused` holds that.
 #[test]
 fn u8_array_access_uses_the_typed_view_abi() {
     let module = compile(
-        "import { u8ArrayGet, u8ArraySet } from \"zun:core\"; function read(view: Uint8Array, index: u64): u8 { return u8ArrayGet(view, index); } function write(view: Uint8Array, index: u64, value: u8): boolean { return u8ArraySet(view, index, value); } function main(): u64 { return 0; }",
+        "import { u8ArrayGet, u8ArraySet } from \"zun:core\"; function read(view: Uint8Array, index: u64): number { return u8ArrayGet(view, index); } function write(view: Uint8Array, index: u64, value: u8): boolean { return u8ArraySet(view, index, value); } function main(): u64 { return 0; }",
     );
     let read_rid = module
         .tables
@@ -349,16 +354,15 @@ fn u8_array_access_uses_the_typed_view_abi() {
         jit.call_packed_with_heap(write_rid, &[view.addr() as u64, 1, 0xcd], &mut heap),
         Ok(1)
     ));
-    assert!(matches!(
-        jit.call_packed_with_heap(read_rid, &[view.addr() as u64, 1], &mut heap),
-        Ok(0xcd)
-    ));
+    assert!(
+        matches!(jit.call_packed_with_heap(read_rid, &[view.addr() as u64, 1], &mut heap), Ok(bits) if f64::from_bits(bits) == 0xcd as f64)
+    );
 }
 
 #[test]
 fn u16_array_access_uses_the_typed_view_abi() {
     let module = compile(
-        "import { u16ArrayGet, u16ArraySet } from \"zun:core\"; function read(view: Uint16Array, index: u64): u16 { return u16ArrayGet(view, index); } function write(view: Uint16Array, index: u64, value: u16): boolean { return u16ArraySet(view, index, value); } function main(): u64 { return 0; }",
+        "import { u16ArrayGet, u16ArraySet } from \"zun:core\"; function read(view: Uint16Array, index: u64): number { return u16ArrayGet(view, index); } function write(view: Uint16Array, index: u64, value: u16): boolean { return u16ArraySet(view, index, value); } function main(): u64 { return 0; }",
     );
     let find = |name: &str| {
         module
@@ -385,16 +389,15 @@ fn u16_array_access_uses_the_typed_view_abi() {
         matches!(write_result, Ok(1)),
         "write result: {write_result:?}"
     );
-    assert!(matches!(
-        jit.call_packed_with_heap(read_rid, &[view.addr() as u64, 1], &mut heap),
-        Ok(0xbeef)
-    ));
+    assert!(
+        matches!(jit.call_packed_with_heap(read_rid, &[view.addr() as u64, 1], &mut heap), Ok(bits) if f64::from_bits(bits) == 0xbeef as f64)
+    );
 }
 
 #[test]
 fn u32_and_f64_array_access_use_typed_view_abis() {
     let module = compile(
-        "import { u32ArrayGet, u32ArraySet, f64ArrayGet, f64ArraySet } from \"zun:core\"; function readU32(view: Uint32Array, index: u64): u32 { return u32ArrayGet(view, index); } function writeU32(view: Uint32Array, index: u64, value: u32): boolean { return u32ArraySet(view, index, value); } function readF64(view: Float64Array, index: u64): number { return f64ArrayGet(view, index); } function writeF64(view: Float64Array, index: u64, value: number): boolean { return f64ArraySet(view, index, value); } function main(): u64 { return 0; }",
+        "import { u32ArrayGet, u32ArraySet, f64ArrayGet, f64ArraySet } from \"zun:core\"; function readU32(view: Uint32Array, index: u64): number { return u32ArrayGet(view, index); } function writeU32(view: Uint32Array, index: u64, value: u32): boolean { return u32ArraySet(view, index, value); } function readF64(view: Float64Array, index: u64): number { return f64ArrayGet(view, index); } function writeF64(view: Float64Array, index: u64, value: number): boolean { return f64ArraySet(view, index, value); } function main(): u64 { return 0; }",
     );
     let find = |name: &str| {
         module
@@ -438,10 +441,9 @@ fn u32_and_f64_array_access_use_typed_view_abis() {
         ),
         Ok(1)
     ));
-    assert!(matches!(
-        jit.call_packed_with_heap(read_u32, &[u32_view.addr() as u64, 1], &mut heap),
-        Ok(0xdead_beef)
-    ));
+    assert!(
+        matches!(jit.call_packed_with_heap(read_u32, &[u32_view.addr() as u64, 1], &mut heap), Ok(bits) if f64::from_bits(bits) == 0xdead_beefu32 as f64)
+    );
     assert!(
         matches!(jit.call_packed_with_heap(read_f64, &[f64_view.addr() as u64, 1], &mut heap), Ok(value) if f64::from_bits(value) == 3.25)
     );

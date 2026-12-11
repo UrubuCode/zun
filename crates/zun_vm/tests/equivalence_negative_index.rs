@@ -47,11 +47,11 @@ fn check(ctor: &str, ty: &str, element0: &str) {
     assert_eq!(tier0.len(), INDICES.len());
 }
 
-/// What this stage guarantees for the typed views: an index that does not name an
-/// element (negative, 2^32, 1e300) no longer reads element 0 under the JIT, and it
-/// reads exactly what the first past-the-end index (`4`) reads. In-range indices
-/// agree with Tier 0. Full agreement on out-of-range reads is a separate, older
-/// divergence (see `typed_view_out_of_range_reads_match_tier_0`).
+/// `Float64Array` still needs the weaker check: its element already is a
+/// `number`, so the checker emits no `conv f64` after the read and the thunk's
+/// `NaN` for a miss is what the JIT answers where Tier 0 answers `undefined`.
+/// That is a divergence of its own — see `typed_view_out_of_range_reads_match_tier_0`
+/// for the integer kinds, which no longer have it.
 fn check_conv_only(ctor: &str, ty: &str, element0: &str) {
     let (tier0, hooked) = run_both(&program(ctor, ty));
     assert_eq!(tier0[0], hooked[0], "{ty}[0]");
@@ -64,19 +64,23 @@ fn check_conv_only(ctor: &str, ty: &str, element0: &str) {
     }
 }
 
+/// The integer views used to need [`check_conv_only`]: an index that does not
+/// name an element no longer read element 0, but a miss still answered a numeric
+/// sentinel instead of Tier 0's `undefined`. Both tiers now agree on every index,
+/// so these use the full check.
 #[test]
 fn uint8_array_indices_do_not_read_element_0() {
-    check_conv_only("const a = new Uint8Array(4); a[0] = 7; a[3] = 9;", "Uint8Array", "7");
+    check("const a = new Uint8Array(4); a[0] = 7; a[3] = 9;", "Uint8Array", "7");
 }
 
 #[test]
 fn uint16_array_indices_do_not_read_element_0() {
-    check_conv_only("const a = new Uint16Array(4); a[0] = 7; a[3] = 9;", "Uint16Array", "7");
+    check("const a = new Uint16Array(4); a[0] = 7; a[3] = 9;", "Uint16Array", "7");
 }
 
 #[test]
 fn uint32_array_indices_do_not_read_element_0() {
-    check_conv_only("const a = new Uint32Array(4); a[0] = 7; a[3] = 9;", "Uint32Array", "7");
+    check("const a = new Uint32Array(4); a[0] = 7; a[3] = 9;", "Uint32Array", "7");
 }
 
 #[test]
@@ -89,12 +93,36 @@ fn number_array_indices_agree() {
     check("const a: number[] = [7, 1, 2, 9];", "number[]", "7");
 }
 
-/// Known failing: the typed-view `get` thunks answer a miss with a numeric sentinel
-/// (`-1` as the element type, so `255`/`65535`/`4294967295`, and `NaN` for
-/// Float64Array where Tier 0 yields `undefined`), because their return kind cannot
-/// carry `undefined`. This predates and is independent of the index conversion.
+/// The typed-view `get` thunks used to answer a miss with a numeric sentinel
+/// (`-1` as the element type, so `255`/`65535`/`4294967295`), which no consumer
+/// could tell from a real element. They now read the element as a `number` and a
+/// miss as `NaN`, which is what Tier 0's `undefined` becomes under the `conv f64`
+/// the checker puts after the read, so both tiers answer a miss alike.
 #[test]
-#[ignore = "typed-view get thunks return a numeric sentinel on a miss; needs a bounds guard with deopt"]
 fn typed_view_out_of_range_reads_match_tier_0() {
     check("const a = new Uint8Array(4); a[0] = 7; a[3] = 9;", "Uint8Array", "7");
+}
+
+/// The sentinel used as an index, which is the case a wrong sentinel value cannot
+/// be distinguished from: `t[a[i]]` over a table **longer than 255 elements**, so
+/// `255` names a real element. Tier 0 answers `undefined` (`NaN` once read as a
+/// number); the sentinel made Tier 1 answer `t[255]`, a correct-looking value from
+/// the wrong place.
+#[test]
+fn an_out_of_range_element_read_is_not_a_valid_index() {
+    let table: Vec<String> = (0..300).map(|i| (i * 1000).to_string()).collect();
+    let src = format!(
+        "function read(a: Uint8Array, t: number[], i: number): number {{ return t[a[i]]; }}\n\
+         function main(): void {{\n\
+         \x20 const u = new Uint8Array(4); u[0] = 1; u[1] = 2; u[2] = 3; u[3] = 4;\n\
+         \x20 const t: number[] = [{}];\n\
+         \x20 const cold = read(u, t, 9);\n\
+         \x20 for (let k = 0; k < 200; k++) {{ read(u, t, 9); }}\n\
+         \x20 console.log(cold, read(u, t, 9));\n\
+         }}\nmain();\n",
+        table.join(", ")
+    );
+    let (tier0, hooked) = run_both(&src);
+    assert_eq!(tier0, hooked, "tiers disagree on the sentinel-as-index read");
+    assert_eq!(tier0, vec!["NaN NaN".to_string()], "both tiers must miss, not read t[255]");
 }

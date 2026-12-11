@@ -354,17 +354,27 @@ pub extern "C" fn zun_jit_data_view_set_f32(
     })
 }
 
-/// Read one element from a managed Uint8Array view without allocation.
+/// Read one element from a managed Uint8Array view without allocation, as the
+/// `number` the checker's following `conv f64` expects.
+///
+/// `NaN` for a read outside the view, which is what Tier 0's `undefined`
+/// becomes under that same `conv` — so the two tiers answer a miss alike. The
+/// result must not be an element-typed sentinel: this read used to answer `-1`
+/// reinterpreted as `u8`, i.e. `255`, which is a perfectly ordinary element
+/// value and, used as an index, a legitimate one. `t[a[i]]` then read a real
+/// element from the wrong place with nothing to distinguish it from a correct
+/// read. Eligibility (`eligible::typed_element_get_rejection`) refuses the
+/// shapes where that `conv f64` does not follow.
 #[inline]
-pub extern "C" fn zun_jit_u8_array_get(address: i64, index: i64) -> i8 {
+pub extern "C" fn zun_jit_u8_array_get(address: i64, index: i64) -> f64 {
     if index < 0 {
-        return -1;
+        return f64::NAN;
     }
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
     zun_gc::with_current_heap(|heap| {
         heap.u8_array_get(object, index as usize)
-            .map(|value| value as i8)
-            .unwrap_or(-1)
+            .map(f64::from)
+            .unwrap_or(f64::NAN)
     })
 }
 
@@ -381,17 +391,18 @@ pub extern "C" fn zun_jit_u8_array_set(address: i64, index: i64, value: i8) -> i
     })
 }
 
-/// Read one element from a managed Uint16Array view without allocation.
+/// Read one element from a managed Uint16Array view without allocation, as a
+/// `number`. `NaN` outside the view; see [`zun_jit_u8_array_get`].
 #[inline]
-pub extern "C" fn zun_jit_u16_array_get(address: i64, index: i64) -> i16 {
+pub extern "C" fn zun_jit_u16_array_get(address: i64, index: i64) -> f64 {
     if index < 0 {
-        return -1;
+        return f64::NAN;
     }
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
     zun_gc::with_current_heap(|heap| {
         heap.u16_array_get(object, index as usize)
-            .map(|value| value as i16)
-            .unwrap_or(-1)
+            .map(f64::from)
+            .unwrap_or(f64::NAN)
     })
 }
 
@@ -408,17 +419,19 @@ pub extern "C" fn zun_jit_u16_array_set(address: i64, index: i64, value: i16) ->
     })
 }
 
-/// Read one element from a managed Uint32Array view without allocation.
+/// Read one element from a managed Uint32Array view without allocation, as a
+/// `number` (every `u32` is exact in an `f64`). `NaN` outside the view; see
+/// [`zun_jit_u8_array_get`].
 #[inline]
-pub extern "C" fn zun_jit_u32_array_get(address: i64, index: i64) -> i32 {
+pub extern "C" fn zun_jit_u32_array_get(address: i64, index: i64) -> f64 {
     if index < 0 {
-        return -1;
+        return f64::NAN;
     }
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
     zun_gc::with_current_heap(|heap| {
         heap.u32_array_get(object, index as usize)
-            .map(|value| value as i32)
-            .unwrap_or(-1)
+            .map(f64::from)
+            .unwrap_or(f64::NAN)
     })
 }
 
