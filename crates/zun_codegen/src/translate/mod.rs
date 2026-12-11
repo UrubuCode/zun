@@ -35,7 +35,7 @@ use cranelift_module::{DataId, FuncId, Module as ClifModule};
 use zun_il::{decode_all, JitKind, NumKind, Opcode, Operand};
 use zun_module::{read_body, MethodBody, Module as ZmModule};
 use zun_types::TypeSystem;
-use any::AnyConst;
+use any::{AnyConst, ImportKey};
 use objects::{
     field_token_rid, require_reference_agreement, require_reference_receiver, NullDeref,
 };
@@ -299,6 +299,7 @@ pub fn translate_body(
         any_vars,
         imports: HashMap::new(),
         func_refs: HashMap::new(),
+        vtable_sigs: HashMap::new(),
         any_parts: HashMap::new(),
         any_consts: HashMap::new(),
         any_boxed: HashMap::new(),
@@ -313,7 +314,6 @@ pub fn translate_body(
         literal_data_ids,
         module,
         zm,
-        null_deref_ref: None,
         poll_flag: None,
         // Region mode returns the resume PC (u64).
         method_return_kind: if region.is_some() {
@@ -524,10 +524,14 @@ pub(crate) struct Translator<'a> {
     pub(crate) vars: Vec<Variable>,
     /// For an `any` local, the `bits` and `obj` variables (the tag is in `vars`).
     pub(crate) any_vars: Vec<Option<(Variable, Variable)>>,
-    /// Host helpers imported into the function being built, once each.
-    pub(crate) imports: HashMap<&'static str, cranelift_codegen::ir::FuncRef>,
+    /// Host helpers imported into the function being built, once each. Keyed by
+    /// symbol **and** signature, never by symbol alone; see `Translator::import`.
+    pub(crate) imports: HashMap<ImportKey, cranelift_codegen::ir::FuncRef>,
     /// One `FuncRef` per `FuncId` in the function being built; see `func_ref`.
     pub(crate) func_refs: HashMap<FuncId, cranelift_codegen::ir::FuncRef>,
+    /// The `SigRef` of the indirect vtable call to each callee method rid, built
+    /// once per rid in the function being built; see `vtable_sig_ref`.
+    pub(crate) vtable_sigs: HashMap<u32, cranelift_codegen::ir::SigRef>,
     /// `bits` and `obj` of every `any` stack entry, keyed by its (fresh) tag value.
     pub(crate) any_parts: HashMap<Value, (Value, Value)>,
     /// Stack entries known to be a literal `null` / `undefined`.
@@ -547,8 +551,6 @@ pub(crate) struct Translator<'a> {
     pub(crate) virtual_table_ptrs: *const u64,
     pub(crate) literal_ptrs: *const u64,
     pub(crate) literal_data_ids: *const u32,
-    /// The `zun_jit_null_deref` import of the function being built (declared once).
-    pub(crate) null_deref_ref: Option<cranelift_codegen::ir::FuncRef>,
     /// The `zun_jit_poll_flag` data import of the function being built.
     pub(crate) poll_flag: Option<cranelift_codegen::ir::GlobalValue>,
     pub(crate) method_return_kind: JitKind,

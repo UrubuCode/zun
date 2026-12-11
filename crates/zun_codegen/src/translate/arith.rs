@@ -419,14 +419,10 @@ impl Translator<'_> {
     }
 
     pub(crate) fn math_fmod_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::F64));
-        sig.params.push(AbiParam::new(types::F64));
-        sig.returns.push(AbiParam::new(types::F64));
-        let id = self
-            .module
-            .declare_function("zun_jit_math_fmod", Linkage::Import, &sig)
-            .expect("declare zun_jit_math_fmod");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_math_fmod",
+            &[types::F64, types::F64],
+            &[types::F64],
+        )
     }
 }

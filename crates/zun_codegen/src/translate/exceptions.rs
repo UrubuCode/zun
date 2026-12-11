@@ -192,14 +192,8 @@ impl Translator<'_> {
     }
 
     pub(crate) fn route_pending_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64)); // catch type rid
-        sig.returns.push(AbiParam::new(types::I64)); // caught object handle, or 0
-        let id = self
-            .module
-            .declare_function("zun_jit_route_pending", Linkage::Import, &sig)
-            .expect("declare zun_jit_route_pending");
-        self.func_ref(id)
+        // (catch type rid) -> caught object handle, or 0
+        self.import("zun_jit_route_pending", &[types::I64], &[types::I64])
     }
 
     /// The method's single exceptional-exit block (created lazily). Its body is

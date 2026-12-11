@@ -339,50 +339,27 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_length_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_length", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_length");
-        self.func_ref(id)
+        self.import("zun_jit_string_length", &[types::I64], &[types::I64])
     }
 
     pub(crate) fn string_literal_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_literal", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_literal");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_string_literal",
+            &[types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn string_contains_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_contains", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_contains");
-        self.func_ref(id)
+        self.string_predicate_fref("zun_jit_string_contains")
     }
 
     pub(crate) fn string_char_code_at_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_char_code_at", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_char_code_at");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_string_char_code_at",
+            &[types::I64, types::I64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn string_starts_with_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
@@ -394,163 +371,91 @@ impl Translator<'_> {
     }
 
     pub(crate) fn string_index_of_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_index_of", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_index_of");
-        self.func_ref(id)
+        self.string_predicate_fref("zun_jit_string_index_of")
     }
 
     pub(crate) fn string_last_index_of_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_last_index_of", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_last_index_of");
-        self.func_ref(id)
+        self.string_predicate_fref("zun_jit_string_last_index_of")
     }
 
     pub(crate) fn string_count_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_count", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_count");
-        self.func_ref(id)
+        self.string_predicate_fref("zun_jit_string_count")
     }
 
     pub(crate) fn string_compare_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_compare", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_compare");
-        self.func_ref(id)
+        self.string_predicate_fref("zun_jit_string_compare")
     }
 
     pub(crate) fn string_concat_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_concat", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_concat");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_string_concat",
+            &[types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn string_substring_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_substring", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_substring");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_string_substring",
+            &[types::I64, types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn string_trim_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function(
-                match name {
-                    "trimStart" => "zun_jit_string_trim_start",
-                    "trimEnd" => "zun_jit_string_trim_end",
-                    _ => "zun_jit_string_trim",
-                },
-                Linkage::Import,
-                &sig,
-            )
-            .expect("declare string trim helper");
-        self.func_ref(id)
+        let symbol = match name {
+            "trimStart" => "zun_jit_string_trim_start",
+            "trimEnd" => "zun_jit_string_trim_end",
+            _ => "zun_jit_string_trim",
+        };
+        self.string_unary_fref(symbol)
     }
 
     pub(crate) fn string_transform_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
         let symbol = match name {
             "toUpperCase" => "zun_jit_string_to_upper_case",
             _ => "zun_jit_string_to_lower_case",
         };
-        let id = self
-            .module
-            .declare_function(symbol, Linkage::Import, &sig)
-            .expect("declare string case helper");
-        self.func_ref(id)
+        self.string_unary_fref(symbol)
     }
 
     pub(crate) fn string_reverse_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_reverse", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_reverse");
-        self.func_ref(id)
+        self.string_unary_fref("zun_jit_string_reverse")
     }
 
     pub(crate) fn string_pad_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        for _ in 0..3 {
-            sig.params.push(AbiParam::new(types::I64));
-        }
-        sig.returns.push(AbiParam::new(types::I64));
         let symbol = if name == "padEnd" {
             "zun_jit_string_pad_end"
         } else {
             "zun_jit_string_pad_start"
         };
-        let id = self
-            .module
-            .declare_function(symbol, Linkage::Import, &sig)
-            .expect("declare string pad helper");
-        self.func_ref(id)
+        self.import(
+            symbol,
+            &[types::I64, types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn string_replace_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        for _ in 0..3 {
-            sig.params.push(AbiParam::new(types::I64));
-        }
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_string_replace", Linkage::Import, &sig)
-            .expect("declare zun_jit_string_replace");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_string_replace",
+            &[types::I64, types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
-    pub(crate) fn string_predicate_fref(&mut self, name: &str) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function(name, Linkage::Import, &sig)
-            .expect("declare string predicate");
-        self.func_ref(id)
+    /// `(string) -> string`: every helper that rewrites one string in place of
+    /// another (trim, case conversion, reverse).
+    fn string_unary_fref(&mut self, name: &'static str) -> cranelift_codegen::ir::FuncRef {
+        self.import(name, &[types::I64], &[types::I64])
+    }
+
+    /// `(string, string) -> i32`: the search and comparison helpers, which all
+    /// return a flag or an index in a 32-bit result.
+    pub(crate) fn string_predicate_fref(
+        &mut self,
+        name: &'static str,
+    ) -> cranelift_codegen::ir::FuncRef {
+        self.import(name, &[types::I64, types::I64], &[types::I32])
     }
 }

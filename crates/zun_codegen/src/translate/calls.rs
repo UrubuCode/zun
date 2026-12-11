@@ -111,7 +111,6 @@ impl Translator<'_> {
                 .builder
                 .ins()
                 .load(types::I64, MemFlags::trusted(), address, 0);
-            let mut sig = Signature::new(crate::MANAGED_CALL_CONV);
             let mut call_args = Vec::new();
             for (slot, &param_kind_byte) in arg_values
                 .iter()
@@ -119,27 +118,15 @@ impl Translator<'_> {
             {
                 let param_kind = JitKind::from_byte(param_kind_byte);
                 if param_kind == JitKind::Other {
-                    sig.params.push(AbiParam::new(types::I64));
-                    sig.params.push(AbiParam::new(types::I64));
                     let any = self.any_of(*slot)?;
                     let payload = self.join_payload(any);
                     call_args.push(any.tag);
                     call_args.push(payload);
                 } else {
-                    sig.params.push(AbiParam::new(clif_ty(param_kind)));
                     call_args.push(slot.0);
                 }
             }
-            if callee.returns_value {
-                let return_kind = JitKind::from_byte(callee.return_kind);
-                if return_kind == JitKind::Other {
-                    sig.returns.push(AbiParam::new(types::I64));
-                    sig.returns.push(AbiParam::new(types::I64));
-                } else {
-                    sig.returns.push(AbiParam::new(clif_ty(return_kind)));
-                }
-            }
-            let sig_ref = self.builder.import_signature(sig);
+            let sig_ref = self.vtable_sig_ref(rid, &callee);
             if !self.bridge_enabled {
                 let inst = self
                     .builder
@@ -368,35 +355,58 @@ impl Translator<'_> {
         Ok(())
     }
 
+    /// The `SigRef` of an indirect vtable call to `rid`, built once per rid per
+    /// function.
+    ///
+    /// The shape depends only on the callee's declared parameter and return
+    /// kinds, so every call site that dispatches to `rid` wants the same
+    /// signature. `FunctionBuilder::import_signature` does not deduplicate (it
+    /// pushes onto `dfg.signatures` unconditionally), so without this cache a
+    /// loop with several `callvirt`s to one method grew one entry per site.
+    fn vtable_sig_ref(
+        &mut self,
+        rid: u32,
+        callee: &zun_module::MethodBody<'_>,
+    ) -> cranelift_codegen::ir::SigRef {
+        if let Some(&sig_ref) = self.vtable_sigs.get(&rid) {
+            return sig_ref;
+        }
+        let mut sig = Signature::new(crate::MANAGED_CALL_CONV);
+        for &param_kind_byte in &callee.local_kinds[..callee.param_count as usize] {
+            if JitKind::from_byte(param_kind_byte) == JitKind::Other {
+                // An `any` crosses as the (tag, payload) pair.
+                sig.params.push(AbiParam::new(types::I64));
+                sig.params.push(AbiParam::new(types::I64));
+            } else {
+                sig.params
+                    .push(AbiParam::new(clif_ty(JitKind::from_byte(param_kind_byte))));
+            }
+        }
+        if callee.returns_value {
+            let return_kind = JitKind::from_byte(callee.return_kind);
+            if return_kind == JitKind::Other {
+                sig.returns.push(AbiParam::new(types::I64));
+                sig.returns.push(AbiParam::new(types::I64));
+            } else {
+                sig.returns.push(AbiParam::new(clif_ty(return_kind)));
+            }
+        }
+        let sig_ref = self.builder.import_signature(sig);
+        self.vtable_sigs.insert(rid, sig_ref);
+        sig_ref
+    }
+
     pub(crate) fn bridge_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64)); // method rid
-        sig.params.push(AbiParam::new(types::I64)); // packed args pointer
-        sig.params.push(AbiParam::new(types::I64)); // argument count
-        sig.params.push(AbiParam::new(types::I64)); // caller stack pointer
-        sig.params.push(AbiParam::new(types::I64)); // caller frame pointer
-        sig.returns.push(AbiParam::new(types::I64)); // packed result
-        let id = self
-            .module
-            .declare_function("zun_jit_call_interp", Linkage::Import, &sig)
-            .expect("declare zun_jit_call_interp");
-        self.func_ref(id)
+        // (method rid, packed args pointer, argument count, caller stack
+        // pointer, caller frame pointer) -> packed result
+        self.import("zun_jit_call_interp", &[types::I64; 5], &[types::I64])
     }
 
     pub(crate) fn call_indirect_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64)); // handle identity (rid | reserved<<32)
-        sig.params.push(AbiParam::new(types::I64)); // closure environment address, or 0
-        sig.params.push(AbiParam::new(types::I64)); // packed args pointer
-        sig.params.push(AbiParam::new(types::I64)); // argument count
-        sig.params.push(AbiParam::new(types::I64)); // caller stack pointer
-        sig.params.push(AbiParam::new(types::I64)); // caller frame pointer
-        sig.returns.push(AbiParam::new(types::I64)); // packed result
-        let id = self
-            .module
-            .declare_function("zun_jit_call_indirect", Linkage::Import, &sig)
-            .expect("declare zun_jit_call_indirect");
-        self.func_ref(id)
+        // (handle identity, closure environment address or 0, packed args
+        // pointer, argument count, caller stack pointer, caller frame pointer)
+        // -> packed result
+        self.import("zun_jit_call_indirect", &[types::I64; 6], &[types::I64])
     }
 
     /// Lower a direct call to an ineligible, non-throwing callee as a bridged

@@ -178,279 +178,158 @@ impl Translator<'_> {
     }
 
     pub(crate) fn array_length_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let conv = self.module.isa().default_call_conv();
-        let mut sig = Signature::new(conv);
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_length", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_length");
-        self.func_ref(id)
+        self.import("zun_jit_array_length", &[types::I64], &[types::I64])
     }
 
     pub(crate) fn array_new_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_new", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_new");
-        self.func_ref(id)
+        self.import("zun_jit_array_new", &[types::I64], &[types::I64])
     }
 
     pub(crate) fn array_load_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::F64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_load_f64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_load_f64");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_array_load_f64",
+            &[types::I64, types::I64],
+            &[types::F64],
+        )
     }
 
     pub(crate) fn array_load_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_load_u64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_load_u64");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_load_u64",
+            &[types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn array_load_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_load_i32", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_load_i32");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_load_i32",
+            &[types::I64, types::I64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_load_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_load_bool", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_load_bool");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_load_bool",
+            &[types::I64, types::I64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_load_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_load_object", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_load_object");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_array_load_object",
+            &[types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
-
     pub(crate) fn array_store_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::F64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_store_f64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_store_f64");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_array_store_f64",
+            &[types::I64, types::I64, types::F64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_store_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_store_u64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_store_u64");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_store_u64",
+            &[types::I64, types::I64, types::I64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_store_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I32));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_store_i32", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_store_i32");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_store_i32",
+            &[types::I64, types::I64, types::I32],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_store_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I32));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_store_bool", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_store_bool");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_store_bool",
+            &[types::I64, types::I64, types::I32],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_store_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_store_object", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_store_object");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_array_store_object",
+            &[types::I64, types::I64, types::I64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn store_ref_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let id = self
-            .module
-            .declare_function("zun_jit_store_ref", Linkage::Import, &sig)
-            .expect("declare zun_jit_store_ref");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_store_ref",
+            &[types::I64, types::I64, types::I64],
+            &[types::I32],
+        )
     }
 
     pub(crate) fn array_pop_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::F64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_pop_f64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_pop_f64");
-        self.func_ref(id)
+        self.import("zun_jit_array_pop_f64", &[types::I64], &[types::F64])
     }
 
     pub(crate) fn array_pop_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_pop_u64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_pop_u64");
-        self.func_ref(func)
+        self.import("zun_jit_array_pop_u64", &[types::I64], &[types::I64])
     }
 
     pub(crate) fn array_pop_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_pop_i32", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_pop_i32");
-        self.func_ref(func)
+        self.import("zun_jit_array_pop_i32", &[types::I64], &[types::I32])
     }
 
     pub(crate) fn array_pop_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I32));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_pop_bool", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_pop_bool");
-        self.func_ref(func)
+        self.import("zun_jit_array_pop_bool", &[types::I64], &[types::I32])
     }
 
     pub(crate) fn array_pop_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_pop_object", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_pop_object");
-        self.func_ref(id)
+        self.import("zun_jit_array_pop_object", &[types::I64], &[types::I64])
     }
 
     pub(crate) fn array_push_f64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::F64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_push_f64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_push_f64");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_array_push_f64",
+            &[types::I64, types::F64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn array_push_u64_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_push_u64", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_push_u64");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_push_u64",
+            &[types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn array_push_i32_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I32));
-        sig.returns.push(AbiParam::new(types::I64));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_push_i32", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_push_i32");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_push_i32",
+            &[types::I64, types::I32],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn array_push_bool_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I32));
-        sig.returns.push(AbiParam::new(types::I64));
-        let func = self
-            .module
-            .declare_function("zun_jit_array_push_bool", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_push_bool");
-        self.func_ref(func)
+        self.import(
+            "zun_jit_array_push_bool",
+            &[types::I64, types::I32],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn array_push_object_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_array_push_object", Linkage::Import, &sig)
-            .expect("declare zun_jit_array_push_object");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_array_push_object",
+            &[types::I64, types::I64],
+            &[types::I64],
+        )
     }
 }

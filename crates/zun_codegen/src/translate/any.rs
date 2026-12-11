@@ -43,16 +43,42 @@ pub(crate) enum AnyConst {
 
 const OBJECT_TAG: i64 = zun_core::AnyTag::MANAGED_REFERENCE as i64;
 
+/// The cache key of a host-helper import: the symbol and the exact signature it
+/// was asked for. See [`Translator::import`] for why the signature is part of
+/// the key rather than assumed to follow from the name.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct ImportKey {
+    pub(crate) name: &'static str,
+    pub(crate) params: Vec<Type>,
+    pub(crate) rets: Vec<Type>,
+}
+
 impl Translator<'_> {
     /// Import a host helper once per function (the `FuncRef` is only valid in the
     /// function being built, so the cache lives on the translator).
+    ///
+    /// The key is the symbol **together with its signature**, not the symbol
+    /// alone. Keying on the name alone would make a mismatch invisible: the
+    /// first caller's signature would be handed to every later caller that
+    /// asked for the same symbol with a different one, and the call would be
+    /// lowered against the wrong ABI with no diagnostic at all. With the
+    /// signature in the key, a second shape still reaches
+    /// `Module::declare_function`, which is the component that detects this -
+    /// it returns `ModuleError::IncompatibleSignature` when a symbol is
+    /// re-declared with a different signature. So the cache cannot hide a
+    /// collision; it can only skip work that would have succeeded.
     pub(crate) fn import(
         &mut self,
         name: &'static str,
         params: &[Type],
         rets: &[Type],
     ) -> cranelift_codegen::ir::FuncRef {
-        if let Some(&fref) = self.imports.get(name) {
+        let key = ImportKey {
+            name,
+            params: params.to_vec(),
+            rets: rets.to_vec(),
+        };
+        if let Some(&fref) = self.imports.get(&key) {
             return fref;
         }
         let mut sig = Signature::new(self.module.isa().default_call_conv());
@@ -67,7 +93,7 @@ impl Translator<'_> {
             .declare_function(name, Linkage::Import, &sig)
             .unwrap_or_else(|e| panic!("declare {name}: {e}"));
         let fref = self.func_ref(id);
-        self.imports.insert(name, fref);
+        self.imports.insert(key, fref);
         fref
     }
 

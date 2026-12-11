@@ -309,18 +309,11 @@ impl Translator<'_> {
     }
 
     pub(crate) fn alloc_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let conv = self.module.isa().default_call_conv();
-        let mut sig = cranelift_codegen::ir::Signature::new(conv);
-        sig.params.push(AbiParam::new(types::I32));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_rt_alloc", Linkage::Import, &sig)
-            .expect("declare zun_rt_alloc");
-        self.func_ref(id)
+        self.import(
+            "zun_rt_alloc",
+            &[types::I32, types::I64, types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     /// Resolve a field token to its `(kind, slot)` using module metadata.
@@ -360,29 +353,15 @@ impl Translator<'_> {
     }
 
     pub(crate) fn static_get_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.returns.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_static_get", Linkage::Import, &sig)
-            .expect("declare zun_jit_static_get");
-        self.func_ref(id)
+        self.import(
+            "zun_jit_static_get",
+            &[types::I64, types::I64, types::I64],
+            &[types::I64],
+        )
     }
 
     pub(crate) fn static_set_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        let id = self
-            .module
-            .declare_function("zun_jit_static_set", Linkage::Import, &sig)
-            .expect("declare zun_jit_static_set");
-        self.func_ref(id)
+        self.import("zun_jit_static_set", &[types::I64; 4], &[])
     }
 }
 
@@ -496,20 +475,7 @@ impl Translator<'_> {
     }
 
     fn null_deref_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
-        if let Some(fref) = self.null_deref_ref {
-            return fref;
-        }
-        let mut sig = Signature::new(self.module.isa().default_call_conv());
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64));
-        sig.params.push(AbiParam::new(types::I64)); // caller stack pointer
-        sig.params.push(AbiParam::new(types::I64)); // caller frame pointer
-        let id = self
-            .module
-            .declare_function("zun_jit_null_deref", Linkage::Import, &sig)
-            .expect("declare zun_jit_null_deref");
-        let fref = self.func_ref(id);
-        self.null_deref_ref = Some(fref);
-        fref
+        // (kind, detail, caller stack pointer, caller frame pointer)
+        self.import("zun_jit_null_deref", &[types::I64; 4], &[])
     }
 }
