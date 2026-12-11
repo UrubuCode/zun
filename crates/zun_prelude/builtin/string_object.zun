@@ -11,4 +11,72 @@ class StringObject {
     toString(): string { return this.value; }
 
     get length(): number { return this.value.length; }
+
+    // The wrapper's method surface. A `StringObject` is an ordinary typed
+    // prelude class, so sema resolves these through its method table; each one
+    // forwards to the primitive it boxes, which is where the real semantics
+    // (and the `zun:core` natives behind them) live. Declaring them here is
+    // what makes `new String(x).toUpperCase()` work without any prototype
+    // machinery. Methods whose JS form has optional arguments are declared
+    // with the same required arity the primitive's checker accepts today.
+    toUpperCase(): string { return this.value.toUpperCase(); }
+
+    toLowerCase(): string { return this.value.toLowerCase(); }
+
+    toLocaleUpperCase(): string { return this.value.toUpperCase(); }
+
+    toLocaleLowerCase(): string { return this.value.toLowerCase(); }
+
+    trim(): string { return this.value.trim(); }
+
+    trimStart(): string { return this.value.trimStart(); }
+
+    trimEnd(): string { return this.value.trimEnd(); }
+
+    charAt(index: number): string { return this.value.charAt(index); }
+
+    charCodeAt(index: number): number { return this.value.charCodeAt(index); }
+
+    // `codePointAt` is `undefined` past the end, so its result stays dynamic.
+    codePointAt(index: number): any { return this.value.codePointAt(index); }
+
+    indexOf(needle: string): number { return this.value.indexOf(needle); }
+
+    lastIndexOf(needle: string): number { return this.value.lastIndexOf(needle); }
+
+    includes(needle: string): boolean { return this.value.includes(needle); }
+
+    startsWith(prefix: string): boolean { return this.value.startsWith(prefix); }
+
+    endsWith(suffix: string): boolean { return this.value.endsWith(suffix); }
+
+    concat(other: string): string { return this.value.concat(other); }
+
+    repeat(count: number): string { return this.value.repeat(count); }
+
+    slice(start: number, end: number): string { return this.value.slice(start, end); }
+
+    substring(start: number, end: number): string { return this.value.substring(start, end); }
+
+    split(separator: string): any[] { return this.value.split(separator); }
+
+    padStart(targetLength: number, fill: string): string {
+        return this.value.padStart(targetLength, fill);
+    }
+
+    padEnd(targetLength: number, fill: string): string {
+        return this.value.padEnd(targetLength, fill);
+    }
+
+    replace(needle: string, replacement: string): string {
+        return this.value.replace(needle, replacement);
+    }
+
+    replaceAll(needle: string, replacement: string): string {
+        return this.value.replaceAll(needle, replacement);
+    }
+
+    localeCompare(other: string): number { return this.value.localeCompare(other); }
+
+    normalize(): string { return this.value.normalize(); }
 }
