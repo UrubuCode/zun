@@ -450,16 +450,21 @@ fn null_literal_returned_as_any_compiles_and_matches_the_interpreter() {
 }
 
 #[test]
-fn nullish_coalescing_uses_the_interpreter_fallback_boundary() {
-    let module =
-        compile("function main(): number { let value: any = null; return value ?? 42.0; }");
+/// `??` over a dynamic `null` is lowered natively. This test used to assert the
+/// opposite ("nullish coalescing requires Tier 0 fallback"); the lowering landed
+/// and the assertion went stale, so it is inverted here: the entry must compile
+/// and both tiers must produce the same value.
+fn nullish_coalescing_is_jit_equivalent() {
+    const SRC: &str = "function main(): number { let value: any = null; return value ?? 42.0; }";
+    let module = compile(SRC);
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::new(&module).expect("jit builds");
     assert!(
-        !jit.is_compiled(entry),
-        "nullish coalescing requires Tier 0 fallback"
+        jit.is_compiled(entry),
+        "nullish coalescing over a dynamic null is JIT-eligible"
     );
     assert!(matches!(interp_entry(&module), Value::Float(42.0, _)));
+    assert_equivalent(SRC);
 }
 
 #[test]
@@ -488,15 +493,38 @@ fn optional_managed_method_uses_the_interpreter_fallback_boundary() {
 }
 
 #[test]
-fn default_parameter_uses_the_interpreter_fallback_boundary() {
-    let module = compile(
-        "function add(value: number = 2.0): number { return value; } function main(): number { return add(); }",
-    );
+/// A defaulted-parameter call now passes *eligibility* and is only refused when
+/// its body is translated. The old assertion (`!jit.is_compiled` straight after
+/// `Jit::new`, "default parameter requires Tier 0 fallback") went stale when
+/// eligibility widened: `is_compiled` is eligibility minus cached failures, so
+/// before any compile attempt it answers `true` for an admitted method.
+///
+/// Measured here rather than deduced: the translation attempt fails with
+/// `call argument: an any value meets a Num(F64) slot` — the omitted argument is
+/// materialized as a boxed `any` against an `f64` parameter slot — so the method
+/// still executes in Tier 0. Asserting `jit.is_compiled(entry)` after the attempt
+/// would be false, so this test pins the real boundary and its reason instead.
+fn default_parameter_call_is_eligible_but_declines_translation() {
+    const SRC: &str = "function add(value: number = 2.0): number { return value; } function main(): number { return add(); }";
+    let module = compile(SRC);
     let entry = module.entry_point.expect("entry point").rid();
-    let jit = zun_codegen::Jit::new(&module).expect("jit builds");
+    let mut jit = zun_codegen::Jit::new(&module).expect("jit builds");
+    assert!(
+        jit.is_compiled(entry),
+        "eligibility admits a defaulted-parameter call"
+    );
+    assert!(
+        jit.ensure_compiled(&module, entry).is_err(),
+        "translation of a defaulted-parameter call still fails"
+    );
     assert!(
         !jit.is_compiled(entry),
-        "default parameter requires Tier 0 fallback"
+        "after the failed attempt the entry is back on Tier 0"
+    );
+    assert_eq!(
+        jit.failure_detail(entry),
+        Some("call argument: an any value meets a Num(F64) slot"),
+        "the decline reason is the boxed default argument"
     );
     assert!(matches!(interp_entry(&module), Value::Float(2.0, _)));
 }
@@ -572,15 +600,31 @@ fn object_destructuring_uses_the_interpreter_fallback_boundary() {
 }
 
 #[test]
-fn method_default_parameter_uses_the_interpreter_fallback_boundary() {
-    let module = compile(
-        "class Box { value(factor: number = 3.0): number { return factor; } } function main(): number { let box_value = new Box(); return box_value.value(); }",
-    );
+/// The method form of the case above: eligibility admits it, translation refuses
+/// it for the same reason, so it stays in Tier 0. See
+/// `default_parameter_call_is_eligible_but_declines_translation` for why the old
+/// `!jit.is_compiled` assertion stopped meaning anything.
+fn method_default_parameter_call_is_eligible_but_declines_translation() {
+    const SRC: &str = "class Box { value(factor: number = 3.0): number { return factor; } } function main(): number { let box_value = new Box(); return box_value.value(); }";
+    let module = compile(SRC);
     let entry = module.entry_point.expect("entry point").rid();
-    let jit = zun_codegen::Jit::new(&module).expect("jit builds");
+    let mut jit = zun_codegen::Jit::new(&module).expect("jit builds");
+    assert!(
+        jit.is_compiled(entry),
+        "eligibility admits a defaulted-parameter method call"
+    );
+    assert!(
+        jit.ensure_compiled(&module, entry).is_err(),
+        "translation of a defaulted-parameter method call still fails"
+    );
     assert!(
         !jit.is_compiled(entry),
-        "default method parameter requires Tier 0 fallback"
+        "after the failed attempt the entry is back on Tier 0"
+    );
+    assert_eq!(
+        jit.failure_detail(entry),
+        Some("call argument: an any value meets a Num(F64) slot"),
+        "the decline reason is the boxed default argument"
     );
     assert!(matches!(interp_entry(&module), Value::Float(3.0, _)));
 }

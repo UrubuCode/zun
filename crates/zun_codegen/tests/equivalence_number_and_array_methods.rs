@@ -170,7 +170,13 @@ fn number_min_and_max_use_interpreter_fallback() {
 }
 
 #[test]
-fn string_source_methods_use_interpreter_fallback() {
+/// A user-declared `String` source method is compiled now. The old assertion
+/// ("String method calls must remain Tier 0") held when a string literal beside
+/// almost any other opcode pinned a method to Tier 0; it is inverted here, and
+/// the guarantee that replaces it is the one that matters: the compiled entry
+/// returns the same string as the interpreter, checked with a string-table sweep
+/// after every interning.
+fn string_source_methods_are_jit_equivalent() {
     let module = zun_compiler::compile(
         "class String { concat(other: string): string { return this + other; } withSeparator(separator: string, other: string): string { return this + separator + other; } }\n\
          function main(): string { let value: string = \"zun\"; return value.withSeparator(\":\", \"vm\"); }",
@@ -179,14 +185,18 @@ fn string_source_methods_use_interpreter_fallback() {
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
     assert!(
-        !jit.is_compiled(entry),
-        "String method calls must remain Tier 0"
+        jit.is_compiled(entry),
+        "a String source method call is compiled"
     );
     assert!(matches!(interp_entry(&module), Value::Str(value) if value.as_ref() == "zun:vm"));
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String source methods");
 }
 
 #[test]
-fn string_is_empty_uses_interpreter_fallback() {
+/// `isEmpty()` over an `extern length()` is compiled now; see
+/// `string_source_methods_are_jit_equivalent` for why the old
+/// "must remain Tier 0" assertion went stale.
+fn string_is_empty_is_jit_equivalent() {
     let module = zun_compiler::compile(
         "import { length } from \"zun:core\";\n\
          class String { extern length(): u64; isEmpty(): boolean { return this.length() == 0; } }\n\
@@ -195,8 +205,9 @@ fn string_is_empty_uses_interpreter_fallback() {
     .expect("compile String isEmpty");
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::compile(&module).expect("jit builds with String fallback");
-    assert!(!jit.is_compiled(entry), "String methods must remain Tier 0");
+    assert!(jit.is_compiled(entry), "`isEmpty()` is compiled");
     assert!(matches!(interp_entry(&module), Value::Bool(true)));
+    assert_tier0_or_jit_equivalent(&jit, &module, entry, "String isEmpty");
 }
 
 #[test]
