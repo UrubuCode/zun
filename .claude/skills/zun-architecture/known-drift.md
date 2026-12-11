@@ -3031,3 +3031,164 @@ corrects.
 
 **Census unchanged**: 175 `[jit] loop` / 25 `[jit] method`, identifier lists
 byte-identical before and after, because both new lines use their own prefix.
+
+## Batch 3 (2026-12-11): Tier 1 eligibility and lowering
+
+Three cases, measured one at a time against the previous case's census, because
+case 13 can only lose loops and case 10r can only gain them: a single census at
+the end would have let the two cancel.
+
+### FIXED (batch 3, case 13): the Tier 1 typed-array miss sentinel was a valid index
+
+`u8ArrayGet` / `u16ArrayGet` / `u32ArrayGet` answered a read outside the view
+with `-1` reinterpreted as the element type — `255`, `65535`, `4294967295`. Those
+are ordinary element values, and as indices perfectly valid ones, so
+`t[a[i]]` over a table longer than 255 elements answered a miss with a **real
+element from the wrong place**: `read(u, big, 9)` was `NaN` on Tier 0 and
+`255000` (`== big[255]`) once compiled, with nothing in the value to say which.
+Same family as the `a[-1]`-reads-element-0 bug fixed in `ae894090`, and worse,
+because a wrong sentinel is at least visible.
+
+The three thunks now return `f64` and answer a miss with `NaN`
+(`thunks/buffers.rs`), and their `builtin_desc` rows declare
+`JitKind::Num(NumKind::F64)` / `types::F64`. No fusion opcode was needed: the
+checker already emits `conv f64` right after an integer element read
+(`narrow_element_read` → `widen_js_number`), Tier 0 reads `undefined` there and
+that same `conv` turns it into `NaN`, so with the result already an `f64` the
+`conv` is an identity and **both tiers answer a miss with `NaN`**. The
+alternative the analysis offered — appended `<kind>ArrayGetNum` natives — was not
+taken: it changes sema, the native table and both tiers to reach the same IL
+semantics that the existing `conv` already expresses.
+
+What this costs, and the new gate: a read the checker does **not** widen has no
+lowered form, because nothing in the element type can report a miss.
+`eligible::typed_element_get_rejection` refuses an integer element read that is
+not immediately followed by `conv f64`, or whose `conv` is also a branch target.
+`translate::builtins_table::integer_element_read_as_number` decides which reads
+those are, from the typed-element master table and the row's own result kind —
+not from a name list.
+
+**The producers, checked rather than assumed.** Three sites emit a typed
+`<kind>ArrayGet`:
+
+- `check/expr/element_reads.rs:125` (`narrow_element_read`) — always widened.
+  This is the one the benchmark and ordinary `a[i]` code go through.
+- `check/expr/member.rs:395` — a **bare** `Get`, but only for the kinds where
+  `typed_element_any_read` declines: the 64-bit (`bigint`) kinds and any kind
+  with no `getAny`. None of those has a `builtin_desc` row, so the rule never
+  fires on them and nothing is lost.
+- `numeric_literals.rs::narrow_js_number` — **this is the one that produces the
+  refused shape**, and it was not in the task's list: it undoes the widening
+  when the consumer wants the integer element type, leaving a bare `Get` or a
+  `conv` to an integer kind. A direct `zun:core` `u8ArrayGet(view, i)` typed
+  `: u8` is the same shape.
+
+Two sites the task listed are not producers at all: `check/stmt/declarations.rs:38`
+is a predicate about numeric views, and `check/builtins/typed_array.rs:30` reads
+the element type only as `typedArrayFind`'s result type.
+
+**Census cost: zero.** 175 loops / 25 methods / 118 osr-enter / 20 osr-skip, all
+four identifier lists byte-identical to the baseline, because every typed-array
+read in `analytic.ts` is in a numeric context and therefore widened. The cost
+landed instead on three `equivalence_buffers_and_views` tests that read through
+`zun:core` with the element type as the return type; their readers now return
+`number`, which is the shape Tier 1 lowers, and
+`equivalence_jit_eligibility::an_integer_element_read_without_its_conv_is_refused`
+holds both halves of the rule.
+
+**NEW OPEN, found while fixing this: `f64ArrayGet` answers `NaN` where Tier 0
+answers `undefined`.** `Float64Array`'s element already is a `number`, so the
+checker emits no `conv` and there is nothing to turn Tier 0's `undefined` into
+`NaN`: `console.log(a[4])` prints `undefined` interpreted and `NaN` compiled.
+Deliberately **not** closed here. Extending the rule to it would refuse *every*
+`Float64Array` element read rather than narrowing one, and the honest fix is the
+bounds guard with a deopt exit that the old `#[ignore]` on
+`typed_view_out_of_range_reads_match_tier_0` already named. `Float64Array` is
+therefore the one kind still on the weaker `check_conv_only` in
+`equivalence_negative_index.rs`; the integer kinds moved to the full `check`.
+
+### FIXED (batch 3, case 10r): an OSR region no longer needs its virtual call's static callee compiled
+
+Closes the residue named in "an OSR region's virtual-callee gate is name-based"
+above. `Jit::prepare_region_callees` (`crates/zun_codegen/src/lib.rs`) required
+the **static** callee of a region's `CallVirt` to be eligible and compiled, even
+with a bridge configured, on the reasoning that the receivers of its own class
+hold its slot. Since `98f4fd8e` the call site tests the slot, so a null slot is a
+cold path into the interpreter rather than a call into address zero — which is
+exactly what the whole-method rule already relies on (`CalleeKind::VirtualStatic`
+in `eligible::analyze`, relaxed in `66df8fca` while this OSR path was left
+conservative). The gate is now the same one: with a bridge the static callee must
+be **marshalable** by the packed-value ABI (`eligible::bridge_marshalable`, now
+`pub(crate)`), not compiled. Without a bridge the refusal stands, and the loop
+above it has already issued it — a null slot is only safe where there is a cold
+path to take.
+
+**Census: 175 → 170 `[jit] loop`, 118 → 123 `osr-enter`**; methods (25) and
+osr-skip (20, same breakdown) unchanged, and every changed line accounted for.
+The five lines that left `[jit] loop` all carried the exact message this change
+deletes ("the static callee of a virtual call in the loop is not compiled") and
+all five reappear as `osr-enter`: `<closure@20031@arrow>@0x002e`,
+`<closure@41116@arrow>@0x0086`, `<closure@41815@arrow>@0x0086`,
+`<closure@63750@arrow>@0x00c9`, `<closure@68019@arrow>@0x009e`. Each region was
+disassembled and each contains a `callvirt` between its header and its back edge
+(at `0x004D`, `0x0098`, `0x009C`+`0x00AC`, `0x00E5`, `0x00B0`) — checked, not
+assumed.
+
+`jit_bridge::tests::a_loop_calling_an_uncompiled_virtual_method_stays_interpreted`
+asserted the old behaviour on its own stale premise; it is now
+`..._runs_natively_through_the_bridge` and asserts the loop runs natively **and**
+still answers as Tier 0 does.
+
+### PARTLY FIXED (batch 3, case 7b): five of the seven name-keyed sites now read one declaration
+
+The seven sites are listed under the `call.builtin` entry above. What was
+verified first, per site, is whether an exact descriptor-keyed equivalent exists:
+
+1. **`callvirt_is_non_overridden`'s 24 String method names — NOT converted, and
+   it is not a descriptor question.** These are managed `String` **class**
+   methods reached by `CallVirt`; there is no dispatch id and no `builtin_desc`
+   row for them. The list that would make it one definition is
+   `translate::strings::op_call_string`, whose own match has **21** names.
+   **The two lists disagree:** eligibility admits `toInt`, `toFloat` and
+   `toBoolean`, which `op_call_string` does not lower, so such a `CallVirt` falls
+   through to the generic vtable path, `read_body` on a bodyless extern fails and
+   the method is reported as "translation failed" — a lost method, not a wrong
+   answer. Sharing one list would therefore **change behaviour** for three names
+   and needs its own judgement. Left in place, recorded here.
+2-5. **`pushes_any`, the array-iterator write check, `unbox_any_use_rejection`'s
+   two `CallBuiltin` arms, and the translator's dispatch — converted.**
+   `declare_hand_lowerings!` in `builtins_table.rs` declares each hand-lowered
+   builtin once and generates the `HandLowering` shape, the name list the
+   invariant test walks, and the `name -> shape` lookup. `op_call_builtin` and
+   all four eligibility checks now match on shape variants, so
+   `crates/zun_codegen/src/translate/builtins.rs` and the four checks in
+   `eligible.rs` contain **no builtin name literals**. Every query asks for
+   exactly the set it asked for before, variant for variant, so the conversion is
+   behaviour-identical by inspection as well as by measurement.
+6. **`is_hand_lowered` / `HAND_LOWERED_BUILTINS` — converted.**
+   `is_hand_lowered(name)` is `hand_lowering(name).is_some()`, and the const is
+   generated by the same macro, so it cannot fall out of step with the lookup.
+   `has_specialised_lowering` is unchanged and remains the one definition
+   eligibility and the translator share.
+7. **`builtin_desc(name)` — NOT converted, and should not be.** The only other
+   key available is the dispatch id, which is a **position in
+   `zun_natives::MODULES`** — the drift entry two bullets above this one
+   ("`call.builtin` carries a raw table index") is precisely about that position
+   being load-bearing. Keying the lowering table on it would deepen that item,
+   not close it. A single name-keyed lookup is not the drift; *several* name
+   lists were, and five of them are now one.
+
+**Census identical on all four counts** (170 / 25 / 123 / 20 with the same skip
+breakdown and byte-identical identifier lists), as required: 7b changes nothing
+observable.
+
+**NEW OPEN, surfaced by the conversion: `pushes_any` under-reports two hand
+lowerings.** Now that the shapes are named it is visible that `mapClear` /
+`setClear` push `AnyConst::Undef` and `<kind>ArrayGetAny` pushes an `any`
+(`emit_typed_array_get_any` ends in `push_any`), while `pushes_any` answers
+`false` for all three — it names only `MapGet` and `ArrayIteratorNext`. The
+predicate decides what a `null` is compared with, so the reachable consequence is
+a mis-shaped `null` comparison against the result of `clear()` or of an
+out-of-view `GetAny`. **Not changed here**, because fixing it is a new judgement
+about those natives and this case had to be observably inert; it is written down
+so the next pass does not rediscover it.
