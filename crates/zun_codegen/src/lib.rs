@@ -314,10 +314,11 @@ impl core::fmt::Debug for Jit {
 
 impl Jit {
     fn register_heap_layouts(&self, heap: &mut zun_gc::Heap) {
-        // Published once per (type system, size): the per-call rebuild of every
-        // type's slot list was the whole cost of an interpreter-to-JIT call.
-        let ref_key = (&self.types as *const zun_types::TypeSystem as u64).rotate_left(5)
-            ^ self.types.len() as u64;
+        // Published once per type system: the per-call rebuild of every type's
+        // slot list was the whole cost of an interpreter-to-JIT call.
+        // Keyed on the type system's process-unique id, never its address: see
+        // `TypeSystem::id` for the ABA hazard the address scheme had.
+        let ref_key = self.types.id();
         if !heap.reference_layouts_registered(ref_key) {
             let layouts = (1..).map_while(|type_rid| {
                 self.types
@@ -329,8 +330,11 @@ impl Jit {
         // The string sweep reads string-kind slots out of every object, so the
         // layouts must be known before any compiled code allocates one. Merged
         // by union with what the interpreter published for the same module.
-        let key = (&self.types as *const zun_types::TypeSystem as u64).rotate_left(11)
-            ^ self.types.len() as u64;
+        // The string registry is a set keyed per publisher. The interpreter has
+        // its own `TypeSystem` for the same module, so its id differs from this
+        // one and both still publish — which is what the two different address
+        // rotations used to arrange by hand.
+        let key = self.types.id();
         if !heap.string_layouts_registered(key) {
             let layouts = (1..=self.types.len() as u32)
                 .map(|type_rid| (type_rid, self.types.string_slots(type_rid).to_vec()));

@@ -166,10 +166,10 @@ impl<'a> Interp<'a> {
     /// Every entry that can allocate an object of the module's types calls this
     /// first, so the sweep never meets an object whose layout it does not know.
     pub(super) fn publish_string_layouts(&self) {
-        let module = self.module;
-        let key = (module as *const zun_module::Module as u64).rotate_left(7)
-            ^ module.tables.type_defs.len() as u64
-            ^ ((module.tables.field_defs.len() as u64) << 32);
+        // Keyed on this type system's process-unique id, never on the module's
+        // address: see `zun_types::TypeSystem::id` for the ABA hazard the
+        // address scheme had.
+        let key = self.types.id();
         let Some(heap) = zun_gc::current_heap_ptr() else {
             return;
         };

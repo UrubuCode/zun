@@ -54,9 +54,27 @@ impl core::fmt::Display for TypeError {
 
 impl std::error::Error for TypeError {}
 
+/// Hands out [`TypeSystem::id`]. Monotonic and never reused for the life of the
+/// process, which is the whole point: see the field's documentation.
+static NEXT_TYPE_SYSTEM_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Reified types for one loaded module.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct TypeSystem {
+    /// A process-unique identity for this type system, taken from
+    /// [`NEXT_TYPE_SYSTEM_ID`] when it is built.
+    ///
+    /// Publications of this module's layouts to the GC are keyed on it. The key
+    /// used to be the `TypeSystem`'s **address** mixed with its type count,
+    /// which has an ABA hazard: one type system dropped and another allocated
+    /// at the same address with the same count, against a heap that outlived
+    /// the first, looks to the heap like layouts it already holds. It would
+    /// keep the stale ones — a wrong sweep for string layouts, and for
+    /// reference layouts the collector tracing the previous module's slot
+    /// offsets, which is heap corruption rather than a wrong answer. An id that
+    /// is never reused removes the hazard instead of arguing about whether the
+    /// collision is reachable.
+    id: u64,
     types: Vec<TypeDescriptor>,
     fields: Vec<Option<FieldLayout>>,
     method_slots: Vec<Option<usize>>,
@@ -101,6 +119,28 @@ impl CoreTypes {
     /// Return the local TypeDef RID bound to a core type.
     pub fn get(&self, id: zun_core::CoreTypeId) -> Option<u32> {
         self.type_rids[id.get() as usize]
+    }
+}
+
+/// Two type systems are equal when they reify the same types. `id` is identity,
+/// not content, so it is deliberately excluded — a derived `PartialEq` would
+/// make `from_module(m) == from_module(m)` false, which is not what the trait
+/// meant here before `id` existed.
+impl PartialEq for TypeSystem {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            id: _,
+            types,
+            fields,
+            method_slots,
+            reference_slots_by_type,
+            string_slots_by_type,
+        } = self;
+        *types == other.types
+            && *fields == other.fields
+            && *method_slots == other.method_slots
+            && *reference_slots_by_type == other.reference_slots_by_type
+            && *string_slots_by_type == other.string_slots_by_type
     }
 }
 
@@ -232,12 +272,21 @@ impl TypeSystem {
             })
             .collect();
         Ok(Self {
+            id: NEXT_TYPE_SYSTEM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             types,
             fields: field_index,
             method_slots,
             reference_slots_by_type,
             string_slots_by_type,
         })
+    }
+
+    /// This type system's process-unique id; see the [`TypeSystem::id`] field.
+    ///
+    /// Use it, not an address, as the key under which this module's layouts are
+    /// published to the GC.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Resolve a local type RID to its descriptor.
@@ -337,6 +386,21 @@ impl TypeSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two type systems built from the same module are two publishers, so they
+    /// must not share a layout key even though their content is identical. The
+    /// old key was derived from the object's address, which this test would not
+    /// have caught; the point of the id is that it holds whatever the allocator
+    /// does.
+    #[test]
+    fn two_type_systems_from_one_module_have_different_ids() {
+        let module = zun_compiler::compile("function main(): int { return 0; }").expect("compile");
+        let first = TypeSystem::from_module(&module).expect("types");
+        let second = TypeSystem::from_module(&module).expect("types");
+        assert_ne!(first.id(), second.id());
+        // Identity differs, content does not.
+        assert_eq!(first, second);
+    }
 
     #[test]
     fn vtable_resolves_an_override_for_a_derived_type() {
