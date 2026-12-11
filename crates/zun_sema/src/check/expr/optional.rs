@@ -146,12 +146,13 @@ impl Checker<'_> {
             };
             return self.check_expr(cx, &read);
         }
-        if object.ty != Ty::Any && !object.ty.is_error() {
-            self.error(
-                object.span,
-                "optional property access requires an any receiver",
-            );
+        if object.ty.is_error() {
+            return self.poison(span);
         }
+        // Only `any` and `DynamicObject` reach here, and both are dictionary-backed
+        // at run time: `OptionalDynamicGet` lowers to a null/undefined guard around
+        // `LoadDynamic`, which is the ordinary read for either representation.
+        debug_assert!(matches!(object.ty, Ty::Any | Ty::DynamicObject));
         hir::Expr {
             kind: hir::ExprKind::OptionalDynamicGet {
                 object: Box::new(object),
