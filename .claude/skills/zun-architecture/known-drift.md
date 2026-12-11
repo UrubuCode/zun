@@ -155,6 +155,49 @@ harness without one never finishes.
   prerequisite: the result has to be narrowed from `NativeFn.ret`, and
   `NativeTy::Opaque` (384 uses across 16 files) does not say whether the value
   is a boxed dynamic or a raw managed reference.
+
+  **Updated 2026-12-11 (batch 2, case 7a): the last two *builtin-name* lists are
+  gone.** `NativeFn` now has an `effects: Effects` field (`can_raise`,
+  `allocates`), set on all **660** table rows (the earlier count of 661 counted
+  `impl Debug for NativeFn` as a literal), and `allocation_builtin` /
+  `math_builtin` were replaced by `allocation_builtin` reading
+  `f.effects.allocates` and `builtin_cannot_raise` reading `!f.effects.can_raise`.
+  The declared judgement now lives with the native, which is what the entry
+  asked for. The two flags are conservative in opposite directions and
+  `Effects`' own documentation says which way each default errs: `can_raise`
+  defaults to `true` (claiming "cannot raise" wrongly is an unsignalled throw
+  inside a `try`), `allocates` defaults to `false` (a wrong mark only loses
+  compilation).
+  **Nothing was reclassified.** The gate is a machine check, not care: two tests
+  in `eligible.rs::invariant_tests` hard-code the old lists as
+  `LEGACY_MATH_BUILTINS` (38 names) and `LEGACY_ALLOCATION_BUILTINS`
+  (`mapNew`, `setNew`) and assert set equality with what the table declares, in
+  both directions, plus that every legacy name still names a live native.
+  Reclassifying a native means editing those frozen lists in a commit that
+  argues for it.
+
+  **Still open under this entry: seven name-keyed sites in `eligible.rs` and
+  the builtin translator, none of which are builtin *effects*.** Recorded here
+  so the follow-up is written down rather than rediscovered:
+
+  1. `callvirt_is_non_overridden` (`eligible.rs`, ~`:487-515`) — 24 hard-coded
+     String method names.
+  2. `pushes_any` (~`:1213`) — `"mapGet" | "arrayIteratorNext"`.
+  3. `array_iterator` write check (~`:1173`) — `"arrayIteratorNew"`.
+  4. `unbox_any_use_rejection`'s `CallBuiltin` arm (~`:1605`) —
+     `"arrayIteratorDone" | "arrayIteratorNext"`.
+  5. `translate/builtins.rs:27-70` — `mapClear`/`setClear`, the three
+     `arrayIterator*` names, `mapGet`, and the `TYPED_ARRAY_GET_ANY` /
+     `NUMBER_TO_INDEX` name sets.
+  6. `translate/builtins_table.rs` — `has_specialised_lowering(name)` and
+     `HAND_LOWERED_BUILTINS` / `is_hand_lowered(name)`, the name-keyed index of
+     which natives have a specialised lowering.
+  7. `builtins_table::builtin_desc(name)` itself, which is the name-keyed
+     descriptor lookup the above sit on top of.
+
+  (1)-(4) are "which lowering shape does this builtin have", not "what can it
+  do", so they want a *lowering* descriptor keyed on the dispatch id, not
+  another `Effects` flag. They were explicitly out of scope for case 7a.
 - **OPEN - `call.builtin` carries a raw table index.** `CallBuiltin` takes an
   `Imm32` that indexes `zun_natives::MODULES` by position, so a `.zm` depends on
   the order of a Rust table. Mitigation in force: the table is append-only.
@@ -192,7 +235,45 @@ harness without one never finishes.
 - **FIXED - No cold blocks.** Re-checked 2026-12-08 at `78abd232`:
   `set_cold_block` is called in five files under `crates/zun_codegen/src`, for
   instance `translate/any.rs:418`, `:447` and `:501`. Slow paths are marked.
-- **MOSTLY FIXED - `FuncRef` cache.** Corrected 2026-12-10: the previous two
+- **FIXED - `FuncRef` *and* `SigRef` cache.** The `SigRef` half landed
+  2026-12-11 (batch 2, case 9). Every one of the 50 `*_fref` helpers is now a
+  single `Translator::import(...)` call, so `declare_function` and the
+  `Signature` build happen once per (symbol, signature) per function instead of
+  once per call site; `declare_function` appears **0 times** under
+  `crates/zun_codegen/src/translate/`. Five string helpers that all had
+  `(string, string) -> i32` were folded into `string_predicate_fref`, and trim /
+  case / reverse into a `string_unary_fref`. `objects.rs`'s hand-rolled
+  `null_deref_ref: Option<FuncRef>` field is gone, the cache subsumes it.
+  The vtable `SigRef` (`translate/calls.rs`) is now cached per callee method rid
+  in `Translator::vtable_sigs`: `FunctionBuilder::import_signature` does **not**
+  deduplicate (it is `dfg.signatures.push` with no lookup), so a loop with
+  several `callvirt`s to one method previously grew one signature entry per
+  site.
+  **The trap, addressed rather than avoided:** `import` used to key on the
+  symbol **name alone**, so two helpers declaring one symbol with different
+  signatures would silently have shared the first one's — a miscompile with no
+  diagnostic, and the hazard grows with every helper routed through the cache.
+  The key is now the symbol **together with its signature** (`ImportKey` in
+  `translate/any.rs`). That restores detection rather than merely hoping: a
+  second shape still reaches `Module::declare_function`, which returns
+  `ModuleError::IncompatibleSignature` for a re-declaration with a different
+  signature (`cranelift-module-0.131/src/module.rs`, `FunctionDeclaration::merge`).
+  The cache can now only skip work that would have succeeded. Censused at the
+  time: **67** distinct symbols reach `import` (52 as literals at a call site,
+  15 more through the three helpers that pick a symbol from a method name).
+  Exactly one symbol is asked for from more than one site —
+  `zun_jit_string_length`, from three, all with the identical
+  `(i64) -> i64` — so **no real collision exists today**.
+  Measured invisible, as intended: census 175 loops / 25 methods / 118
+  osr-enter / 20 osr-skip with identical sorted identifier lists, conformance
+  182/150/20/12 identical fixture by fixture plain and under `ZUN_GC_STRESS=1`,
+  `--lib jit_` 73/0, all eight equivalence binaries at their expected counts.
+  **Still name-keyed, deliberately left:** `translate/builtins.rs` caches
+  builtin helper `FuncId`s in `builtin_ids`, keyed on name alone. It already
+  declared once per name before this change, so it is not part of the `SigRef`
+  finding, but it carries the same undetectable-mismatch hazard and should get
+  the same composite key.
+- **(superseded, kept for the record) MOSTLY FIXED - `FuncRef` cache.** Corrected 2026-12-10: the previous two
   counts of this entry were wrong. The cache **exists**: `Translator::func_ref`
   (`translate/any.rs:80-87`) keys on `FuncId` in `self.func_refs` and is what
   every one of the `*_fref` helpers calls on its last line. `declare_func_in_func`
@@ -2573,7 +2654,40 @@ should be closed together rather than guessed at here.
 **Do not narrow this gate without settling the structural-receiver question: a
 null vtable entry is a call into address zero, not a wrong answer.**
 
-## OPEN (not reachable today): the heap layout keys are address-based, so they have an ABA hazard
+## FIXED 2026-12-11 (batch 2, case 11): the heap layout keys are address-based, so they have an ABA hazard
+
+`zun_types::TypeSystem` now carries an `id: u64` taken from a process-wide
+`AtomicU64` in `TypeSystem::from_module`, and **both** key sites use it:
+
+- `Jit::register_heap_layouts` (`crates/zun_codegen/src/lib.rs`) — both the
+  reference key and the string key are now plain `self.types.id()`.
+- `publish_string_layouts` (`crates/zun_interp/src/string_roots.rs`) — the
+  second site, which the original entry below does not mention: it keyed on the
+  **`Module`** address mixed with the type and field counts.
+
+The two publishers no longer need to arrange distinct keys by hand (the old code
+used different rotation constants, 11 and 7, for exactly that): the interpreter
+and the JIT hold separate `TypeSystem` values for the same module, so their ids
+differ and both still publish into the string-layout set. The reference-layout
+key lives in its own single-slot namespace, so it reuses the same id safely.
+
+Cost is one relaxed atomic increment per type-system build, and nothing else —
+no per-call or per-entry work was added.
+
+`TypeSystem`'s derived `PartialEq` was replaced by a hand-written one that skips
+`id`, so the trait keeps meaning "reifies the same types"; a derive would have
+made `from_module(m) == from_module(m)` false. `zun_types` has a test that two
+type systems built from one module get different ids and still compare equal.
+
+Why it was fixed without first building a reproduction: the original note calls
+the hazard unreachable because there is one `Jit` per run. That is true of
+`JitHook`, but `zun_vm::invoke_export` builds a fresh `Jit` per call on a
+multi-module loader, and whether a heap outlives two such calls in production
+could not be determined. Unproven is not refuted, and the fix is one atomic add.
+
+The original entry, kept for the record:
+
+## (superseded) OPEN (not reachable today): the heap layout keys are address-based, so they have an ABA hazard
 
 `register_heap_layouts` (`crates/zun_codegen/src/lib.rs`) publishes both the
 string layouts and, since `f7d71cf7`, the reference layouts under a key built
