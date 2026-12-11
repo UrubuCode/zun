@@ -370,23 +370,3 @@ pub extern "C" fn zun_jit_string_equals(left: i64, right: i64) -> i32 {
         i32::from(left.as_str() == right.as_str())
     })
 }
-
-/// ECMAScript ToNumber of an `any` carrier given as its `(tag, payload)` words,
-/// for the tags the compiled `unbox.any; conv` fast path does not handle inline.
-/// The same coercion as Tier 0's `stack::to_number` over the unboxed value:
-/// `Bool` is `0`/`1`, `String` goes through `zun_core::js_string_to_number`,
-/// `Null` is `0`, and every other tag (objects, symbols, class descriptors) is
-/// `NaN`. Never allocates and never throws.
-pub extern "C" fn zun_jit_any_to_number(tag: i64, payload: i64) -> f64 {
-    match zun_core::AnyTag::from_raw(tag as u8) {
-        Some(zun_core::AnyTag::Int) => payload as f64,
-        Some(zun_core::AnyTag::Float) => f64::from_bits(payload as u64),
-        Some(zun_core::AnyTag::Bool) => f64::from(u8::from(payload != 0)),
-        Some(zun_core::AnyTag::Null) => 0.0,
-        Some(zun_core::AnyTag::String) => zun_gc::with_current_heap(|heap| {
-            heap.try_string(payload as u32)
-                .map_or(f64::NAN, |text| zun_core::js_string_to_number(text.as_str()))
-        }),
-        _ => f64::NAN,
-    }
-}

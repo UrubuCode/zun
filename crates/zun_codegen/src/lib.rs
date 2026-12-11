@@ -25,7 +25,7 @@ pub use any_abi::{
     DYN_BUF_VALUE_WORD, DYN_BUF_WORDS,
 };
 pub use eligible::{
-    eligible_methods, eligible_methods_for_aot, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
+    eligible_methods, eligible_methods_for_aot, eligible_methods_for_aot_excluding, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
     loop_region_eligible, loop_region_rejection,
 };
 pub use zun_il::{JitKind, NumKind};
@@ -2101,17 +2101,42 @@ pub fn compile_object_for_target(
     zm: &Module,
     target: target_lexicon::Triple,
 ) -> Result<Vec<u8>, JitError> {
+    // A method whose lowering imports a thunk the runtime library does not export
+    // cannot be linked. Such a method is dropped to the Tier 0 fallback (with its
+    // callers, through the eligibility fixpoint) and the object is built again;
+    // each round excludes at least one new method, so this terminates.
+    let mut excluded = HashSet::new();
+    loop {
+        match compile_object_pass(zm, &target, &excluded)? {
+            ObjectPass::Built(object) => return Ok(object),
+            ObjectPass::Unlinkable(rids) => excluded.extend(rids),
+        }
+    }
+}
+
+/// Outcome of one attempt to build a relocatable object.
+enum ObjectPass {
+    Built(Vec<u8>),
+    /// Eligible methods that import a `zun_jit_*` symbol outside [`AOT_THUNKS`].
+    Unlinkable(Vec<u32>),
+}
+
+fn compile_object_pass(
+    zm: &Module,
+    target: &target_lexicon::Triple,
+    excluded: &HashSet<u32>,
+) -> Result<ObjectPass, JitError> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed").unwrap();
     flags.set("preserve_frame_pointers", "true").unwrap();
-    let isa = cranelift_codegen::isa::lookup(target)
+    let isa = cranelift_codegen::isa::lookup(target.clone())
         .map_err(|e| JitError::UnsupportedHost(e.to_string()))?
         .finish(settings::Flags::new(flags))
         .map_err(|e| JitError::UnsupportedHost(e.to_string()))?;
     let builder = ObjectBuilder::new(isa, "zun-aot", cranelift_module::default_libcall_names())
         .map_err(|e| JitError::Module(e.to_string()))?;
     let mut module = ObjectModule::new(builder);
-    let eligible = eligible_methods_for_aot(zm);
+    let eligible = eligible_methods_for_aot_excluding(zm, excluded);
     if let Some(entry) = zm.entry_point {
         let rid = entry.rid();
         if !eligible.contains(&rid) {
@@ -2167,6 +2192,7 @@ pub fn compile_object_for_target(
         func_ids.insert(rid, fid);
     }
 
+    let mut unlinkable = Vec::new();
     for &rid in &eligible {
         let body = read_body(
             &zm.code,
@@ -2199,12 +2225,23 @@ pub fn compile_object_for_target(
             method_rid: rid,
             detail,
         })?;
+        // The object is linked by a real linker against the runtime library, which
+        // exports only `AOT_THUNKS`. A method that imports any other host thunk
+        // would fail to link, so it is reported and left on the Tier 0 fallback.
+        if unlinkable_thunk(&module, &ctx.func).is_some() {
+            unlinkable.push(rid);
+            ctx.clear();
+            continue;
+        }
         module
             .define_function(func_ids[&rid], &mut ctx)
             .map_err(|e| JitError::Compile {
                 method_rid: rid,
                 detail: e.to_string(),
             })?;
+    }
+    if !unlinkable.is_empty() {
+        return Ok(ObjectPass::Unlinkable(unlinkable));
     }
     if let Some(entry) = zm.entry_point {
         let rid = entry.rid();
@@ -2232,7 +2269,33 @@ pub fn compile_object_for_target(
     module
         .finish()
         .emit()
+        .map(ObjectPass::Built)
         .map_err(|e| JitError::Module(e.to_string()))
+}
+
+/// The first `zun_jit_*` host thunk `func` calls that an AOT executable cannot
+/// link, or `None` when every thunk it imports is in [`AOT_THUNKS`].
+///
+/// Read from the lowered function itself, not from the opcodes, so it covers every
+/// way a lowering can import a thunk (the cached `import` helper and the older
+/// one-off declarations alike) and a thunk added later is refused until it is
+/// moved into `thunks/aot.rs`.
+fn unlinkable_thunk(module: &ObjectModule, func: &cranelift_codegen::ir::Function) -> Option<String> {
+    use cranelift_codegen::ir::ExternalName;
+    func.dfg.ext_funcs.values().find_map(|data| {
+        let ExternalName::User(reference) = &data.name else {
+            return None;
+        };
+        let user = &func.params.user_named_funcs()[*reference];
+        let declaration = module
+            .declarations()
+            .get_function_decl(FuncId::from_u32(user.index));
+        let name = declaration.name.as_deref()?;
+        (declaration.linkage == Linkage::Import
+            && name.starts_with("zun_jit_")
+            && !AOT_THUNKS.contains(&name))
+        .then(|| name.to_string())
+    })
 }
 
 /// Emit the serialized `.zm` payload as a read-only data object with a stable

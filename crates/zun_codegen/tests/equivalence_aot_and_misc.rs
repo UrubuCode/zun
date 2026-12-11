@@ -53,13 +53,16 @@ fn aot_rejects_an_ineligible_entry_before_linking() {
     assert!(matches!(error, zun_codegen::JitError::Ineligible(1)));
 }
 
+/// A string literal is lowered to a call of `zun_jit_string_literal`, which interns
+/// the text in the managed string table. An AOT executable has no heap, so that thunk
+/// is not exported and the method stays on Tier 0. This used to be asserted the other
+/// way round (the object "contains the literal"), but that object referenced a symbol
+/// nothing defines and could never be linked.
 #[test]
-fn aot_object_contains_a_relocatable_string_literal() {
+fn aot_string_literal_entry_needs_a_heap_thunk_and_stays_on_tier_0() {
     let module = compile("function main(): string { return \"managed\"; }");
-    let object = zun_codegen::compile_object(&module).expect("emit string object");
-    assert!(object
-        .windows(b"managed".len())
-        .any(|bytes| bytes == b"managed"));
+    let error = zun_codegen::compile_object(&module).expect_err("literal entry needs a heap thunk");
+    assert!(matches!(error, zun_codegen::JitError::Ineligible(1)), "{error:?}");
 }
 
 #[test]
@@ -828,4 +831,82 @@ fn same_frame_try_catch_handles_subclass_and_multiple_throws() {
     let jit = zun_codegen::Jit::new(&module).expect("jit builds");
     assert!(!jit.is_compiled(rid), "a catch-all handler requires Tier 0");
     assert!(matches!(interp_entry(&module), Value::Int(122, _)));
+}
+
+/// Every `zun_jit_*` symbol an object leaves undefined, i.e. what the linker must
+/// find in the runtime library.
+fn undefined_thunks(object: &[u8]) -> Vec<String> {
+    use object::{Object as _, ObjectSymbol as _};
+    let file = object::File::parse(object).expect("parse AOT object");
+    file.symbols()
+        .filter(|symbol| symbol.is_undefined())
+        .filter_map(|symbol| symbol.name().ok().map(str::to_string))
+        .filter(|name| name.starts_with("zun_jit_"))
+        .collect()
+}
+
+/// The regression behind `zun_jit_any_to_number`: a lowering gained a host thunk, the
+/// AOT object started referencing it, and the link failed because the runtime library
+/// did not export it. The object may only name thunks in `AOT_THUNKS`, whatever the
+/// lowering imports.
+#[test]
+fn aot_object_imports_only_thunks_the_runtime_library_exports() {
+    let sources = [
+        "function main(): int { let value: any = 23; return value as int; }",
+        "function main(): number { let x: number = 27; return Math.cbrt(x) + 7.5 % 2; }",
+        "function helper(): int { let a: number[] = []; a.push(5); return a.length; }\n\
+         function main(): int { return 7; }",
+        "function helper(): int { let m = new Map<int, int>(); m.set(1, 2); return m.size; }\n\
+         function main(): int { return 7; }",
+        "function helper(): string { return \"ab\" + \"cd\"; }\n\
+         function main(): int { return 7; }",
+    ];
+    for source in sources {
+        let module = compile(source);
+        let object = zun_codegen::compile_object(&module)
+            .unwrap_or_else(|error| panic!("`{source}` must still build an object: {error:?}"));
+        for name in undefined_thunks(&object) {
+            assert!(
+                zun_codegen::AOT_THUNKS.contains(&name.as_str()),
+                "`{source}` references `{name}`, which the runtime library does not export"
+            );
+        }
+    }
+}
+
+#[test]
+fn aot_object_links_the_pure_thunks_a_method_needs() {
+    let module = compile("function main(): number { let x: number = 27; return Math.cbrt(x) + 7.5 % 2; }");
+    let thunks = undefined_thunks(&zun_codegen::compile_object(&module).expect("emit object"));
+    assert!(thunks.iter().any(|name| name == "zun_jit_math_cbrt"), "{thunks:?}");
+    assert!(thunks.iter().any(|name| name == "zun_jit_math_fmod"), "{thunks:?}");
+}
+
+/// A method that needs a heap thunk (an AOT executable has no heap) stays on Tier 0
+/// while the rest of the module is still compiled natively.
+#[test]
+fn aot_leaves_a_method_needing_an_unexported_thunk_on_tier_0() {
+    let module = compile(
+        "function helper(): int { let a: number[] = []; a.push(5); return a.length; }\n\
+         function main(): number { let x: number = 27; return Math.cbrt(x); }",
+    );
+    let thunks = undefined_thunks(&zun_codegen::compile_object(&module).expect("emit object"));
+    assert!(thunks.iter().any(|name| name == "zun_jit_math_cbrt"), "{thunks:?}");
+    assert!(!thunks.iter().any(|name| name.starts_with("zun_jit_array_")), "{thunks:?}");
+}
+
+#[test]
+fn aot_entry_needing_an_unexported_thunk_is_ineligible() {
+    let module = compile("function main(): int { let a: number[] = []; a.push(5); return a.length; }");
+    let error = zun_codegen::compile_object(&module).expect_err("array entry needs a heap thunk");
+    assert!(matches!(error, zun_codegen::JitError::Ineligible(1)), "{error:?}");
+}
+
+#[test]
+fn aot_thunk_list_is_well_formed() {
+    let names = zun_codegen::AOT_THUNKS;
+    assert!(!names.is_empty());
+    let unique: std::collections::HashSet<_> = names.iter().collect();
+    assert_eq!(unique.len(), names.len(), "a thunk is listed twice");
+    assert!(names.iter().all(|name| name.starts_with("zun_jit_")));
 }

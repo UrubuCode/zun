@@ -619,6 +619,77 @@ fn build_aot_compiles_an_int_return_natively_after_an_any_round_trip() {
     let _ = std::fs::remove_dir(root);
 }
 
+
+/// Builds `source` with `--aot` against the runtime library, runs the executable and
+/// returns `(native_object, stdout)`. Panics with the linker output if the build or
+/// the run fails, so an undefined `zun_jit_*` symbol is reported as such.
+fn build_and_run_aot(runtime: &std::path::Path, tag: &str, source_text: &str) -> (Option<String>, String) {
+    let root = std::env::temp_dir().join(format!("zun-aot-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create temporary directory");
+    let source = root.join("main.ts");
+    std::fs::write(&source, source_text).expect("write source");
+    let output = Command::new(env!("CARGO_BIN_EXE_zun"))
+        .env("ZUN_RUNTIME_LIB", runtime)
+        .args(["build", "--aot"])
+        .arg(&source)
+        .output()
+        .expect("run zun");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = zun_loader::ModuleManifest::read_file(source.with_extension("zman"))
+        .expect("read manifest");
+    let run = Command::new(source.with_extension("exe"))
+        .output()
+        .expect("run native executable");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&run.stdout).trim().to_string();
+    for extension in ["ts", "zm", "zman", "o", "meta.o", "exe", "aot.rs"] {
+        let _ = std::fs::remove_file(source.with_extension(extension));
+    }
+    let _ = std::fs::remove_dir(root);
+    (manifest.native_object, stdout)
+}
+
+/// A pure host thunk (`Math.cbrt`, the `%` remainder) is exported by the runtime
+/// library under its own name, so native AOT code that calls it links and runs. Before
+/// the exports existed no `zun_jit_*` symbol could link at all.
+#[test]
+fn build_aot_links_pure_host_thunks_natively() {
+    let Some(runtime) = aot_runtime_library() else {
+        return;
+    };
+    let (native, stdout) = build_and_run_aot(
+        &runtime,
+        "pure-thunks",
+        "function main(): number { let x: number = 27; return Math.cbrt(x) + 7.5 % 2; }\n",
+    );
+    assert_eq!(native.as_deref(), Some("main.o"));
+    assert_eq!(stdout, "4.5");
+}
+
+/// A method whose lowering needs a thunk that touches the managed heap (array
+/// allocation here) is not exported, so the method stays on the Tier 0 fallback
+/// rather than producing an object that cannot link or aborting with no heap.
+#[test]
+fn build_aot_keeps_a_heap_thunk_method_on_tier_0() {
+    let Some(runtime) = aot_runtime_library() else {
+        return;
+    };
+    let (native, stdout) = build_and_run_aot(
+        &runtime,
+        "heap-thunk",
+        "function main(): int { let a: number[] = []; a.push(5); a.push(6); return a.length; }\n",
+    );
+    assert_eq!(native, None);
+    assert_eq!(stdout, "2");
+}
 #[test]
 fn build_aot_runs_string_interpreter_fallback_with_runtime_library() {
     let Some(runtime) = aot_runtime_library() else {

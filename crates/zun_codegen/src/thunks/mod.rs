@@ -6,11 +6,13 @@
 //! Grouped by subject; `lib.rs` re-exports every public symbol at the crate
 //! root with `pub use thunks::*;`, preserving the original paths.
 
+mod aot;
 mod buffers;
 mod collections;
 mod misc;
 mod string;
 
+pub use aot::*;
 pub use buffers::*;
 pub use collections::*;
 pub use misc::*;

@@ -1,18 +1,11 @@
-//! JIT runtime thunks for dynamic arrays, dates, Math, Number and class statics.
+//! JIT runtime thunks for dynamic arrays and class statics. The pure date, Math and
+//! Number thunks live in `aot.rs`, because an AOT executable can link them.
 //!
 //! These `extern "C"` symbols are linked into generated native code by address
 //! (see `Jit::build_*_builder` in `lib.rs`). Signatures, visibility and
 //! attributes are the FFI contract and must not change.
 
 use crate::JitAnyAbi;
-
-#[inline]
-pub extern "C" fn zun_jit_date_year(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_date()
-        .unwrap()
-        .0
-}
 
 /// Read a GC-owned array length without allocating or collecting.
 /// Mutating and allocating array operations remain Tier 0 until JIT stack-map
@@ -446,179 +439,6 @@ pub extern "C" fn zun_jit_array_store_any(address: i64, index: i64, tag: u64, pa
     };
     store_element(address, index, value)
 }
-#[inline]
-pub extern "C" fn zun_jit_date_is_valid(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis).millis().is_some() as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_month(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_date()
-        .unwrap()
-        .1 as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_day(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_date()
-        .unwrap()
-        .2 as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_hour(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_time()
-        .unwrap()
-        .0 as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_minute(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_time()
-        .unwrap()
-        .1 as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_second(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_time()
-        .unwrap()
-        .2 as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_millisecond(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis)
-        .utc_time()
-        .unwrap()
-        .3 as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_weekday(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis).weekday().unwrap() as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_date_day_of_year(millis: i64) -> i32 {
-    zun_core::DateValue::from_millis(millis).ordinal().unwrap() as i32
-}
-
-#[inline]
-pub extern "C" fn zun_jit_math_abs(value: f64) -> f64 {
-    value.abs()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_sqrt(value: f64) -> f64 {
-    value.sqrt()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_cbrt(value: f64) -> f64 {
-    value.cbrt()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_sign(value: f64) -> f64 {
-    if value.is_nan() || value == 0.0 {
-        value
-    } else if value.is_sign_positive() {
-        1.0
-    } else {
-        -1.0
-    }
-}
-#[inline]
-pub extern "C" fn zun_jit_math_floor(value: f64) -> f64 {
-    value.floor()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_ceil(value: f64) -> f64 {
-    value.ceil()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_round(value: f64) -> f64 {
-    value.round()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_trunc(value: f64) -> f64 {
-    value.trunc()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_sin(value: f64) -> f64 {
-    value.sin()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_cos(value: f64) -> f64 {
-    value.cos()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_exp(value: f64) -> f64 {
-    value.exp()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_log(value: f64) -> f64 {
-    value.ln()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_log10(value: f64) -> f64 {
-    value.log10()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_log2(value: f64) -> f64 {
-    value.log2()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_expm1(value: f64) -> f64 {
-    value.exp_m1()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_log1p(value: f64) -> f64 {
-    value.ln_1p()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_sinh(value: f64) -> f64 {
-    value.sinh()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_cosh(value: f64) -> f64 {
-    value.cosh()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_tanh(value: f64) -> f64 {
-    value.tanh()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_asinh(value: f64) -> f64 {
-    value.asinh()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_acosh(value: f64) -> f64 {
-    value.acosh()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_atanh(value: f64) -> f64 {
-    value.atanh()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_tan(value: f64) -> f64 {
-    value.tan()
-}
-#[inline]
-pub extern "C" fn zun_jit_math_min(left: f64, right: f64) -> f64 {
-    left.min(right)
-}
-#[inline]
-pub extern "C" fn zun_jit_math_max(left: f64, right: f64) -> f64 {
-    left.max(right)
-}
-#[inline]
-pub extern "C" fn zun_jit_math_pow(left: f64, right: f64) -> f64 {
-    left.powf(right)
-}
-#[inline]
-pub extern "C" fn zun_jit_math_atan2(left: f64, right: f64) -> f64 {
-    left.atan2(right)
-}
-#[inline]
-pub extern "C" fn zun_jit_math_hypot(left: f64, right: f64) -> f64 {
-    left.hypot(right)
-}
 /// Read a class-static field as a raw i64, matching the field-slot encoding that
 /// [`crate::shim::unpack_arg`] decodes (f64/f32 as bits, ints sign/zero handled by
 /// the caller, object as address, string as handle). The `kind` is the field's
@@ -668,30 +488,6 @@ pub extern "C" fn zun_jit_static_set(owner: i64, field: i64, raw: i64, kind: i64
     });
 }
 
-#[inline]
-pub extern "C" fn zun_jit_math_fmod(left: f64, right: f64) -> f64 {
-    // JS `%` remainder (truncated), matching the Tier 0 `a % b`: C `fmod`
-    // semantics, including `fmod(finite, ±inf) == finite` and NaN for a zero or
-    // infinite divisor. A Cranelift inline (`a - b*trunc(a/b)`) would diverge on
-    // an infinite divisor, so the remainder goes through this libcall.
-    left % right
-}
-#[inline]
-pub extern "C" fn zun_jit_number_is_finite(value: f64) -> i32 {
-    value.is_finite() as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_number_is_nan(value: f64) -> i32 {
-    value.is_nan() as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_number_is_negative_zero(value: f64) -> i32 {
-    (value == 0.0 && value.is_sign_negative()) as i32
-}
-#[inline]
-pub extern "C" fn zun_jit_number_is_safe_integer(value: f64) -> i32 {
-    (value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0) as i32
-}
 
 /// Truthiness of an `any` whose tag is `Object`: every object is truthy except a
 /// zero BigInt, and a zero address (a `null` that lost its tag) is falsy. This is

@@ -1009,14 +1009,25 @@ pub fn eligible_methods_with_literals(module: &Module, allow_const_str: bool) ->
 /// whole-call-graph fixpoint so a method that directly calls an ineligible but
 /// non-throwing method stays eligible (the call is bridged to the interpreter).
 fn eligible_impl(module: &Module, allow_const_str: bool, bridge_available: bool) -> HashSet<u32> {
-    analyze(module, allow_const_str, bridge_available, false).eligible
+    analyze(module, allow_const_str, bridge_available, false, &HashSet::new()).eligible
 }
 
 /// Eligibility for a relocatable (AOT) object. The string sweep's roots are
 /// audited for the in-process JIT; a relocatable image keeps the old, narrow
 /// rule for string literals (see `aot_literal_mix_rejection`).
 pub fn eligible_methods_for_aot(module: &Module) -> HashSet<u32> {
-    analyze(module, true, false, true).eligible
+    eligible_methods_for_aot_excluding(module, &HashSet::new())
+}
+
+/// [`eligible_methods_for_aot`] with `excluded` methods forced onto the Tier 0
+/// fallback. `compile_object` uses it for methods whose lowering needs a host
+/// thunk an AOT executable cannot link: dropping one makes it an ineligible
+/// callee of its callers, so the call-graph fixpoint drops them too.
+pub fn eligible_methods_for_aot_excluding(
+    module: &Module,
+    excluded: &HashSet<u32>,
+) -> HashSet<u32> {
+    analyze(module, true, false, true, excluded).eligible
 }
 
 /// Why each method with a body is not JIT-eligible, keyed by method rid. The
@@ -1028,7 +1039,7 @@ pub fn method_rejections(
     allow_const_str: bool,
     bridge_available: bool,
 ) -> HashMap<u32, String> {
-    analyze(module, allow_const_str, bridge_available, false).rejected
+    analyze(module, allow_const_str, bridge_available, false, &HashSet::new()).rejected
 }
 
 struct Analysis {
@@ -1722,6 +1733,7 @@ fn analyze(
     allow_const_str: bool,
     bridge_available: bool,
     aot_literals: bool,
+    excluded: &HashSet<u32>,
 ) -> Analysis {
     let mut methods_by_name: HashMap<_, Vec<u32>> = HashMap::new();
     for (index, method) in module.tables.method_defs.iter().enumerate() {
@@ -1747,6 +1759,13 @@ fn analyze(
     for (i, method) in module.tables.method_defs.iter().enumerate() {
         let rid = i as u32 + 1;
         if method.body_offset == u32::MAX {
+            continue;
+        }
+        if excluded.contains(&rid) {
+            rejected.insert(
+                rid,
+                "lowering needs a host thunk an AOT executable cannot link".into(),
+            );
             continue;
         }
         match method_candidate(
