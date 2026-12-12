@@ -73,6 +73,10 @@ use ast_scan::*;
 use builtins::typed_array::data_view_accessor;
 use class_layout::PrivateUse;
 use decorators::decorator_context_entry;
+
+/// The line `zun_prelude::with_prelude` puts between the user's source and the
+/// prelude (`START_MARK` there).
+const PRELUDE_MARK: &str = "\n//# zun:prelude\n";
 use numeric_literals::{
     coerce_numeric_literal, narrow_js_number, unify_numeric_literal, widen_js_number,
 };
@@ -312,6 +316,30 @@ fn check_impl(
             _ => {}
         }
     }
+    // The prelude is compiled with the program but cannot name its bindings: a
+    // local of a prelude function that shares a user binding's name is neither
+    // a reader nor a writer of it. Counting it made a top-level loop over a
+    // variable called `sum` mirror every store, and run 680x slower than the
+    // same loop over a name the prelude happens not to use.
+    let prelude_start = checker
+        .source
+        .rfind(PRELUDE_MARK)
+        .map_or(u32::MAX, |at| at as u32);
+    let mut user_globals: HashSet<String> = HashSet::new();
+    for statement in &program.top_level {
+        let mut add = |name: &ast::Name| {
+            if name.span.start < prelude_start {
+                user_globals.insert(checker.text(name).to_string());
+            }
+        };
+        match statement {
+            ast::Stmt::Let { name, .. } => add(name),
+            ast::Stmt::Destructure { pattern, .. } => {
+                forward_captures::pattern_names(pattern, &mut add);
+            }
+            _ => {}
+        }
+    }
     // Slice 1 of the module-JIT epic (docs/design/module-jit-osr.md): a
     // top-level binding only needs its realm-store mirror if some function /
     // arrow / method body references it. Collect, soundly and conservatively
@@ -355,23 +383,44 @@ fn check_impl(
                 }
             }
         }
+        let mut read_by_prelude: HashSet<String> = HashSet::new();
         for span in spans {
             if let Some(text) = checker.source.get(span.start as usize..span.end as usize) {
-                collect_identifier_words(text, &mut checker.globals_read_in_functions);
+                let words = if span.start >= prelude_start {
+                    &mut read_by_prelude
+                } else {
+                    &mut checker.globals_read_in_functions
+                };
+                collect_identifier_words(text, words);
             }
         }
+        read_by_prelude.retain(|name| !user_globals.contains(name));
+        checker.globals_read_in_functions.extend(read_by_prelude);
     }
     checker.globals_read_in_functions.extend(computed_key_temps);
     {
         let mut assigned: HashSet<String> = HashSet::new();
+        let mut assigned_by_prelude: HashSet<String> = HashSet::new();
         for function in &program.functions {
-            checker.collect_assigned_outer_names(function, &mut assigned);
+            let names = if function.span.start >= prelude_start {
+                &mut assigned_by_prelude
+            } else {
+                &mut assigned
+            };
+            checker.collect_assigned_outer_names(function, names);
         }
         for class in &program.classes {
             for method in &class.methods {
-                checker.collect_assigned_outer_names(method, &mut assigned);
+                let names = if method.span.start >= prelude_start {
+                    &mut assigned_by_prelude
+                } else {
+                    &mut assigned
+                };
+                checker.collect_assigned_outer_names(method, names);
             }
         }
+        assigned_by_prelude.retain(|name| !user_globals.contains(name));
+        assigned.extend(assigned_by_prelude);
         // Function-valued module bindings (`let f = function () {}`) that any
         // top-level code reassigns are shared through the realm store as well,
         // since closures at module scope cannot write the entry's locals.

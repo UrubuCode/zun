@@ -240,13 +240,17 @@ pub const fn fingerprint() -> u64 {
     hash
 }
 
+/// Separates the user's text from the prelude in [`with_prelude`]. The checker
+/// looks for it (`PRELUDE_MARK` in `zun_sema`) to tell whose a function is.
+pub const START_MARK: &str = "\n//# zun:prelude\n";
+
 /// Combine user source with the base prelude, returning the full source to
 /// compile. The user's text comes first so its byte offsets are unchanged.
 pub fn with_prelude(user_source: &str) -> String {
     let classes_len: usize = PRELUDE_CLASSES.iter().map(|c| c.len() + 1).sum();
     let mut combined = String::with_capacity(user_source.len() + PRELUDE.len() + classes_len + 2);
     combined.push_str(user_source);
-    combined.push('\n');
+    combined.push_str(START_MARK);
     combined.push_str(PRELUDE);
     for class in PRELUDE_CLASSES {
         combined.push('\n');
