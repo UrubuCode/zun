@@ -223,7 +223,7 @@ impl<'a> Interp<'a> {
                 .get(rid as usize - 1)
                 .ok_or(RunError::BadToken)?;
             let name = self.module.strings.get(ty.name);
-            if name == "Error" || name == "AggregateError" || name.starts_with("__Builtin") {
+            if matches!(name, "Error" | "AggregateError" | "Date") || name.starts_with("__Builtin") {
                 hidden_prefix = hidden_prefix.max((ty.field_end - ty.field_start) as usize);
             }
         }

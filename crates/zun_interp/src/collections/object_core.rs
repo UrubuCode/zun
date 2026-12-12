@@ -352,6 +352,12 @@ impl<'a> Interp<'a> {
                     _ => None,
                 };
                 if let Some(text) = string_source {
+                    // A typed instance takes new names in its bag.
+                    if self.instance_class_prototype(target).is_some()
+                        && zun_gc::with_current_heap(|heap| !heap.is_dynamic_object(target))
+                    {
+                        zun_gc::with_current_heap_mut(|heap| heap.ensure_instance_bag(target));
+                    }
                     for (index, ch) in text.chars().enumerate() {
                         let boxed = zun_gc::with_current_heap_mut(|heap| {
                             Value::Str(ch.to_string().into())
@@ -1157,6 +1163,12 @@ impl<'a> Interp<'a> {
                             }
                         } else if heap.is_weak_ref(obj) {
                             Some("WeakRef")
+                        } else if heap.promise_state(obj).is_some() {
+                            Some("Promise")
+                        } else if heap.regex_source(obj).is_some() {
+                            Some("RegExp")
+                        } else if heap.finalization_registry_cleanup(obj).is_some() {
+                            Some("FinalizationRegistry")
                         // A DataView and the two buffer kinds are native storage
                         // too, with no link to walk: their prototype is the
                         // builtin's. (They answered something else entirely, so

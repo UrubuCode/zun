@@ -3,14 +3,9 @@
 //   console.log / info / debug  -> stdout (one line)
 //   console.error / warn        -> stderr (one line)
 //
-// Rendering is a readable, Node-flavoured inspection (not full deep-inspect):
-// strings print raw at the top level and quoted ('...') when nested, numbers
-// and booleans print as-is, `null`/`undefined` by name, arrays as `[ 1, 2 ]`,
-// objects as `{ a: 1, b: 'x' }`. Nesting deeper than `maxDepth` prints
-// `[Object]` / `[Array]`.
-//
-// This file is self-contained over the `zun:core` native surface (it does not
-// call String/Number/Array methods nor `JSON`), so it compiles as a prelude class.
+// Rendering follows Node's `util.inspect` with its default options: strings
+// print raw at the top level and quoted when nested, nesting deeper than two
+// levels prints `[Object]`, and long values break into lines.
 
 import { string as coreString, eprintln, number as coreNumber, object as coreObject, array as coreArray } from "zun:core";
 
@@ -39,10 +34,6 @@ class console {
 }
 
 class ConsoleFormat {
-    static maxDepth(): u64 {
-        return 4;
-    }
-
     // Top-level rendering: strings are printed raw.
     static top(v: any): string {
         if (typeof v == "string") {
@@ -64,73 +55,424 @@ class ConsoleFormat {
         return coreNumber.toString(n);
     }
 
+    // `depth` 0 is the printed value itself.
     static render(v: any, depth: u64): string {
-        let kind = typeof v;
-        if (kind == "string") {
-            return "'" + (v as string) + "'";
-        }
-        if (kind == "number") {
+        const kind = typeof v;
+        if (kind == "number" && v !== 0) {
             return ConsoleFormat.number(v as number);
         }
-        if (kind == "boolean") {
-            if (v as boolean) {
-                return "true";
-            }
-            return "false";
+        if (kind == "boolean" || kind == "undefined" || v === null) {
+            return String(v);
         }
-        if (kind == "undefined") {
-            return "undefined";
-        }
-        if (kind == "bigint") {
-            return String(v) + "n";
-        }
-        if (v == null) {
-            return "null";
-        }
-        if (coreArray.arrayIsArray(v)) {
-            if (depth >= ConsoleFormat.maxDepth()) {
-                return "[Array]";
-            }
-            let items = v as Array;
-            let n: u64 = items.length;
-            if (n == 0) {
-                return "[]";
-            }
-            let out = "[ ";
-            let i: u64 = 0;
-            while (i < n) {
-                if (i > 0) {
-                    out = out + ", ";
-                }
-                let item: any = items[i];
-                out = out + ConsoleFormat.render(item, depth + 1);
-                i = i + 1;
-            }
-            return out + " ]";
-        }
-        if (depth >= ConsoleFormat.maxDepth()) {
-            return "[Object]";
-        }
-        // `Object.entries` yields [key, value] pairs, so no dynamic property load is needed.
-        let entries = coreObject.entries(v);
-        let n: u64 = entries.length;
-        if (n == 0) {
-            return "{}";
-        }
-        let out = "{ ";
-        let i: u64 = 0;
-        while (i < n) {
-            if (i > 0) {
-                out = out + ", ";
-            }
-            let pair = entries[i] as Array;
-            let key = pair[0] as string;
-            let item: any = pair[1];
-            out = out + key + ": " + ConsoleFormat.render(item, depth + 1);
-            i = i + 1;
-        }
-        return out + " }";
+        return new __ZunInspector().value(v, depth as number);
     }
+}
+
+// Node's `util.inspect` with its default options, as `console.log` uses it.
+class __ZunInspector {
+    seen: any[] = [];
+    circular: any[] = [];
+    indent: number = 0;
+    // How deep the value printed last was: an object holding more than three
+    // levels is not joined on one line.
+    reached: number = 0;
+
+    quote(text: string): string {
+        if (/^[^'\\\x00-\x1f\x7f]*$/.test(text)) {
+            return "'" + text + "'";
+        }
+        let mark = "'";
+        if (text.includes("'")) {
+            if (!text.includes('"')) {
+                mark = '"';
+            } else if (!text.includes("`") && !text.includes("${")) {
+                mark = "`";
+            }
+        }
+        let out = mark;
+        for (let i = 0; i < text.length; i++) {
+            const code = text.charCodeAt(i);
+            const char = text.charAt(i);
+            if (char === mark || code === 92) {
+                out += "\\" + char;
+            } else if (code === 10) {
+                out += "\\n";
+            } else if (code === 9) {
+                out += "\\t";
+            } else if (code === 13) {
+                out += "\\r";
+            } else if (code === 8) {
+                out += "\\b";
+            } else if (code === 12) {
+                out += "\\f";
+            } else if (code === 11) {
+                out += "\\v";
+            } else if (code < 32 || code === 127) {
+                out += "\\x" + (code < 16 ? "0" : "") + code.toString(16).toUpperCase();
+            } else {
+                out += char;
+            }
+        }
+        return out + mark;
+    }
+
+    primitive(v: any): string {
+        if (typeof v === "string") {
+            return this.quote(v);
+        }
+        if (typeof v === "number") {
+            return Object.is(v, -0) ? "-0" : ConsoleFormat.number(v as number);
+        }
+        return typeof v === "bigint" ? String(v) + "n" : String(v);
+    }
+
+    key(name: any): string {
+        if (typeof name === "symbol") {
+            return "[" + String(name) + "]";
+        }
+        return /^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name) ? name : this.quote(name);
+    }
+
+    // The name of the constructor of `v`, "" under a null prototype.
+    className(v: any): string {
+        if (Object.getPrototypeOf(v) === null) {
+            return "";
+        }
+        const ctor: any = v.constructor;
+        if (typeof ctor === "function" && typeof ctor.name === "string" && ctor.name !== "") {
+            return ctor.name;
+        }
+        return "Object";
+    }
+
+    functionBase(v: any): string {
+        const name = typeof v.name === "string" ? v.name : "";
+        const source = Object.prototype.toString.call(v);
+        if (__zunIsClassValue(v)) {
+            const parent: any = Object.getPrototypeOf(v);
+            const base = typeof parent === "function" && parent !== Function.prototype && parent.name !== ""
+                ? " extends " + parent.name
+                : "";
+            return "[class " + (name === "" ? "(anonymous)" : name) + base + "]";
+        }
+        const kind = source.slice(8, -1);
+        return "[" + kind + (name === "" ? " (anonymous)" : ": " + name) + "]";
+    }
+
+    value(v: any, depth: number): string {
+        if (v === null || (typeof v !== "object" && typeof v !== "function")) {
+            return this.primitive(v);
+        }
+        if (this.seen.includes(v)) {
+            let index = this.circular.indexOf(v);
+            if (index < 0) {
+                index = this.circular.length;
+                this.circular.push(v);
+            }
+            return "[Circular *" + (index + 1) + "]";
+        }
+        return this.object(v, depth);
+    }
+
+    object(v: any, depth: number): string {
+        const isArray = Array.isArray(v);
+        const keys: any[] = Object.keys(v);
+        const symbols: any[] = Object.getOwnPropertySymbols(v);
+        for (let i = 0; i < symbols.length; i++) {
+            if (Object.prototype.propertyIsEnumerable.call(v, symbols[i])) {
+                keys.push(symbols[i]);
+            }
+        }
+        const plain = !isArray && Object.getPrototypeOf(v) === Object.prototype;
+        const name = typeof v === "function" ? "Function" : (plain && !keys.includes("constructor") ? "Object" : this.className(v));
+        let open = "{";
+        let close = "}";
+        let base = "";
+        let prefix = "";
+        let named = keys;
+        let entries: any = null;
+        if (isArray) {
+            open = "[";
+            close = "]";
+            named = keys.length === v.length ? this.unnumbered(keys, v.length) : keys.filter((key: any) => typeof key === "symbol" || !__zunIsIndex(key));
+            prefix = name === "Array" ? "" : (name === "" ? "[Array(" + v.length + "): null prototype] " : name + "(" + v.length + ") ");
+            if (v.length === 0 && named.length === 0) {
+                return prefix + "[]";
+            }
+            entries = () => this.elements(v, depth);
+        } else if (plain) {
+            const tag: any = symbols.length === 0 ? undefined : v[Symbol.toStringTag];
+            if (typeof tag === "string" && tag !== "" && tag !== name) {
+                prefix = name + " [" + tag + "] ";
+            }
+        } else if (typeof v === "function") {
+            base = this.functionBase(v);
+            named = __zunIsClassValue(v) ? [] : keys;
+            if (named.length === 0) {
+                return base;
+            }
+        } else if (v instanceof Map) {
+            prefix = name + "(" + v.size + ") ";
+            entries = () => this.pairs(v, depth);
+        } else if (v instanceof Set) {
+            prefix = name + "(" + v.size + ") ";
+            entries = () => this.members(v, depth);
+        } else if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
+            if (Buffer.isBuffer(v)) {
+                return this.buffer(v);
+            }
+            open = "[";
+            close = "]";
+            named = keys.filter((key: any) => typeof key === "symbol" || !__zunIsIndex(key));
+            prefix = name + "(" + (v as any).length + ") ";
+            if ((v as any).length === 0) {
+                return prefix + "[]";
+            }
+            entries = () => this.elements(v, depth);
+        } else if (v instanceof Date) {
+            base = Number.isNaN(v.getTime()) ? "Invalid Date" : v.toISOString();
+        } else if (v instanceof RegExp) {
+            base = String(v);
+        } else if (v instanceof Error) {
+            base = this.error(v);
+        } else if (v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet) {
+            return name + " { <items unknown> }";
+        } else if (v instanceof ArrayBuffer) {
+            const bytes: string[] = [];
+            for (const byte of new Uint8Array(v)) {
+                bytes.push((byte < 16 ? "0" : "") + byte.toString(16));
+            }
+            return name + " { [Uint8Contents]: <" + bytes.join(" ") + ">, byteLength: " + v.byteLength + " }";
+        } else if (v instanceof Number || v instanceof String || v instanceof Boolean) {
+            base = "[" + name + ": " + this.primitive((v as any).valueOf()) + "]";
+            named = keys.filter((key: any) => typeof key === "symbol" || !__zunIsIndex(key));
+        } else {
+            prefix = name === "Object" ? "" : (name === "" ? "[Object: null prototype] " : name + " ");
+            const tag: any = v[Symbol.toStringTag];
+            if (typeof tag === "string" && tag !== "" && tag !== name) {
+                prefix = (name === "" ? "[Object: null prototype]" : name) + " [" + tag + "] ";
+            }
+        }
+        if (base !== "" && named.length === 0) {
+            return base;
+        }
+        if (depth > 2) {
+            const shown = prefix === "" ? (isArray ? "Array" : "Object") : prefix.replace(/\(\d+\) $/, "").trim();
+            return shown.startsWith("[") ? shown : "[" + shown + "]";
+        }
+        this.seen.push(v);
+        this.reached = depth;
+        const output: string[] = entries === null ? [] : entries();
+        for (const key of named) {
+            output.push(this.property(v, key, depth));
+        }
+        this.seen.pop();
+        const index = this.circular.indexOf(v);
+        if (index >= 0) {
+            const reference = "<ref *" + (index + 1) + ">";
+            if (base !== "") {
+                base = reference + " " + base;
+            } else {
+                prefix = reference + " " + prefix;
+            }
+        }
+        if (output.length === 0) {
+            return prefix + open + close;
+        }
+        return this.join(output, base, prefix + open, close, depth, isArray || open === "[" ? v : undefined);
+    }
+
+    // The keys of an array that are not its indexes; a dense one has none.
+    unnumbered(keys: any[], length: number): any[] {
+        if (length === 0 || keys[length - 1] === String(length - 1)) {
+            return [];
+        }
+        return keys.filter((key: any) => typeof key === "symbol" || !__zunIsIndex(key));
+    }
+
+    property(v: any, key: any, depth: number): string {
+        const descriptor: any = Object.getOwnPropertyDescriptor(v, key);
+        let text = "";
+        if (descriptor !== undefined && (descriptor.get !== undefined || descriptor.set !== undefined)) {
+            text = descriptor.get === undefined ? "[Setter]" : (descriptor.set === undefined ? "[Getter]" : "[Getter/Setter]");
+        } else {
+            this.indent += 2;
+            text = this.value(descriptor === undefined ? v[key] : descriptor.value, depth + 1);
+            this.indent -= 2;
+        }
+        return this.key(key) + ": " + text;
+    }
+
+    more(count: number): string {
+        return "... " + count + " more item" + (count > 1 ? "s" : "");
+    }
+
+    elements(v: any, depth: number): string[] {
+        const out: string[] = [];
+        const length: number = v.length;
+        let holes = 0;
+        let i = 0;
+        const flush = () => {
+            if (holes > 0) {
+                out.push("<" + holes + " empty item" + (holes > 1 ? "s" : "") + ">");
+                holes = 0;
+            }
+        };
+        this.indent += 2;
+        while (i < length && out.length < 100) {
+            if (i in v) {
+                flush();
+                out.push(this.value(v[i], depth + 1));
+            } else {
+                holes += 1;
+            }
+            i += 1;
+        }
+        flush();
+        this.indent -= 2;
+        if (i < length) {
+            out.push(this.more(length - i));
+        }
+        return out;
+    }
+
+    members(v: any, depth: number): string[] {
+        const out: string[] = [];
+        this.indent += 2;
+        for (const item of v) {
+            if (out.length === 100) {
+                out.push(this.more(v.size - 100));
+                break;
+            }
+            out.push(this.value(item, depth + 1));
+        }
+        this.indent -= 2;
+        return out;
+    }
+
+    pairs(v: any, depth: number): string[] {
+        const out: string[] = [];
+        this.indent += 2;
+        for (const pair of v) {
+            if (out.length === 100) {
+                out.push(this.more(v.size - 100));
+                break;
+            }
+            out.push(this.value(pair[0], depth + 1) + " => " + this.value(pair[1], depth + 1));
+        }
+        this.indent -= 2;
+        return out;
+    }
+
+    buffer(v: any): string {
+        let out = "<Buffer";
+        const shown = Math.min(50, v.length);
+        for (let i = 0; i < shown; i++) {
+            out += (v[i] < 16 ? " 0" : " ") + v[i].toString(16);
+        }
+        if (v.length > shown) {
+            out += " ... " + (v.length - shown) + " more byte" + (v.length - shown > 1 ? "s" : "");
+        }
+        return out + ">";
+    }
+
+    error(v: any): string {
+        const stack: any = v.stack;
+        const text = typeof stack === "string" && stack !== "" ? stack : "[" + String(v) + "]";
+        return this.indent === 0 ? text : text.split("\n").join("\n" + " ".repeat(this.indent));
+    }
+
+    join(output: string[], base: string, open: string, close: string, depth: number, list: any): string {
+        const count = output.length;
+        let lines = output;
+        if (list !== undefined && count > 6) {
+            lines = this.group(output, list);
+        }
+        const start = (base === "" ? "" : base + " ") + open;
+        if (this.reached - depth < 3 && lines.length === count) {
+            let total = count + count + this.indent + open.length + base.length + 10;
+            let broken = base.includes("\n");
+            for (const text of lines) {
+                total += text.length;
+                broken = broken || text.includes("\n");
+            }
+            if (total <= 80 && !broken) {
+                return start + " " + lines.join(", ") + " " + close;
+            }
+        }
+        const margin = "\n" + " ".repeat(this.indent);
+        return start + margin + "  " + lines.join("," + margin + "  ") + margin + close;
+    }
+
+    // Short array elements go in aligned columns.
+    group(output: string[], list: any): string[] {
+        const extra = list.length > 100 || output.length > 100 ? 1 : 0;
+        const count = output.length - extra;
+        let total = 0;
+        let longest = 0;
+        for (let i = 0; i < count; i++) {
+            total += output[i].length + 2;
+            longest = Math.max(longest, output[i].length);
+        }
+        const widest = longest + 2;
+        if (widest * 3 + this.indent >= 80 || (total / widest <= 5 && longest > 6)) {
+            return output;
+        }
+        const biased = Math.max(widest - 3 - Math.sqrt(widest - total / output.length), 1);
+        const columns = Math.min(
+            Math.round(Math.sqrt(2.5 * biased * count) / biased),
+            Math.floor((80 - this.indent) / widest),
+            12,
+            15,
+        );
+        if (columns <= 1) {
+            return output;
+        }
+        const widths: number[] = [];
+        for (let i = 0; i < columns; i++) {
+            let width = 0;
+            for (let j = i; j < count; j += columns) {
+                width = Math.max(width, output[j].length);
+            }
+            widths.push(width + 2);
+        }
+        let numeric = true;
+        for (let i = 0; i < count && numeric; i++) {
+            numeric = typeof list[i] === "number" || typeof list[i] === "bigint";
+        }
+        const lines: string[] = [];
+        for (let i = 0; i < count; i += columns) {
+            const end = Math.min(i + columns, count);
+            let line = "";
+            for (let j = i; j < end - 1; j++) {
+                const cell = output[j] + ", ";
+                line += numeric ? cell.padStart(widths[j - i]) : cell.padEnd(widths[j - i]);
+            }
+            line += numeric ? output[end - 1].padStart(widths[end - 1 - i] - 2) : output[end - 1];
+            lines.push(line);
+        }
+        if (extra === 1) {
+            lines.push(output[count]);
+        }
+        return lines;
+    }
+}
+
+function __zunIsIndex(key: string): boolean {
+    return /^(0|[1-9][0-9]*)$/.test(key);
+}
+
+// A class, as opposed to a function: it owns a non-writable `prototype`.
+function __zunIsClassValue(v: any): boolean {
+    if (typeof v !== "function") {
+        return false;
+    }
+    const descriptor: any = Object.getOwnPropertyDescriptor(v, "prototype");
+    return descriptor !== undefined && descriptor.writable === false && !__zunIsBuiltinConstructor(v);
+}
+
+function __zunIsBuiltinConstructor(v: any): boolean {
+    return v.name !== "" && (globalThis as any)[v.name] === v;
 }
 
 // Variadic console entry points: the checker packs every call's arguments into
