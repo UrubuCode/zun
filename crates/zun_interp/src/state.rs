@@ -148,6 +148,34 @@ pub(super) struct AsyncState {
     /// Monotonic allocator for timer [`TaskId`]s, which double as the numeric
     /// handles `setTimeout`/`setInterval`/`setImmediate` return.
     pub(super) next_task: u32,
+    /// `asyncContext`: one value the program sets, carried by every reaction
+    /// from where it was registered to where it runs.
+    pub(super) context: ContextValue,
+    /// The contexts of the reactions being run, outermost first, each to be put
+    /// back when the one inside it ends.
+    pub(super) outer_contexts: Vec<ContextValue>,
+}
+
+/// A value of `asyncContext` (`undefined` until the program sets one).
+#[derive(Debug, Clone)]
+pub(super) struct ContextValue(pub(super) Value);
+
+impl Default for ContextValue {
+    fn default() -> Self {
+        Self(Value::Void)
+    }
+}
+
+impl AsyncState {
+    /// Every context held outside the program: the current one, those to be put
+    /// back, and those of pending reactions and parked frames.
+    pub(super) fn contexts(&self) -> impl Iterator<Item = &Value> {
+        std::iter::once(&self.context)
+            .chain(&self.outer_contexts)
+            .chain(self.reactions.values().map(|reaction| &reaction.context))
+            .chain(self.parked.values().map(|parked| &parked.context))
+            .map(|context| &context.0)
+    }
 }
 
 /// A min-heap (by due time) of pending timers — the timer source of the
@@ -235,6 +263,8 @@ pub(super) struct Reaction {
     /// The new promise this reaction settles (`Value::Object`).
     pub(super) target: Value,
     pub(super) kind: ReactionKind,
+    /// The context it was registered in.
+    pub(super) context: ContextValue,
 }
 
 /// Shared state for one combinator: the result holder it fills and the counter
@@ -258,6 +288,8 @@ pub(super) struct Aggregate {
 #[derive(Debug)]
 pub(super) struct ParkedFrame {
     pub(super) frame: ExecutionFrame,
+    /// The context it was suspended in.
+    pub(super) context: ContextValue,
 }
 
 /// One live interpreter activation, used for runtime stack capture.
@@ -355,6 +387,13 @@ impl AsyncState {
     /// control state carried across a collection survives relocation.
     pub(super) fn rewrite_after_move(&mut self, relocation: &zun_gc::RelocationMap) -> usize {
         let mut rewritten = 0;
+        let contexts = std::iter::once(&mut self.context)
+            .chain(&mut self.outer_contexts)
+            .chain(self.reactions.values_mut().map(|reaction| &mut reaction.context))
+            .chain(self.parked.values_mut().map(|parked| &mut parked.context));
+        for context in contexts {
+            rewritten += usize::from(context.0.rewrite_managed_reference(relocation));
+        }
         for parked in self.parked.values_mut() {
             rewritten += parked.frame.rewrite_managed_references(relocation);
         }
@@ -446,6 +485,9 @@ impl<'a> Interp<'a> {
         }
         if let Some(value) = self.yielded.as_ref() {
             super::roots::collect_frame_roots(std::slice::from_ref(value), &[], roots);
+        }
+        for context in self.async_state.contexts() {
+            super::roots::collect_frame_roots(std::slice::from_ref(context), &[], roots);
         }
         for parked in self.async_state.parked.values() {
             parked.frame.append_managed_roots(roots);
@@ -562,7 +604,8 @@ impl<'a> Interp<'a> {
         state
             .scheduler
             .park(&mut state.promises, Continuation::new(cid, pid));
-        state.parked.insert(cid, ParkedFrame { frame });
+        let context = state.context.clone();
+        state.parked.insert(cid, ParkedFrame { frame, context });
         Ok(cid)
     }
 
@@ -679,6 +722,7 @@ impl<'a> Interp<'a> {
                         return Ok(Microstep::RanReaction);
                     }
                     if let Some(parked) = self.async_state.parked.remove(&cid) {
+                        self.async_state.context = parked.context;
                         return Ok(Microstep::Frame(parked.frame));
                     }
                     // A woken id with no owner (cancelled or already taken):

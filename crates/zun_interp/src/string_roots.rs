@@ -119,6 +119,9 @@ impl<'a> Interp<'a> {
         for parked in self.async_state.parked.values() {
             parked.frame.append_string_roots(out);
         }
+        for context in self.async_state.contexts() {
+            push_value(context, out);
+        }
         for reaction in self.async_state.reactions.values() {
             push_value(&reaction.source, out);
             push_value(&reaction.target, out);

@@ -23,12 +23,14 @@ impl<'a> Interp<'a> {
         self.bridge_pid(target);
         let cid = ContinuationId(self.async_state.next_cont);
         self.async_state.next_cont += 1;
+        let context = self.async_state.context.clone();
         self.async_state.reactions.insert(
             cid,
             Reaction {
                 source: Value::Object(source),
                 target: Value::Object(target),
                 kind,
+                context,
             },
         );
         let state = &mut self.async_state;
@@ -46,6 +48,17 @@ impl<'a> Interp<'a> {
         let Some(reaction) = self.async_state.reactions.remove(&cid) else {
             return Ok(());
         };
+        // It runs in the context it was registered in; what it changes stays
+        // with it and what it registers.
+        let state = &mut self.async_state;
+        let outer = std::mem::replace(&mut state.context, reaction.context.clone());
+        state.outer_contexts.push(outer);
+        let outcome = self.run_reaction_in_context(reaction);
+        self.async_state.context = self.async_state.outer_contexts.pop().unwrap_or_default();
+        outcome
+    }
+
+    fn run_reaction_in_context(&mut self, reaction: Reaction) -> Result<(), RunError> {
         let source = object(&reaction.source).ok_or(RunError::BadToken)?;
         let target = object(&reaction.target).ok_or(RunError::BadToken)?;
         // The callbacks below re-enter managed code and can collect; the source and the target

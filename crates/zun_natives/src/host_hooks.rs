@@ -51,5 +51,16 @@ pub const MODULE: crate::Module = crate::Module {
             effects: Effects::DEFAULT,
             imp: unavailable,
         },
+        // `asyncContextGet()` / `asyncContextSet(value)`: the one value every
+        // promise reaction, `await` and microtask carries from where it was
+        // registered to where it runs (what `AsyncLocalStorage` is built on).
+        NativeFn {
+            name: "asyncContextGet",
+            params: &[],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
+        hook("asyncContextSet"),
     ],
 };

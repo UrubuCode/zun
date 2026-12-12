@@ -838,6 +838,12 @@ impl<'a> Interp<'a> {
             "objectHasOwn" => self.col_object_descriptor(name, args),
             "objectProtoCall" => self.object_proto_call(args),
             "indirectEval" => self.indirect_eval(args),
+            "asyncContextGet" => Ok(self.async_state.context.0.clone()),
+            "asyncContextSet" => {
+                let value = args.first().map_or(Ok(Value::Void), unbox_arg)?;
+                self.async_state.context = crate::state::ContextValue(value);
+                Ok(Value::Void)
+            }
             "takeNewTarget" => Ok(self.take_new_target()),
             "replacedMethod" => {
                 if let Some(Value::Str(name)) = args.first() {

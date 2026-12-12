@@ -68,3 +68,47 @@ fn a_rejection_handler_sees_only_unhandled_rejections() {
     assert_eq!(lines, ["Error: early true", "later true", "end"]);
     assert!(!failed);
 }
+
+#[test]
+fn a_context_follows_promises_and_microtasks() {
+    let (lines, failed) = run_source(
+        r#"import { hostHooks } from "zun:core";
+        const get = () => hostHooks.asyncContextGet();
+        const set = (value: any) => hostHooks.asyncContextSet(value);
+        const log: string[] = [];
+        console.log(get());
+        set("a");
+        const p = (async () => { await null; const before = get(); set("inner"); await null; return before + "," + get(); })();
+        const then = Promise.resolve(1).then(() => get());
+        const caught = Promise.reject(new Error("x")).catch(() => get());
+        const last = Promise.resolve(1).finally(() => { log.push("finally " + get()); });
+        queueMicrotask(() => { log.push("micro " + get()); set("lost"); });
+        const thrown = Promise.resolve(1).then(() => { set("thrown"); throw new Error("y"); });
+        set("b");
+        const late = Promise.resolve(1).then(() => get());
+        thrown.catch(() => log.push("after throw " + get()));
+        console.log(await p, get());
+        console.log(await then, await caught, await late, get());
+        await last;
+        console.log(log.sort().join("|"), get());
+        // A store survives collections while only the engine holds it.
+        const waits: any[] = [];
+        for (let i = 0; i < 50; i++) {
+            set({ id: i, text: "store" + i });
+            waits.push((async () => { for (let k = 0; k < 20; k++) { await null; const junk: any[] = []; for (let j = 0; j < 50; j++) junk.push({ j, s: "s" + j }); } const store: any = get(); return store.id === i && store.text === "store" + i; })());
+        }
+        set(undefined);
+        console.log((await Promise.all(waits)).every((ok: any) => ok), get());"#,
+    );
+    assert_eq!(
+        lines,
+        [
+            "undefined",
+            "a,inner b",
+            "a a b b",
+            "after throw b|finally a|micro a b",
+            "true undefined",
+        ]
+    );
+    assert!(!failed);
+}
