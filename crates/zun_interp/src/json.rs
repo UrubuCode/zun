@@ -127,9 +127,10 @@ impl Interp<'_> {
         // A class value is callable, so it is *called* as a replacer -- and a
         // class called without `new` throws.
         if matches!(&replacer_arg, Value::Any(any) if any.as_class_descriptor().is_some()) {
-            return Err(RunError::Native(
-                "TypeError: Class constructor cannot be invoked without 'new'".into(),
-            ));
+            let name = self.class_value_name(&replacer_arg).unwrap_or_default();
+            return Err(RunError::Native(format!(
+                "TypeError: Class constructor {name} cannot be invoked without 'new'"
+            )));
         }
         // A proxy stands for what it wraps: over a callable it is the replacer
         // function, over an array it is the property list, and a revoked one
@@ -358,9 +359,16 @@ impl Interp<'_> {
                 return Ok(None);
             }
             if let Some(getter) = getter {
-                return self
-                    .invoke_function_value(getter, self.with_this_arg(getter, obj, Vec::new()))
-                    .map(Some);
+                // A getter answers through the dynamic carrier; the serialiser
+                // works on the value inside it.
+                let value = self
+                    .invoke_function_value(getter, self.with_this_arg(getter, obj, Vec::new()))?;
+                return Ok(match value {
+                    Value::Any(any) => {
+                        zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))
+                    }
+                    other => Some(other),
+                });
             }
             if accessor {
                 return Ok(Some(Value::Void));

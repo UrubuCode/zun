@@ -383,6 +383,38 @@ pub(crate) fn buffer_search(haystack: &[u8], needle: &[u8], byte_offset: i64, la
     }
 }
 
+/// [`buffer_search`] for a UTF-16 needle: both sides are read as 16-bit units
+/// from offset 0 (an odd last byte is not part of any), and a side without one
+/// unit never matches.
+pub(crate) fn buffer_search_units(
+    haystack: &[u8],
+    needle: &[u8],
+    byte_offset: i64,
+    last: bool,
+) -> Option<usize> {
+    if needle.is_empty() {
+        return buffer_search(haystack, needle, byte_offset, last);
+    }
+    let len = haystack.len() as i64;
+    let start = if byte_offset < 0 { len + byte_offset } else { byte_offset };
+    if needle.len() < 2 || needle.len() > haystack.len() || (last && start < 0) {
+        return None;
+    }
+    let start = start.clamp(0, len) as usize;
+    if !last && start + needle.len() > haystack.len() {
+        return None;
+    }
+    let units = haystack.len() / 2;
+    let wanted = &needle[..needle.len() / 2 * 2];
+    let matches = |&unit: &usize| haystack[unit * 2..].starts_with(wanted);
+    let found = if last {
+        (0..units.min(start / 2 + 1)).rev().find(matches)
+    } else {
+        (start / 2..units).find(matches)
+    };
+    found.map(|unit| unit * 2)
+}
+
 /// Sign-extend an unsigned value of `width` bytes.
 pub(crate) fn sign_extend(value: u64, width: usize) -> i64 {
     let bits = width * 8;

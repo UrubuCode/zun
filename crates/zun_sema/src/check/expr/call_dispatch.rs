@@ -179,6 +179,9 @@ impl Checker<'_> {
                     span,
                 },
             ))
+        } else if self.classes_by_name.contains_key(name) {
+            // A class is not callable: calling its value says so, by name.
+            Some(self.check_expr(cx, &ast::Expr::Ident(*callee)))
         } else {
             zun_natives::resolve("collections", "globalRead").map(|(id, _)| hir::Expr {
                 kind: hir::ExprKind::CallBuiltin {

@@ -1543,7 +1543,8 @@ impl Interp<'_> {
                             return Err(RunError::BadToken);
                         }
                         let message = if what == "class" {
-                            "Class constructor cannot be invoked without 'new'".to_string()
+                            let name = self.class_value_name(&function).unwrap_or_default();
+                            format!("Class constructor {name} cannot be invoked without 'new'")
                         } else {
                             format!("{what} is not a function")
                         };

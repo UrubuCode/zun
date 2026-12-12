@@ -87,7 +87,14 @@ impl Interp<'_> {
                 Some(name) => Ok(name),
                 None => Err(self.nb_unknown_encoding(encoding)),
             },
-            other => Err(self.nb_unknown_encoding(other)),
+            // `encoding = `${encoding}``.
+            other => {
+                let text = self.dyn_to_string(other)?;
+                match strict_encoding(&text) {
+                    Some(name) => Ok(name),
+                    None => Err(self.nb_unknown_encoding(other)),
+                }
+            }
         }
     }
 
@@ -888,26 +895,24 @@ impl Interp<'_> {
             position = if backward { haystack.len() as f64 } else { 0.0 };
         }
         let position = position.trunc() as i64;
+        // A UTF-16 search compares whole code units, from an even offset.
+        let mut wide = false;
         let needle: Vec<u8> = match &needle_value {
             Value::Float(..) | Value::Int(..) => {
                 let n = as_number(&needle_value).unwrap_or(0.0);
                 vec![(n as i64 as u32 & 0xff) as u8]
             }
             Value::Str(text) => {
-                let enc = match &encoding {
-                    Value::Void => "utf8",
-                    other => match other {
-                        Value::Str(t) => match strict_encoding(t) {
-                            Some(n) => n,
-                            None => return Err(self.nb_unknown_encoding(other)),
-                        },
-                        other => return Err(self.nb_unknown_encoding(other)),
-                    },
-                };
+                let enc = self.nb_encoding(&encoding)?;
+                wide = enc == "utf16le";
                 nb::encode(text, enc)
             }
             other => match byte_view(other) {
-                Some(view) => view_bytes(view).unwrap_or_default(),
+                Some(view) => {
+                    wide = matches!(&encoding, Value::Str(name)
+                        if strict_encoding(name) == Some("utf16le"));
+                    view_bytes(view).unwrap_or_default()
+                }
                 None => {
                     return Err(self.nb_invalid_type(
                         "value",
@@ -917,7 +922,11 @@ impl Interp<'_> {
                 }
             },
         };
-        let found = nb::buffer_search(&haystack, &needle, position, backward);
+        let found = if wide {
+            nb::buffer_search_units(&haystack, &needle, position, backward)
+        } else {
+            nb::buffer_search(&haystack, &needle, position, backward)
+        };
         match name {
             "Includes" => Ok(Value::Bool(found.is_some())),
             _ => Ok(Value::Float(found.map(|i| i as f64).unwrap_or(-1.0), NumKind::F64)),

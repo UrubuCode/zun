@@ -1761,6 +1761,42 @@ impl Interp<'_> {
         }
     }
 
+    /// The name of a class value.
+    pub(crate) fn class_value_name(&self, value: &Value) -> Option<String> {
+        let token = Self::class_token_of(value)?;
+        if token & zun_natives::USER_CLASS_FLAG == 0 {
+            return zun_gc::with_current_heap_mut(|heap| {
+                crate::intrinsic_meta::builtin_class_name_in(heap, token)
+            })
+            .map(|name| name.to_string());
+        }
+        let rid = token & !zun_natives::USER_CLASS_FLAG;
+        let def = self.module.tables.type_defs.get((rid as usize).checked_sub(1)?)?;
+        Some(self.module.strings.get(def.name).to_string())
+    }
+
+    /// How an error message names a receiver: `#<Class>`, or the tag of an
+    /// array.
+    fn receiver_brand(&mut self, object: zun_gc::Obj) -> String {
+        let builtin = zun_gc::with_current_heap(|heap| {
+            crate::collections::builtin_constructor_name(heap, object)
+        });
+        if builtin == Some("Array") {
+            return "[object Array]".to_string();
+        }
+        let explicit = self
+            .explicit_constructor(object)
+            .ok()
+            .flatten()
+            .and_then(|constructor| self.class_value_name(&constructor));
+        let name = match (explicit, builtin) {
+            (Some(name), _) => name,
+            (None, Some(name)) => name.to_string(),
+            (None, None) => self.json_class_name(object),
+        };
+        format!("#<{}>", if name.is_empty() { "Object" } else { &name })
+    }
+
     /// The class a constructor record names. `instance.constructor` of a typed
     /// instance is a record object (`{ name, __classDesc }`), not the class
     /// descriptor itself, so a caller holding one still resolves the class.
@@ -2439,7 +2475,19 @@ impl Interp<'_> {
             PropKey::Str(name) => name.as_str(),
         };
         if zun_gc::with_current_heap(|heap| heap.array_len(obj).is_some()) {
-            return self.define_array_property(obj, name, &desc);
+            if name == "length" || name.parse::<u32>().is_ok_and(|index| index.to_string() == name)
+            {
+                return self.define_array_property(obj, name, &desc);
+            }
+            // Any other name is an ordinary property, kept beside the elements.
+            let frozen = zun_gc::with_current_heap(|heap| {
+                array_refusal(heap.array_integrity(obj), ArrayOp::Add).is_some()
+                    && heap.dynamic_descriptor(obj, name).is_none()
+            });
+            if frozen {
+                return false;
+            }
+            zun_gc::with_current_heap_mut(|heap| heap.ensure_dynamic_entry(obj));
         }
         // A canonical numeric key of a typed array addresses an element, never
         // a property of the view's expando table: redefining an element is not
@@ -3356,8 +3404,9 @@ impl Interp<'_> {
         }
         let allowed = zun_gc::with_current_heap(|heap| heap.dynamic_can_delete(target, &name));
         if !allowed {
+            let brand = self.receiver_brand(target);
             return Err(RunError::Native(format!(
-                "TypeError: Cannot delete property '{name}' of #<Object>"
+                "TypeError: Cannot delete property '{name}' of {brand}"
             )));
         }
         zun_gc::with_current_heap_mut(|heap| heap.dynamic_delete(target, &name));
