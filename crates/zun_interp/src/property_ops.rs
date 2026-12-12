@@ -495,6 +495,8 @@ impl Interp<'_> {
             .get((rid as usize).wrapping_sub(1))
             .map(|def| self.module.strings.get(def.name).to_owned())
             .filter(|name| crate::intrinsic_meta::is_error_family(name))
+            // Not a program class that only shares the name.
+            .filter(|name| self.type_rid_of(name) == Some(rid))
         else {
             return user;
         };

@@ -138,10 +138,9 @@ pub(super) fn convert_class_declaration_inner(
         }
     }
     // JS classes create fields by assignment: `this.name = …` in a
-    // constructor of a base-less class declares an `any` field.
-    if base.is_none() {
-        infer_constructor_fields(source, class_declaration, &mut fields, &methods);
-    }
+    // constructor declares an `any` field. In a derived class the name may be
+    // a member of the base; sema, which knows the base, drops those.
+    infer_constructor_fields(source, class_declaration, &mut fields, &methods);
     Ok(crate::ast::Class {
         name: Name {
             span: Span::new(id_span.start, id_span.end),
@@ -582,7 +581,7 @@ fn convert_static_block(
 }
 
 /// JS classes create fields by assignment: `this.name = …` in a constructor
-/// of a base-less class declares an `any` field.
+/// declares an `any` field (see [`crate::ast::ClassField::is_inferred`]).
 fn infer_constructor_fields(
     source: &str,
     class_declaration: &oxc_ast::ast::Class<'_>,

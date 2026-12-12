@@ -876,7 +876,7 @@ impl<'a> Interp<'a> {
         }
         let def = self.module.tables.type_defs.get(type_rid as usize - 1)?;
         let class_name = self.module.strings.get(def.name).to_string();
-        let token = type_rid | zun_natives::USER_CLASS_FLAG;
+        let descriptor = self.canonical_class_descriptor(type_rid);
         Some(zun_gc::with_current_heap_mut(|heap| {
             let record = heap.alloc_dynamic();
             let name_any = Value::Str(class_name.into())
@@ -886,7 +886,7 @@ impl<'a> Interp<'a> {
             heap.dynamic_set(
                 record,
                 "__classDesc",
-                zun_core::Any::class_descriptor(token),
+                descriptor,
             );
             record
         }))

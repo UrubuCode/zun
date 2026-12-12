@@ -33,6 +33,8 @@ mod diagnostics;
 mod forward_captures;
 #[path = "../field_init_hoist.rs"]
 mod field_init_hoist;
+#[path = "../inferred_fields.rs"]
+mod inferred_fields;
 #[path = "../function_context.rs"]
 mod function_context;
 #[path = "../function_reflect.rs"]
@@ -245,6 +247,8 @@ fn check_once(
     partial: bool,
     widened_lets: &HashSet<u32>,
 ) -> (hir::Program, HashSet<u32>) {
+    let pruned = inferred_fields::drop_inherited(source, program);
+    let program = pruned.as_ref().unwrap_or(program);
     let hoisted = field_init_hoist::hoist(source, program);
     let program = hoisted.as_ref().unwrap_or(program);
     let mut external_by_name: HashMap<String, ExternalFunction> = HashMap::new();

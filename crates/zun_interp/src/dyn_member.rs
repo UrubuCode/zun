@@ -316,7 +316,14 @@ impl Interp<'_> {
         }
         if name == "constructor" {
             if let Value::Object(obj) = &concrete {
-                if let Some(record) = self.constructor_record(*obj) {
+                // A function reaches here as its property bag, which has no
+                // link to `Function.prototype` until something sets one.
+                let record = if function_receiver {
+                    Some(Self::builtin_constructor_record("Function"))
+                } else {
+                    self.constructor_record(*obj)
+                };
+                if let Some(record) = record {
                     push(stack, Value::Object(record));
                     return Ok(ArmFlow::Continue);
                 }
@@ -328,6 +335,7 @@ impl Interp<'_> {
                 Value::Str(_) => Some("String"),
                 Value::Bool(_) => Some("Boolean"),
                 Value::Float(..) | Value::Int(..) => Some("Number"),
+                Value::Any(any) if any.as_class_descriptor().is_some() => Some("Function"),
                 _ => None,
             };
             if let Some(class_name) = wrapper {
