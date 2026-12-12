@@ -866,12 +866,12 @@ impl Translator<'_> {
                 Opcode::ClzI32 => self.int_un(&mut stack, IntUnOp::Clz)?,
                 Opcode::CtzI32 => self.int_un(&mut stack, IntUnOp::Ctz)?,
                 Opcode::PopcntI32 => self.int_un(&mut stack, IntUnOp::Popcnt)?,
-                Opcode::CmpEq => self.compare(&mut stack, Cmp::Eq)?,
-                Opcode::CmpNe => self.compare(&mut stack, Cmp::Ne)?,
-                Opcode::CmpLt => self.compare(&mut stack, Cmp::Lt)?,
-                Opcode::CmpLe => self.compare(&mut stack, Cmp::Le)?,
-                Opcode::CmpGt => self.compare(&mut stack, Cmp::Gt)?,
-                Opcode::CmpGe => self.compare(&mut stack, Cmp::Ge)?,
+                Opcode::CmpEq => self.compare(&mut stack, Cmp::Eq, offset_of_index[i])?,
+                Opcode::CmpNe => self.compare(&mut stack, Cmp::Ne, offset_of_index[i])?,
+                Opcode::CmpLt => self.compare(&mut stack, Cmp::Lt, offset_of_index[i])?,
+                Opcode::CmpLe => self.compare(&mut stack, Cmp::Le, offset_of_index[i])?,
+                Opcode::CmpGt => self.compare(&mut stack, Cmp::Gt, offset_of_index[i])?,
+                Opcode::CmpGe => self.compare(&mut stack, Cmp::Ge, offset_of_index[i])?,
                 Opcode::Branch => {
                     let target = self.target(instr, i, offset_of_index, index_of_offset)?;
                     if self.is_backedge(instr, i, offset_of_index, index_of_offset)? {

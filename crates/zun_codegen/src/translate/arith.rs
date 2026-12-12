@@ -255,14 +255,130 @@ impl Translator<'_> {
         Ok(())
     }
 
-    pub(crate) fn compare(&mut self, stack: &mut Vec<Slot>, cmp: Cmp) -> Result<(), String> {
+    /// `cmp.lt` / `cmp.le` / `cmp.gt` / `cmp.ge` where exactly one operand is an
+    /// `any` and the other is a typed `f64`, behind a numeric tag guard with a
+    /// deopt exit.
+    ///
+    /// Tier 0 runs `coerce_relational_operands` then `compare` for these opcodes.
+    /// When the `any` carries an `Int` or a `Float`, both operands are already
+    /// numeric: the coercion is a no-op (`needs` is false) and `compare` takes its
+    /// `Int`/`Float` x `Float` arm, which is exactly `x as f64` against `y`. So the
+    /// guarded path is an ordered `fcmp` of that conversion, and nothing else needs
+    /// to be modelled here.
+    ///
+    /// Every other tag (a string, an object with `valueOf`, a BigInt, a Symbol that
+    /// throws, `null`/`undefined`, a bool) goes through ToPrimitive, BigInt ordering
+    /// or a TypeError, none of which has an inline form. Those deopt: Tier 0
+    /// re-executes this whole instruction, so a user `valueOf` runs exactly once.
+    /// The guard is pure -- `any_of` emits no IR and calls nothing -- so the
+    /// compiled side has executed no part of the comparison when it hands back.
+    ///
+    /// **Not** `any_to_f64` / `zun_jit_any_to_number`: those implement
+    /// `stack::to_number`, where an object or a symbol becomes `NaN` with no
+    /// `valueOf`, no throw and no BigInt ordering. They are the wrong semantic here
+    /// even though they have the right shape.
+    fn relational_any_f64(
+        &mut self,
+        a: Slot,
+        b: Slot,
+        cmp: Cmp,
+        pc: usize,
+        residual: &[Slot],
+    ) -> Result<Value, String> {
+        let f64_kind = JitKind::Num(NumKind::F64);
+        // Exactly one `any`, the other exactly an `f64`. An integer or bool kind on
+        // the other side would make Tier 0 take a different `compare` arm (an exact
+        // integer compare), and `f32` is not a representation Tier 0 ever holds here.
+        let any_slot = match (a.1, b.1) {
+            (JitKind::Other, other) if other == f64_kind => a,
+            (other, JitKind::Other) if other == f64_kind => b,
+            _ => return Err("relational comparison of an any value".into()),
+        };
+        // A literal `null` / `undefined` fails the guard on every iteration, so the
+        // lowering would be a loop that only ever deopts.
+        if self.any_consts.contains_key(&any_slot.0) {
+            return Err("relational comparison of a literal null/undefined".into());
+        }
+        // Same restriction as the `unbox.any` string guard (`op_unbox_any`): another
+        // `any` further down the stack has an unknown consumer, so the "Tier 0
+        // re-executes this instruction" argument does not cover it.
+        if residual.iter().any(|slot| slot.1 == JitKind::Other) {
+            return Err(
+                "relational comparison of an any value below another any operand".into(),
+            );
+        }
+        // A whole-method translation has no deopt exit; leave it on Tier 0 as before.
+        if self.osr_exit.is_none() {
+            return Err("relational comparison of an any value needs a deopt exit".into());
+        }
+        let any = self.any_of(any_slot)?;
+        // `AnyTag::Int` is 0 and `AnyTag::Float` is 1, so "not a number" is one
+        // unsigned compare against `Float` -- the idiom `any_truthy` uses for the
+        // scalar tags.
+        let not_numeric = self.builder.ins().icmp_imm(
+            IntCC::UnsignedGreaterThan,
+            any.tag,
+            zun_core::AnyTag::Float as i64,
+        );
+        // The site stack is the state before this instruction popped anything:
+        // the residual stack plus both operands in source order.
+        let mut site = residual.to_vec();
+        site.push(a);
+        site.push(b);
+        self.emit_deopt_exit(not_numeric, pc, &site)?;
+
+        let as_float = self
+            .builder
+            .ins()
+            .bitcast(types::F64, MemFlags::new(), any.bits);
+        // Tier 0 unboxes an `Int` tag as `Value::Int(bits, I64)` and its
+        // `Int` x `Float` arm is `bits as f64`, on the full signed word -- including
+        // a `u64` above `i64::MAX`, which Tier 0 also reads as a negative `i64`.
+        let as_int = self.builder.ins().fcvt_from_sint(types::F64, any.bits);
+        let is_float = self.builder.ins().icmp_imm(
+            IntCC::Equal,
+            any.tag,
+            zun_core::AnyTag::Float as i64,
+        );
+        let numeric = self.builder.ins().select(is_float, as_float, as_int);
+        // Source order: `a` is the deeper operand, `b` the shallower one.
+        let (lhs, rhs) = if a.1 == JitKind::Other {
+            (numeric, b.0)
+        } else {
+            (a.0, numeric)
+        };
+        // Ordered conditions: `NaN` answers false for all four, as Tier 0's
+        // `PartialOrd` on `f64` does.
+        let cc = match cmp {
+            Cmp::Lt => FloatCC::LessThan,
+            Cmp::Le => FloatCC::LessThanOrEqual,
+            Cmp::Gt => FloatCC::GreaterThan,
+            Cmp::Ge => FloatCC::GreaterThanOrEqual,
+            Cmp::Eq | Cmp::Ne => {
+                return Err("equality is not a relational comparison".into())
+            }
+        };
+        let flag = self.builder.ins().fcmp(cc, lhs, rhs);
+        Ok(self.builder.ins().uextend(types::I32, flag))
+    }
+
+    pub(crate) fn compare(
+        &mut self,
+        stack: &mut Vec<Slot>,
+        cmp: Cmp,
+        pc: usize,
+    ) -> Result<(), String> {
         let (b, kb) = stack.pop().ok_or("stack underflow")?;
         let (a, k) = stack.pop().ok_or("stack underflow")?;
         if k == JitKind::Other || kb == JitKind::Other {
             let equal = match cmp {
                 Cmp::Eq => true,
                 Cmp::Ne => false,
-                _ => return Err("relational comparison of an any value".into()),
+                _ => {
+                    let flag = self.relational_any_f64((a, k), (b, kb), cmp, pc, stack)?;
+                    stack.push((flag, JitKind::Bool));
+                    return Ok(());
+                }
             };
             let flag = self.compare_any((a, k), (b, kb), equal)?;
             stack.push((flag, JitKind::Bool));

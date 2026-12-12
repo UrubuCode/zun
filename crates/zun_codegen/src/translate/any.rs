@@ -1072,6 +1072,15 @@ impl Translator<'_> {
                 | Opcode::CallBuiltin
                 | Opcode::CmpEq
                 | Opcode::CmpNe
+                // A relational compare has a lowered form for exactly one shape
+                // (one `any` against an `f64`, behind a tag guard with a deopt
+                // exit). Every other shape is refused by `compare` itself, which
+                // owns the decision because only it can see the operand kinds and
+                // the residual stack.
+                | Opcode::CmpLt
+                | Opcode::CmpLe
+                | Opcode::CmpGt
+                | Opcode::CmpGe
                 | Opcode::BoxAny
                 | Opcode::UnboxAny
                 | Opcode::LoadArray

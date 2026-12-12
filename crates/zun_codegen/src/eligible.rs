@@ -28,7 +28,7 @@
 
 use crate::translate::builtins_table::{hand_lowering_of, HandLowering};
 use std::collections::{HashMap, HashSet};
-use zun_il::{decode_all, JitKind, Opcode, Operand};
+use zun_il::{decode_all, JitKind, NumKind, Opcode, Operand};
 use zun_module::{read_body, Module};
 
 /// Whether an opcode is handled by the typed translator.
@@ -938,7 +938,7 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
         .collect();
     unbox_any_use_rejections(&instrs, start..end, true, false, &mut reasons);
     typed_element_get_rejections(&instrs, start..end, false, &mut reasons);
-    any_operand_forms_rejections(module, &body, &instrs, start..end, false, &mut reasons);
+    any_operand_forms_rejections(module, &body, &instrs, start..end, true, false, &mut reasons);
     let mut offset = 0usize;
     for instr in &instrs {
         let next = offset + instr.encoded_len();
@@ -1395,6 +1395,69 @@ fn unbox_any_use_rejections(
     }
 }
 
+/// Whether instruction `index` pushes a value whose JIT kind is exactly
+/// `Num(F64)`.
+///
+/// Strictly narrower than [`produces_scalar`], which admits any `Num` or `Bool`.
+/// The relational `any` lowering needs the exact representation, because an
+/// integer or bool operand makes Tier 0's `compare` take a different arm
+/// (an exact integer compare, or a kind mismatch) than the `f64` one the guarded
+/// path emits.
+///
+/// `CallBuiltin` is deliberately absent, even for a native whose declared return
+/// kind is `F64`: Tier 0 natives are free to hand back a `Value::Int`, and the two
+/// tiers would then take different `compare` arms. Closing that by construction
+/// costs nothing here.
+fn produces_f64(
+    module: &Module,
+    body: &zun_module::MethodBody<'_>,
+    instrs: &[zun_il::Instruction],
+    index: usize,
+) -> bool {
+    let instr = &instrs[index];
+    let is_f64 = |kind: u8| JitKind::from_byte(kind) == JitKind::Num(NumKind::F64);
+    match (instr.opcode, instr.operand) {
+        (Opcode::LoadLocal, Operand::Local(slot)) => body
+            .local_kinds
+            .get(slot as usize)
+            .is_some_and(|&kind| is_f64(kind)),
+        (Opcode::LoadField | Opcode::LoadStatic, Operand::Token(token)) => module
+            .tables
+            .field_defs
+            .get((token.rid() as usize).wrapping_sub(1))
+            .is_some_and(|field| is_f64(field.kind)),
+        (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => module
+            .tables
+            .method_defs
+            .get((token.rid() as usize).wrapping_sub(1))
+            .and_then(|method| read_body(&module.code, method.body_offset).ok())
+            .is_some_and(|callee| callee.returns_value && is_f64(callee.return_kind)),
+        // `conv` carries a `NumKind` immediate; `unbox.any` carries a `JitKind` byte.
+        (Opcode::Conv, Operand::Imm32(imm)) => NumKind::from_imm(imm) == Some(NumKind::F64),
+        (Opcode::UnboxAny, _) => unbox_any_kind(instr) == Some(JitKind::Num(NumKind::F64)),
+        (
+            Opcode::ConstF64
+            | Opcode::AddF64
+            | Opcode::SubF64
+            | Opcode::MulF64
+            | Opcode::DivF64
+            | Opcode::RemF64
+            | Opcode::NegF64
+            | Opcode::SqrtF64
+            | Opcode::AbsF64
+            | Opcode::FloorF64
+            | Opcode::CeilF64
+            | Opcode::TruncF64
+            | Opcode::MinF64
+            | Opcode::MaxF64
+            | Opcode::RoundF64
+            | Opcode::SignF64,
+            _,
+        ) => true,
+        _ => false,
+    }
+}
+
 /// Whether instruction `index` pushes a number or a bool (a scalar the translator
 /// can compare with, or box into, an `any` without a helper).
 fn produces_scalar(
@@ -1512,17 +1575,27 @@ fn produces_string(
 ///   and against a number or bool (also one just boxed); two arbitrary `any`s can
 ///   hold objects whose equality goes through function boxes, constructor records
 ///   or BigInts, or strings whose handles are not canonical, so that form stays on
-///   Tier 0. A relational operator on an `any` coerces (`ToPrimitive`), also Tier 0.
+///   Tier 0. A relational operator on an `any` coerces (`ToPrimitive`), which only
+///   `relational_deopt` below admits, and then only behind a tag guard.
 /// - `box.any` lowers a number, a bool, a class reference or an `any`; a string or
 ///   a function value has no inline form.
+///
+/// `relational_deopt` (true only for the loop-region check, which has a deopt exit)
+/// additionally admits a relational operator with exactly one `any` operand whose
+/// other operand is an `f64`: see `translate::arith::relational_any_f64`. The
+/// translator refuses two cases this mirror cannot see -- a literal
+/// `null`/`undefined` `any`, and another `any` below the two operands on the
+/// residual stack -- the same looseness `JitKind::String if string_deopt` has in
+/// `unbox_any_use_rejections`.
 fn any_operand_forms_rejection(
     module: &Module,
     body: &zun_module::MethodBody<'_>,
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
+    relational_deopt: bool,
 ) -> Option<String> {
     let mut all = Vec::new();
-    any_operand_forms_rejections(module, body, instrs, within, true, &mut all);
+    any_operand_forms_rejections(module, body, instrs, within, relational_deopt, true, &mut all);
     all.into_iter().next()
 }
 
@@ -1535,6 +1608,7 @@ fn any_operand_forms_rejections(
     body: &zun_module::MethodBody<'_>,
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
+    relational_deopt: bool,
     first_only: bool,
     out: &mut Vec<String>,
 ) {
@@ -1588,8 +1662,23 @@ fn any_operand_forms_rejections(
                                     .is_some_and(|q| produces_scalar(module, body, instrs, q)))
                     })
                 };
-                let ok = !relational
-                    && ((is_any(top) && decidable(below)) || (is_any(below) && decidable(top)));
+                if relational {
+                    // Exactly one `any` against an `f64`, where a deopt exit exists.
+                    let one_any = is_any(top) != is_any(below);
+                    let f64_side = |p: Option<usize>| {
+                        p.is_some_and(|p| produces_f64(module, body, instrs, p))
+                    };
+                    let ok = relational_deopt
+                        && one_any
+                        && ((is_any(top) && f64_side(below)) || (is_any(below) && f64_side(top)));
+                    if !ok {
+                        out.push(format!(
+                            "relational comparison of an any with an operand that is not a number at {here:#06x}"
+                        ));
+                    }
+                    continue;
+                }
+                let ok = (is_any(top) && decidable(below)) || (is_any(below) && decidable(top));
                 if !ok {
                     out.push(format!(
                         "comparison of an any with an operand that is not a literal null/undefined, number or bool at {here:#06x}"
@@ -2156,7 +2245,7 @@ fn method_candidate(
     if let Some(why) = typed_element_get_rejection(&instrs, 0..usize::MAX) {
         return Err(why);
     }
-    if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, 0..usize::MAX) {
+    if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, 0..usize::MAX, false) {
         return Err(why);
     }
     // Function values in the typed JIT are carried as a one-word method rid
@@ -2438,7 +2527,7 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
             out.push(why);
         }
     }
-    if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, 0..usize::MAX) {
+    if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, 0..usize::MAX, false) {
         // Without the offset, so the census groups methods by the form.
         let why = why.split(" at ").next().unwrap_or(&why).to_string();
         if !out.contains(&why) {
