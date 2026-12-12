@@ -99,6 +99,12 @@ pub(super) fn convert_class_declaration_inner(
     let mut methods = Vec::new();
     let mut method_index = MethodIndex::new();
     let mut symbol_methods = Vec::new();
+    // `constructor(public x: T)` declares the field ahead of the written ones.
+    for element in &class_declaration.body.body {
+        if let ClassElement::MethodDefinition(method) = element {
+            declare_parameter_properties(source, method, &mut fields)?;
+        }
+    }
     for element in &class_declaration.body.body {
         match element {
             ClassElement::PropertyDefinition(property)
@@ -370,6 +376,98 @@ fn convert_computed_field(
         });
     }
     Ok(())
+}
+
+/// The name of a TypeScript parameter property (`public`, `private`,
+/// `protected`, `readonly` or `override` on a constructor parameter).
+fn parameter_property_name(parameter: &oxc_ast::ast::FormalParameter<'_>) -> Option<Span> {
+    if parameter.accessibility.is_none() && !parameter.readonly && !parameter.r#override {
+        return None;
+    }
+    match &parameter.pattern {
+        BindingPattern::BindingIdentifier(id) => Some(Span::new(id.span.start, id.span.end)),
+        _ => None,
+    }
+}
+
+/// `undefined`, for a field whose value is stored by the constructor.
+fn undefined_initializer(span: Span) -> Option<Box<Expr>> {
+    Some(Box::new(Expr::Unary {
+        op: crate::ast::UnaryOp::Void,
+        operand: Box::new(Expr::Number { value: 0.0, span }),
+        span,
+    }))
+}
+
+/// `this.<name> = <name>;`, the store of a parameter property.
+fn store_parameter_property(span: Span) -> Stmt {
+    Stmt::Expr(Expr::FieldAssign {
+        object: Box::new(Expr::Ident(crate::ast::synthetic_ident("this"))),
+        field: Name { span },
+        value: Box::new(Expr::Ident(Name { span })),
+        span,
+    })
+}
+
+/// Declare the fields of a constructor's parameter properties. The stores are
+/// added to the constructor body by `build_method_function`.
+fn declare_parameter_properties(
+    source: &str,
+    method: &oxc_ast::ast::MethodDefinition<'_>,
+    fields: &mut Vec<crate::ast::ClassField>,
+) -> Result<(), Vec<String>> {
+    if method.kind != MethodDefinitionKind::Constructor || method.value.body.is_none() {
+        return Ok(());
+    }
+    for parameter in &method.value.params.items {
+        let Some(span) = parameter_property_name(parameter) else {
+            continue;
+        };
+        let ty = convert_type_annotation(source, parameter.type_annotation.as_deref())
+            .map_err(|error| vec![error])?
+            .unwrap_or(crate::ast::TypeAnnotation {
+                name: Name {
+                    span: Span::new(span.start, span.start),
+                },
+                is_array: false,
+                array_depth: 0,
+                nullable: false,
+            });
+        fields.push(crate::ast::ClassField {
+            name: Name { span },
+            decorators: Vec::new(),
+            ty,
+            is_static: false,
+            is_private: false,
+            initializer: undefined_initializer(span),
+        });
+    }
+    Ok(())
+}
+
+/// Where a constructor's own statements start: after its `super(...)` call, or
+/// at `head` in a class with no such call.
+fn after_super_call(
+    source: &str,
+    body: &oxc_ast::ast::FunctionBody<'_>,
+    statements: &[Stmt],
+    head: usize,
+) -> usize {
+    let call = body.statements.iter().find_map(|statement| match statement {
+        Statement::ExpressionStatement(statement) => match &statement.expression {
+            Expression::CallExpression(call) if matches!(call.callee, Expression::Super(_)) => {
+                Some(call.span.start)
+            }
+            _ => None,
+        },
+        _ => None,
+    });
+    let Some(start) = call else { return head };
+    debug_assert!(source[start as usize..].starts_with("super"));
+    statements
+        .iter()
+        .position(|statement| matches!(statement, Stmt::Expr(expr) if expr.span().start == start))
+        .map_or(head, |index| index + 1)
 }
 
 /// A plain (identifier-keyed) class field.
@@ -726,11 +824,26 @@ fn build_method_function(
                 .map_err(|error| vec![error])?,
         );
     }
+    let head = method_prologue.len();
     let mut method_statements = method_prologue;
     method_statements.extend(
         convert_function_statements(source, &body.statements, &param_names(&method.value.params))
             .map_err(|error| vec![error])?,
     );
+    if method.kind == MethodDefinitionKind::Constructor {
+        let stores: Vec<Stmt> = method
+            .value
+            .params
+            .items
+            .iter()
+            .filter_map(parameter_property_name)
+            .map(store_parameter_property)
+            .collect();
+        if !stores.is_empty() {
+            let at = after_super_call(source, body, &method_statements, head);
+            method_statements.splice(at..at, stores);
+        }
+    }
     if let Some(rest) = method.value.params.rest.as_ref() {
         let BindingPattern::BindingIdentifier(identifier) = &rest.rest.argument else {
             return Err(vec![
