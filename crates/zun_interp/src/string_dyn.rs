@@ -58,6 +58,12 @@ impl<'a> Interp<'a> {
                 Some(Value::Null) => 0.0,
                 _ => f64::NAN,
             },
+            Value::Function(function) => {
+                match self.function_own_primitive(function, "number")? {
+                    Some(primitive) => self.dyn_to_number(&primitive)?,
+                    None => f64::NAN,
+                }
+            }
             _ => f64::NAN,
         })
     }
@@ -107,6 +113,14 @@ impl<'a> Interp<'a> {
                     }
                     Some(primitive) => primitive.display(),
                     None => self.default_object_string(held.get())?,
+                }
+            }
+            Value::Function(function) => {
+                match self.function_own_primitive(function, "string")? {
+                    Some(primitive) => self.dyn_to_string(&primitive)?,
+                    None => self
+                        .native_function_text(&Value::Function(function))
+                        .unwrap_or_default(),
                 }
             }
             // A built-in function value reads as its native-code text.

@@ -1862,7 +1862,7 @@ impl Interp<'_> {
             Value::Any(zun_core::Any::symbol(symbol))
         } else if matches!(
             key,
-            Value::Bool(_) | Value::Null | Value::Void | Value::Object(_)
+            Value::Bool(_) | Value::Null | Value::Void | Value::Object(_) | Value::Function(_)
         ) {
             match self.dyn_to_string(&key) {
                 Ok(text) => Value::Str(text.into()),

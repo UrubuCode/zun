@@ -689,6 +689,61 @@ impl<'a> Interp<'a> {
         self.dyn_to_number(&value)
     }
 
+    /// ToPrimitive of a function through the hooks a script stored on it
+    /// (`fn.toString = ...`, `fn[Symbol.toPrimitive] = ...`). `None` when it
+    /// has none that applies, and its source text is the answer.
+    pub(crate) fn function_own_primitive(
+        &mut self,
+        function: zun_core::FunctionHandle,
+        hint: &str,
+    ) -> Result<Option<Value>, RunError> {
+        let bag = crate::function_expando_bag(function);
+        let this = Value::Function(function);
+        let hook = zun_gc::with_current_heap(|heap| {
+            heap.dynamic_get_symbol_function(bag, zun_core::WellKnownSymbol::ToPrimitive.id())
+        });
+        let order = if hint == "string" {
+            ["toString", "valueOf"]
+        } else {
+            ["valueOf", "toString"]
+        };
+        let mut calls = Vec::new();
+        match hook {
+            Some(hook) => calls.push((hook, vec![Value::Str(hint.into())])),
+            None => {
+                for name in order {
+                    let method = zun_gc::with_current_heap(|heap| {
+                        heap.dynamic_get_function(bag, name).map(Value::Function).or_else(|| {
+                            heap.dynamic_get(bag, name)
+                                .and_then(|any| Value::unbox_any(any, heap))
+                        })
+                    });
+                    match method.as_ref().and_then(super::callback_handle) {
+                        Some(method) => calls.push((method, Vec::new())),
+                        // The inherited `toString` ends the search, unless an
+                        // own value that is not callable hides it.
+                        None if name == "toString" && method.is_none() => break,
+                        None => {}
+                    }
+                }
+            }
+        }
+        let hooked = hook.is_some();
+        for (method, args) in calls {
+            let args = self.with_this_value(method, this.clone(), args);
+            let answer = unbox_arg(&self.invoke_function_value(method, args)?)?;
+            if !matches!(answer, Value::Object(_) | Value::Function(_)) {
+                return Ok(Some(answer));
+            }
+            if hooked {
+                return Err(RunError::Native(
+                    "TypeError: Cannot convert object to primitive value".into(),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn ordinary_to_primitive(
         &mut self,
         obj: zun_gc::Obj,

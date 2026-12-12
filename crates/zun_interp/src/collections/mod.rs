@@ -682,6 +682,16 @@ impl<'a> Interp<'a> {
                         }
                         // A built-in function is an object whose primitive is its
                         // native-code text.
+                        Value::Function(function) => {
+                            match self.function_own_primitive(function, "default")? {
+                                Some(primitive) => primitive,
+                                None => Value::Str(
+                                    self.native_function_text(&Value::Function(function))
+                                        .unwrap_or_default()
+                                        .into(),
+                                ),
+                            }
+                        }
                         other => match self.native_function_text(&other) {
                             Some(text) => Value::Str(text.into()),
                             None => other,
