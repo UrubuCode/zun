@@ -3272,3 +3272,29 @@ refusal and are left in place; they now cost 8 back-edges instead of all of them
 Census: unchanged, by design — the `osr-skip` line is still reported once per
 loop, on the first refusal, and now states the policy rather than the outcome so
 that one deduplicated line stays true whether or not the limit is reached.
+
+## A red test on `main`: a bridged `addAny` is admitted
+
+`zun_codegen/tests/dynamic_access_eligibility.rs::a_dynamic_result_still_needs_a_lowered_consumer`
+fails at `893a07b5` and has been failing before it. The fixture is
+
+```ts
+function sum(o: any): number { let acc: any = 0; acc = acc + o.s; return acc as number; }
+```
+
+and it asserts that `sum` is **not** in `eligible_methods_bridged`: the `any`
+accumulator makes `acc + o.s` an `addAny` builtin with no Tier 1 lowering, so
+the method should be declined for the consumer even though the dynamic access
+itself is bridgeable. Today `bridged()` contains `sum`, and the assertion that
+fails is the first one (`!bridged(&module).contains(&sum)`), so the test never
+reaches the part that checks the reason names `addAny`.
+
+Found while gating the full-census change (`0b3eca31`): the census refactor was
+suspected of changing an eligibility decision, and a worktree at `893a07b5`
+produced the identical panic, byte for byte. So the refactor is decision-neutral
+and this is older drift, not a regression.
+
+**Not yet diagnosed.** Either `addAny` acquired a lowering and the test is
+stale, or the bridged relaxation admits a consumer it should not. The two have
+opposite fixes — one deletes the test, the other restores a refusal — so it must
+not be "fixed" by editing the assertion until which one is true is established.
