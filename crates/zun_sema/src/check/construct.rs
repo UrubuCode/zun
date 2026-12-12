@@ -281,7 +281,9 @@ impl Checker<'_> {
         }
         let max = param_tys.len();
         let min = max.saturating_sub(optional_count);
-        if call_args.len() < min || call_args.len() > max {
+        // `this` is always there to carry the dropped effects.
+        let _ = self.drop_extra_args(cx, &mut call_args, max);
+        if call_args.len() < min {
             self.error(
                 span,
                 format!(
@@ -431,9 +433,8 @@ default_count: 0,
             )
         };
         let mut call_args: Vec<hir::Expr> = args.iter().map(|a| self.check_expr(cx, a)).collect();
-        if call_args.len() > param_tys.len()
-            || call_args.len() < param_tys.len().saturating_sub(optional_count)
-        {
+        let extra = self.drop_extra_args(cx, &mut call_args, param_tys.len());
+        if call_args.len() < param_tys.len().saturating_sub(optional_count) {
             self.error(
                 span,
                 format!(
@@ -472,14 +473,15 @@ default_count: 0,
                 },
             );
         }
-        hir::Expr {
+        let call = hir::Expr {
             kind: hir::ExprKind::StaticCall {
                 func,
                 args: call_args,
             },
             ty: return_ty,
             span,
-        }
+        };
+        default_args::run_all_before(extra, call)
     }
 
     /// Lower `new C(args)` for a class that declares `constructor(...)`.

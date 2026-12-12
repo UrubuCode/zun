@@ -9,18 +9,9 @@ impl Checker<'_> {
         f: &ast::Function,
         this_class: Option<u32>,
     ) -> hir::Function {
-        let mut saw_default = false;
         for (index, parameter) in f.params.iter().enumerate() {
             if parameter.is_rest && index + 1 != f.params.len() {
                 self.error(parameter.name.span, "rest parameter must be last");
-            }
-            if parameter.default_value.is_some() {
-                saw_default = true;
-            } else if saw_default && !parameter.is_rest {
-                self.error(
-                    parameter.name.span,
-                    "a required parameter cannot follow a default parameter",
-                );
             }
         }
         let sig = &self.signatures[index];

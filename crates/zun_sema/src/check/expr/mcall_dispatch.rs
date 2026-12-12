@@ -208,6 +208,18 @@ impl Checker<'_> {
             is_static: false,
         };
         let rest_index = sig.rest_param;
+        if rest_index.is_none() {
+            // The receiver is always there to carry the dropped effects.
+            let _ = self.drop_extra_args(cx, &mut call_args, param_tys.len());
+        }
+        if let Some(rest_index) = rest_index {
+            // Optional parameters ahead of the rest may be left out.
+            while call_args.len() < rest_index
+                && call_args.len() >= rest_index.saturating_sub(optional_count)
+            {
+                call_args.push(default_args::missing_arg(param_tys[call_args.len()], span));
+            }
+        }
         if rest_index.is_some() && call_args.len() < rest_index.unwrap() {
             self.error(
                 span,
@@ -217,8 +229,7 @@ impl Checker<'_> {
                 ),
             );
         } else if rest_index.is_none()
-            && (call_args.len() < param_tys.len().saturating_sub(optional_count)
-                || call_args.len() > param_tys.len())
+            && call_args.len() < param_tys.len().saturating_sub(optional_count)
         {
             self.error(
                 span,

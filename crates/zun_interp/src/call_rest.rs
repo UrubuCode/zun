@@ -48,7 +48,7 @@ impl Interp<'_> {
         let rest_array = zun_gc::with_current_heap_mut(|heap| -> Result<_, RunError> {
             let array = heap.alloc_array(rest_values.len());
             for (index, value) in rest_values.iter().enumerate() {
-                let any = value.box_any(heap).ok_or(RunError::BadToken)?;
+                let any = value.box_any_cell(heap).ok_or(RunError::BadToken)?;
                 let _ = heap.array_set(array, index, any);
             }
             Ok(array)
@@ -256,7 +256,7 @@ impl Interp<'_> {
         let rest_array = zun_gc::with_current_heap_mut(|heap| {
             let array = heap.alloc_array(rest_values.len());
             for (index, value) in rest_values.iter().enumerate() {
-                let any = value.box_any(heap).ok_or(RunError::BadToken)?;
+                let any = value.box_any_cell(heap).ok_or(RunError::BadToken)?;
                 let _ = heap.array_set(array, index, any);
             }
             Ok::<_, RunError>(array)
@@ -349,7 +349,7 @@ impl Interp<'_> {
         let rest_array = zun_gc::with_current_heap_mut(|heap| -> Result<_, RunError> {
             let array = heap.alloc_array(rest_values.len());
             for (index, value) in rest_values.iter().enumerate() {
-                let any = value.box_any(heap).ok_or(RunError::BadToken)?;
+                let any = value.box_any_cell(heap).ok_or(RunError::BadToken)?;
                 let _ = heap.array_set(array, index, any);
             }
             Ok(array)

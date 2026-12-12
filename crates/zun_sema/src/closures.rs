@@ -27,20 +27,6 @@ impl Checker<'_> {
             .collect();
         let takes_this = std::mem::take(&mut self.closure_takes_this);
         let is_method = std::mem::take(&mut self.closure_is_method);
-        let mut saw_default = false;
-        for parameter in &function.params {
-            if parameter.is_rest {
-                continue;
-            }
-            if parameter.default_value.is_some() {
-                saw_default = true;
-            } else if saw_default {
-                self.error(
-                    parameter.name.span,
-                    "a required parameter cannot follow a default parameter",
-                );
-            }
-        }
         for capture in &captures {
             // Only captures read from the enclosing frame's own locals box a
             // slot there; an inherited capture's `outer_slot` indexes a frame

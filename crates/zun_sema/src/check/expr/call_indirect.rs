@@ -157,6 +157,7 @@ impl Checker<'_> {
             }
             if let Ty::Function(func) = function_ty {
                 return Some(self.call_function_value(
+                    cx,
                     callee_proto,
                     function_ty,
                     func,
@@ -174,12 +175,14 @@ impl Checker<'_> {
     #[allow(clippy::needless_range_loop)] // index couples argument and parameter lists
     fn call_function_value(
         &mut self,
+        cx: &mut FunctionCx,
         callee_proto: hir::ExprKind,
         function_ty: Ty,
         func: hir::FuncIndex,
         mut args: Vec<hir::Expr>,
         span: Span,
     ) -> hir::Expr {
+        let mut extra = Vec::new();
         let return_ty = if func == hir::DYNAMIC_FUNCTION {
             // Any arity: a bound function (`f.bind(..)`) forwards N call
             // arguments (lowered to `call.indirect.n` when N != 1).
@@ -290,29 +293,18 @@ impl Checker<'_> {
                 default_count: 0,
                 ..sig
             };
-            if args.len() > param_tys.len() {
-                self.error(
-                    span,
-                    format!(
-                        "function value expects {} to {} argument(s), found {}",
-                        param_tys.len().saturating_sub(optional_count),
-                        param_tys.len(),
-                        args.len()
-                    ),
-                );
-            } else {
-                self.pad_default_args(&mut args, &sig, span);
-                for (arg, &expected) in args.iter_mut().zip(&param_tys) {
-                    coerce_numeric_literal(arg, expected);
-                    if !expected.is_error()
-                        && !arg.ty.is_error()
-                        && !self.is_assignable(arg.ty, expected)
-                    {
-                        self.error(
-                            arg.span,
-                            format!("argument type {:?} does not match {expected:?}", arg.ty),
-                        );
-                    }
+            extra = self.drop_extra_args(cx, &mut args, param_tys.len());
+            self.pad_default_args(&mut args, &sig, span);
+            for (arg, &expected) in args.iter_mut().zip(&param_tys) {
+                coerce_numeric_literal(arg, expected);
+                if !expected.is_error()
+                    && !arg.ty.is_error()
+                    && !self.is_assignable(arg.ty, expected)
+                {
+                    self.error(
+                        arg.span,
+                        format!("argument type {:?} does not match {expected:?}", arg.ty),
+                    );
                 }
             }
             if hidden == 1 {
@@ -325,7 +317,7 @@ impl Checker<'_> {
             ty: function_ty,
             span,
         };
-        hir::Expr {
+        let call = hir::Expr {
             kind: hir::ExprKind::IndirectCall {
                 callee: Box::new(callee_expr),
                 args,
@@ -333,6 +325,7 @@ impl Checker<'_> {
             },
             ty: return_ty,
             span,
-        }
+        };
+        default_args::run_all_before(extra, call)
     }
 }

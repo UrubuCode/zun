@@ -296,10 +296,8 @@ fn default_parameter_type_is_checked() {
 }
 
 #[test]
-fn required_parameter_cannot_follow_default_parameter() {
-    let msg =
-        first_error("function f(first: number = 1.0, second: number): number { return second; }");
-    assert!(msg.contains("follow a default parameter"), "{msg}");
+fn a_parameter_may_follow_a_default_parameter() {
+    check_ok("function f(first: number = 1.0, second: number): number { return second; }");
 }
 
 #[test]

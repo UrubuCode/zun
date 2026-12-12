@@ -125,7 +125,7 @@ impl<'a> Interp<'a> {
         let array = zun_gc::with_current_heap_mut(|heap| {
             let array = heap.alloc_array(rest.len());
             for (index, value) in rest.iter().enumerate() {
-                if let Some(any) = value.box_any(heap) {
+                if let Some(any) = value.box_any_cell(heap) {
                     let _ = heap.array_set(array, index, any);
                 }
             }

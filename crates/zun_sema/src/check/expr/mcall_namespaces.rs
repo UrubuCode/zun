@@ -677,19 +677,17 @@ impl Checker<'_> {
                         span,
                     });
                 }
-                // JS ignores surplus arguments: they are type-checked and dropped.
+                // JS evaluates surplus arguments and ignores them.
                 if args.len() >= param_tys.len().saturating_sub(optional_count) {
-                    let mut checked = Vec::with_capacity(param_tys.len());
-                    for extra in args.iter().skip(param_tys.len()) {
-                        let _ = self.check_expr(cx, extra);
-                    }
-                    for (arg, &expected) in args.iter().zip(&param_tys) {
-                        let mut value = self.check_expr(cx, arg);
+                    let mut checked: Vec<hir::Expr> =
+                        args.iter().map(|arg| self.check_expr(cx, arg)).collect();
+                    let extra = self.drop_extra_args(cx, &mut checked, param_tys.len());
+                    for (value, &expected) in checked.iter_mut().zip(&param_tys) {
                         // The only argument-checking site that
                         // skipped this, so a bare literal failed
                         // here while the identical argument was
                         // accepted through every other call shape.
-                        coerce_numeric_literal(&mut value, expected);
+                        coerce_numeric_literal(value, expected);
                         if !expected.is_error()
                             && !value.ty.is_error()
                             && !self.is_assignable(value.ty, expected)
@@ -699,7 +697,6 @@ impl Checker<'_> {
                                 format!("argument type {:?} does not match {expected:?}", value.ty),
                             );
                         }
-                        checked.push(value);
                     }
                     // Omitted optional arguments are null sentinels;
                     // the callee prologue materialises the defaults.
@@ -721,16 +718,18 @@ impl Checker<'_> {
                         checked.insert(0, self.realm_descriptor_expr(token, span));
                     }
                     if self.signatures[func as usize].is_generator {
-                        return Some(self.generator_method_call(func, checked, span));
+                        let call = self.generator_method_call(func, checked, span);
+                        return Some(default_args::run_all_before(extra, call));
                     }
-                    return Some(hir::Expr {
+                    let call = hir::Expr {
                         kind: hir::ExprKind::StaticCall {
                             func,
                             args: checked,
                         },
                         ty: return_ty,
                         span,
-                    });
+                    };
+                    return Some(default_args::run_all_before(extra, call));
                 }
             }
         }

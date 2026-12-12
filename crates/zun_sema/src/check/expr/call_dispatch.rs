@@ -48,6 +48,11 @@ impl Checker<'_> {
         };
         let actual_argc = args.len();
         let rest_index = sig.rest_param;
+        let extra = if rest_index.is_none() {
+            self.drop_extra_args(cx, &mut args, param_tys.len())
+        } else {
+            Vec::new()
+        };
         if let Some(rest_index) = rest_index {
             let rest_required = rest_index.saturating_sub(optional_count);
             if args.len() < rest_required {
@@ -139,7 +144,7 @@ impl Checker<'_> {
             // The declared `this` receiver of a direct call is `undefined`.
             args.insert(0, default_args::missing_arg(Ty::Any, span));
         }
-        hir::Expr {
+        let call = hir::Expr {
             kind: if rest_index.is_some() {
                 hir::ExprKind::CallRest { func, args }
             } else {
@@ -147,7 +152,8 @@ impl Checker<'_> {
             },
             ty: return_ty,
             span,
-        }
+        };
+        default_args::run_all_before(extra, call)
     }
 
     /// An undeclared callee name: `undefined()` is a run-time TypeError and any

@@ -231,6 +231,7 @@ impl Checker<'_> {
                     && self.block_returns_only_this(&m.body);
                 let return_ty = match &m.return_type {
                     Some(t) => self.resolve_annotation(t),
+                    None if m.is_async && !m.is_generator => Ty::Promise,
                     None => {
                         if fluent && self.native_base_of(class_idx as u32).is_none() {
                             Ty::Instance(class_idx as u32)
@@ -361,6 +362,7 @@ impl Checker<'_> {
                 }
                 let return_ty = match &sm.function.return_type {
                     Some(t) => self.resolve_annotation(t),
+                    None if sm.function.is_async && !sm.function.is_generator => Ty::Promise,
                     None => {
                         if block_returns_value(&sm.function.body) {
                             Ty::Any

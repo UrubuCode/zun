@@ -201,6 +201,22 @@ impl Checker<'_> {
                 e
             }
         });
+        // `return g();` in a `: void` function: evaluated, then nothing is
+        // returned (the method has no result slot).
+        if cx.return_ty == Ty::Void {
+            if let Some(value) = value {
+                return hir::Stmt::Group(vec![
+                    hir::Stmt::Expr(value),
+                    self.check_return_stmt(
+                        cx,
+                        &ast::Stmt::Return {
+                            value: None,
+                            span: *span,
+                        },
+                    ),
+                ]);
+            }
+        }
         let value = if value.is_none() && cx.return_ty == Ty::Any {
             Some(self.check_expr(
                 cx,

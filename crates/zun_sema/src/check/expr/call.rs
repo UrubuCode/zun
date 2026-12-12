@@ -908,9 +908,8 @@ impl Checker<'_> {
                     span,
                 };
             }
-            if args.len() < param_tys.len().saturating_sub(optional_count)
-                || args.len() > param_tys.len()
-            {
+            let extra = self.drop_extra_args(cx, &mut args, param_tys.len());
+            if args.len() < param_tys.len().saturating_sub(optional_count) {
                 self.error(
                     span,
                     format!(
@@ -948,7 +947,7 @@ impl Checker<'_> {
             if hidden == 1 {
                 args.insert(0, default_args::missing_arg(Ty::Any, span));
             }
-            return hir::Expr {
+            let call = hir::Expr {
                 kind: hir::ExprKind::IndirectCall {
                     callee: Box::new(callee),
                     args,
@@ -957,6 +956,7 @@ impl Checker<'_> {
                 ty: return_ty,
                 span,
             };
+            return default_args::run_all_before(extra, call);
         }
         // A dynamic (`any`) callee is invoked through the counted
         // dynamic-call form, which accepts any argument count.
