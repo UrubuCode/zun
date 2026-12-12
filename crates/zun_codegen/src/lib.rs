@@ -170,9 +170,20 @@ pub struct BridgeConfig {
     /// is the native's id; operands and the result travel in `buffer` (see
     /// `any_abi::builtin_arg_word`); a throw is left pending.
     pub call_builtin: *const u8,
+    /// `extern "C" zun_jit_foreign_access(op, rid, args_ptr, argc, caller_sp, caller_fp) -> u64`:
+    /// a typed access to an object its class does not describe, done by name ([`FOREIGN_LOAD`],
+    /// [`FOREIGN_STORE`], [`FOREIGN_CALL`]). `args_ptr` holds the packed operands, the object
+    /// first; the result is packed for the field's or the method's kind.
+    pub foreign_access: *const u8,
     /// Address of the per-thread pending-exception slot the JIT loads after calls.
     pub pending_slot_addr: u64,
 }
+
+/// `foreign_access` operations: read a field, write one (rid is the field's), call a method
+/// (rid is the static callee's).
+pub const FOREIGN_LOAD: i64 = 0;
+pub const FOREIGN_STORE: i64 = 1;
+pub const FOREIGN_CALL: i64 = 2;
 
 /// The resume value an OSR loop returns when it exits by throwing (a null
 /// dereference left the exception pending): not a valid pc, so the interpreter
@@ -831,6 +842,7 @@ impl Jit {
             builder.symbol("zun_jit_null_deref", bridge.null_deref);
             builder.symbol("zun_jit_dyn_access", bridge.dyn_access);
             builder.symbol("zun_jit_call_builtin", bridge.call_builtin);
+            builder.symbol("zun_jit_foreign_access", bridge.foreign_access);
         }
         let module = JITModule::new(builder);
 
@@ -869,9 +881,20 @@ impl Jit {
         // padded to the module-wide slot count so a receiver whose own vtable is
         // shorter still reads a null entry instead of the next table's memory.
         let slots = types.virtual_slot_count();
+        let depths = (1..=types.len() as u32)
+            .map(|type_rid| translate::lineage(zm, type_rid).len())
+            .max()
+            .unwrap_or(0);
         let virtual_tables: Vec<Box<[u64]>> = (1..=types.len() as u32)
             .map(|type_rid| {
-                let mut table = vec![0u64; slots * 2];
+                // After the slots, the class's ancestors from the root down, itself
+                // last: an instance of `C` is one whose table holds `C` at the depth
+                // of `C` (see `translate/layout.rs`).
+                let mut table = vec![0u64; slots * 2 + depths];
+                let lineage = translate::lineage(zm, type_rid);
+                for (entry, &ancestor) in table[slots * 2..].iter_mut().zip(&lineage) {
+                    *entry = u64::from(ancestor);
+                }
                 if let Some(ty) = types.get(type_rid) {
                     for (slot, &rid) in ty.vtable.iter().enumerate().take(slots) {
                         table[slots + slot] = u64::from(rid);

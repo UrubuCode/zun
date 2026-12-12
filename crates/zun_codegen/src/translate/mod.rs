@@ -17,6 +17,7 @@ mod calls;
 mod deopt;
 mod dynamic;
 mod exceptions;
+mod layout;
 mod objects;
 mod strings;
 
@@ -36,6 +37,7 @@ use zun_il::{decode_all, JitKind, NumKind, Opcode, Operand};
 use zun_module::{read_body, MethodBody, Module as ZmModule};
 use zun_types::TypeSystem;
 use any::{AnyConst, ImportKey};
+pub(crate) use layout::lineage;
 use objects::{
     field_token_rid, require_reference_agreement, require_reference_receiver, NullDeref,
 };
@@ -1132,11 +1134,44 @@ impl Translator<'_> {
                         index_of_offset,
                     )?;
                     let off = zun_core::field_offset(slot) as i32;
-                    let raw = self
-                        .builder
-                        .ins()
-                        .load(types::I64, MemFlags::trusted(), ptr, off);
-                    let v = crate::shim::unpack_arg(&mut self.builder, raw, kind);
+                    // `this` was checked where the method was entered.
+                    let receiver_known = self.is_instance_method()
+                        && i > 0
+                        && instrs[i - 1].opcode == Opcode::LoadLocal
+                        && instrs[i - 1].operand == Operand::Local(0);
+                    let owner = self
+                        .field_owner(field_rid)
+                        .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object && !receiver_known);
+                    let v = if let Some(owner) = owner {
+                        let (typed, foreign) = self.branch_on_layout(ptr, owner);
+                        let join = self.builder.create_block();
+                        let v = self.builder.append_block_param(join, clif_ty(kind));
+                        self.builder.switch_to_block(foreign);
+                        let named = self.emit_foreign_access(
+                            crate::FOREIGN_LOAD,
+                            field_rid,
+                            &[(ptr, ptr_kind)],
+                            Some(kind),
+                        )?;
+                        let mut after = stack.to_vec();
+                        self.route_pending_check(
+                            &mut block_sigs,
+                            &mut after,
+                            offset_of_index[i],
+                            index_of_offset,
+                            true,
+                        )?;
+                        self.builder.ins().jump(join, &[BlockArg::from(named[0])]);
+                        self.builder.switch_to_block(typed);
+                        let raw = self.builder.ins().load(types::I64, MemFlags::trusted(), ptr, off);
+                        let loaded = crate::shim::unpack_arg(&mut self.builder, raw, kind);
+                        self.builder.ins().jump(join, &[BlockArg::from(loaded)]);
+                        self.builder.switch_to_block(join);
+                        v
+                    } else {
+                        let raw = self.builder.ins().load(types::I64, MemFlags::trusted(), ptr, off);
+                        crate::shim::unpack_arg(&mut self.builder, raw, kind)
+                    };
                     if kind == JitKind::Object {
                         self.builder.declare_value_needs_stack_map(v);
                     }
@@ -1157,6 +1192,34 @@ impl Translator<'_> {
                         offset_of_index[i],
                         index_of_offset,
                     )?;
+                    let owner = self
+                        .field_owner(field_rid)
+                        .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object);
+                    let join = match owner {
+                        None => None,
+                        Some(owner) => {
+                            let (typed, foreign) = self.branch_on_layout(ptr, owner);
+                            let join = self.builder.create_block();
+                            self.builder.switch_to_block(foreign);
+                            self.emit_foreign_access(
+                                crate::FOREIGN_STORE,
+                                field_rid,
+                                &[(ptr, ptr_kind), (val, kind)],
+                                None,
+                            )?;
+                            let mut after = stack.to_vec();
+                            self.route_pending_check(
+                                &mut block_sigs,
+                                &mut after,
+                                offset_of_index[i],
+                                index_of_offset,
+                                true,
+                            )?;
+                            self.builder.ins().jump(join, &[]);
+                            self.builder.switch_to_block(typed);
+                            Some(join)
+                        }
+                    };
                     // An array field is a managed reference like an object field: it
                     // takes the host store, which runs the generational write barrier.
                     if matches!(kind, JitKind::Object | JitKind::Array) {
@@ -1169,6 +1232,10 @@ impl Translator<'_> {
                         let raw = crate::shim::pack_result(&mut self.builder, val, kind);
                         let off = zun_core::field_offset(slot) as i32;
                         self.builder.ins().store(MemFlags::trusted(), raw, ptr, off);
+                    }
+                    if let Some(join) = join {
+                        self.builder.ins().jump(join, &[]);
+                        self.builder.switch_to_block(join);
                     }
                     stack.push((val, kind)); // stfld leaves the stored value
                 }

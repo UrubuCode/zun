@@ -91,6 +91,36 @@ impl Translator<'_> {
                 index_of_offset,
             )?;
             let slot = self.types.virtual_slot(rid).ok_or("virtual method slot")?;
+            let owner = self
+                .method_owner(rid)
+                .filter(|_| self.bridge_enabled && receiver_kind == Some(JitKind::Object));
+            let checked = match owner {
+                None => None,
+                Some(owner) => {
+                    let return_kind = callee
+                        .returns_value
+                        .then(|| JitKind::from_byte(callee.return_kind));
+                    let (typed, foreign) = self.branch_on_layout(receiver, owner);
+                    let join = self.builder.create_block();
+                    match return_kind {
+                        None => {}
+                        Some(JitKind::Other) => {
+                            self.builder.append_block_param(join, types::I64);
+                            self.builder.append_block_param(join, types::I64);
+                        }
+                        Some(kind) => {
+                            self.builder.append_block_param(join, clif_ty(kind));
+                        }
+                    }
+                    self.builder.switch_to_block(foreign);
+                    let named =
+                        self.emit_foreign_access(crate::FOREIGN_CALL, rid, &arg_values, return_kind)?;
+                    let named: Vec<_> = named.into_iter().map(BlockArg::from).collect();
+                    self.builder.ins().jump(join, &named);
+                    self.builder.switch_to_block(typed);
+                    Some(join)
+                }
+            };
             let type_rid = self
                 .builder
                 .ins()
@@ -127,7 +157,7 @@ impl Translator<'_> {
                 }
             }
             let sig_ref = self.vtable_sig_ref(rid, &callee);
-            if !self.bridge_enabled {
+            let results = if !self.bridge_enabled {
                 let inst = self
                     .builder
                     .ins()
@@ -183,6 +213,15 @@ impl Translator<'_> {
                 self.builder.switch_to_block(join);
                 self.builder.seal_block(join);
                 self.builder.block_params(join).to_vec()
+            };
+            match checked {
+                None => results,
+                Some(join) => {
+                    let results: Vec<_> = results.into_iter().map(BlockArg::from).collect();
+                    self.builder.ins().jump(join, &results);
+                    self.builder.switch_to_block(join);
+                    self.builder.block_params(join).to_vec()
+                }
             }
         } else {
             let fid = *self
@@ -458,7 +497,7 @@ impl Translator<'_> {
     /// words when the callee returns an `any`. Returns the buffer address and the
     /// number of argument words. The buffer is in no stack map: the host consumes
     /// it before anything can collect, and the caller keeps using its SSA values.
-    fn pack_bridge_args(
+    pub(crate) fn pack_bridge_args(
         &mut self,
         arg_values: &[Slot],
         return_kind: Option<JitKind>,

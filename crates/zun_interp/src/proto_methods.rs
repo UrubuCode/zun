@@ -103,6 +103,16 @@ impl Interp<'_> {
         })
     }
 
+    /// Whether a method is one of class `Array`, which arrays run directly.
+    pub(crate) fn is_array_method(&self, method_rid: u32) -> bool {
+        let owner = self.owners().1.get(method_rid as usize).copied().unwrap_or(0);
+        self.module
+            .tables
+            .type_defs
+            .get((owner as usize).wrapping_sub(1))
+            .is_some_and(|def| self.module.strings.get(def.name) == "Array")
+    }
+
     /// Whether a method is about to run on an object its class does not
     /// describe (`C.prototype.m.call(other)`). Compiled code reads fields by
     /// position, so such a call has to be interpreted, where every field access

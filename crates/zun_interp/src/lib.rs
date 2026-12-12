@@ -1888,8 +1888,7 @@ impl Interp<'_> {
                     // expando. `instance_class_prototype` draws the same line.
                     // An instance of another class keeps other fields, or none,
                     // in these slots: it is read by name as well.
-                    let foreign =
-                        obj.has_typed_layout() && !self.private_field_brand_ok(token.rid(), obj);
+                    let foreign = !self.private_field_brand_ok(token.rid(), obj);
                     let loaded = zun_gc::with_current_heap(|h| {
                         if foreign || (h.is_dynamic_object(obj) && !h.is_instance_bag(obj)) {
                             None
@@ -1989,7 +1988,10 @@ impl Interp<'_> {
                     let dynamic_target = zun_gc::with_current_heap(|h| {
                         h.is_dynamic_object(obj) && !h.is_instance_bag(obj)
                     });
-                    if obj.has_typed_layout() && !self.private_field_brand_ok(token.rid(), obj) {
+                    let plain = zun_gc::with_current_heap(|h| {
+                        h.is_dynamic_object(obj) && !h.is_instance_bag(obj)
+                    });
+                    if !plain && !self.private_field_brand_ok(token.rid(), obj) {
                         // An instance of another class: its own field or setter
                         // of that name, else a new property of it.
                         let Some(name) = self.public_field_name(token) else {
@@ -2006,7 +2008,11 @@ impl Interp<'_> {
                                 let boxed = zun_gc::with_current_heap_mut(|h| value.box_any_cell(h))
                                     .unwrap_or_else(zun_core::Any::void);
                                 zun_gc::with_current_heap_mut(|h| {
-                                    h.ensure_instance_bag(obj);
+                                    if obj.has_typed_layout() {
+                                        h.ensure_instance_bag(obj);
+                                    } else {
+                                        h.ensure_dynamic_entry(obj);
+                                    }
                                     h.dynamic_set(obj, &name, boxed);
                                 });
                             }
@@ -2069,8 +2075,9 @@ impl Interp<'_> {
                     // to consult for virtual dispatch.
                     let primitive_receiver =
                         matches!(args.first(), Some(Value::Str(_) | Value::Float(_, _)))
-                            || matches!(args.first(), Some(Value::Object(object))
-                            if zun_gc::with_current_heap(|heap| heap.array_len(*object).is_some()));
+                            || (self.is_array_method(token.rid())
+                                && matches!(args.first(), Some(Value::Object(object))
+                            if zun_gc::with_current_heap(|heap| heap.array_len(*object).is_some())));
                     // `null.m()` is a TypeError at the call, as in node; a null receiver has
                     // no header to dispatch on.
                     if matches!(args.first(), Some(Value::Null | Value::Void)) {

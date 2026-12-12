@@ -103,6 +103,7 @@ fn bridge() -> BridgeConfig {
         null_deref: host_unused as *const u8,
         dyn_access: host_unused as *const u8,
         call_builtin: host_call_builtin as *const u8,
+        foreign_access: host_unused as *const u8,
         pending_slot_addr: PENDING.as_ptr() as u64,
     }
 }

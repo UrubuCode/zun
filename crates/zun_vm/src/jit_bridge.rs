@@ -291,6 +291,7 @@ pub(crate) fn bridge_config() -> zun_codegen::BridgeConfig {
         null_deref: zun_jit_null_deref as *const u8,
         dyn_access: zun_jit_dyn_access as *const u8,
         call_builtin: zun_jit_call_builtin as *const u8,
+        foreign_access: zun_jit_foreign_access as *const u8,
         pending_slot_addr: pending_slot_addr(),
     }
 }
@@ -700,6 +701,139 @@ pub(crate) extern "C" fn zun_jit_dyn_access(
         }
         Err(RunError::Thrown(value)) => park_thrown(value),
         Err(other) => park_fault(other),
+    }
+}
+
+/// The `extern "C"` entry JIT code calls for a field access or a method call on an
+/// object the static class does not describe (see `zun_codegen::translate::layout`):
+/// an instance of another class or a plain object that came through an `any`. The
+/// interpreter does it by name. What comes back is converted to the kind the
+/// compiled code holds, since a machine slot has no room for anything else.
+pub(crate) extern "C" fn zun_jit_foreign_access(
+    op: i64,
+    rid: i64,
+    args_ptr: *const u64,
+    argc: i64,
+    caller_sp: usize,
+    caller_fp: usize,
+) -> u64 {
+    let _frame = unsafe { zun_gc::SuspendedFrameScope::enter_at_call(caller_sp, caller_fp) };
+    let context = BRIDGE_CONTEXT
+        .with(|cell| *cell.borrow())
+        .expect("bridge context must be installed before bridged code runs");
+    let module = unsafe { &*context.module };
+    let loader = context.loader.map(|loader| unsafe { &*loader });
+    let output = unsafe { &mut *context.output };
+    // SAFETY: the compiled caller passes `argc` packed words (at least the object).
+    let words = unsafe { std::slice::from_raw_parts(args_ptr, argc as usize) };
+    let rid = rid as u32;
+    let heap = || zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
+    let (answer, kind) = if op == zun_codegen::FOREIGN_CALL {
+        let method = &module.tables.method_defs[rid as usize - 1];
+        let body = read_body(&module.code, method.body_offset).expect("a verified body");
+        let kinds: Vec<JitKind> = body.local_kinds[..body.param_count as usize]
+            .iter()
+            .map(|&byte| JitKind::from_byte(byte))
+            .collect();
+        let mut args = unpack_words(words, &kinds, unsafe { &*heap() });
+        let name = module.strings.get(method.name);
+        args.insert(1, Value::Str(name.into()));
+        let native = format!("dynamicCall{}", args.len() - 2);
+        let answer = match zun_natives::resolve("collections", &native) {
+            Some((id, _)) => zun_interp::builtin_call(module, loader, output, id, args),
+            None => Err(RunError::Malformed(format!("no dynamic call of `{name}`"))),
+        };
+        (answer, body.returns_value.then(|| JitKind::from_byte(body.return_kind)))
+    } else {
+        let field = &module.tables.field_defs[rid as usize - 1];
+        let kind = JitKind::from_byte(field.kind);
+        let store = op == zun_codegen::FOREIGN_STORE;
+        let kinds: &[JitKind] = if store { &[JitKind::Object, kind] } else { &[JitKind::Object] };
+        let mut args = unpack_words(words, kinds, unsafe { &*heap() });
+        let value = store.then(|| args.pop()).flatten();
+        let receiver = args.pop().unwrap_or(Value::Void);
+        let access = if store {
+            zun_interp::DynamicAccess::Store
+        } else {
+            zun_interp::DynamicAccess::Load
+        };
+        let answer = if module.strings.get(field.name).starts_with('#') {
+            Err(RunError::Native(
+                "TypeError: Cannot access a private member of an object whose class did not declare it"
+                    .into(),
+            ))
+        } else {
+            let name = field.name.0;
+            zun_interp::dynamic_member_access(module, loader, output, access, name, receiver, value)
+        };
+        (answer, (!store).then_some(kind))
+    };
+    match (answer, kind) {
+        (Ok(_), None) => 0,
+        (Ok(value), Some(JitKind::Other)) => {
+            write_result_carrier(args_ptr, argc, Some(pack_any(&value, unsafe { &mut *heap() })));
+            0
+        }
+        (Ok(value), Some(kind)) => {
+            let value = slot_value(value, kind);
+            pack_value(&value, kind, unsafe { &mut *heap() })
+        }
+        (Err(RunError::Thrown(value)), _) => {
+            park_thrown(value);
+            0
+        }
+        (Err(other), _) => {
+            park_fault(other);
+            0
+        }
+    }
+}
+
+/// `value` as one a slot of `kind` can hold: converted for a number, a string or a
+/// boolean, and `null` for a reference of another sort.
+fn slot_value(value: Value, kind: JitKind) -> Value {
+    let value = match value {
+        Value::Any(any) => zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))
+            .unwrap_or(Value::Void),
+        other => other,
+    };
+    let number = |value: &Value| match value {
+        Value::Float(n, _) => *n,
+        Value::Int(n, _) => *n as f64,
+        Value::Bool(flag) => f64::from(u8::from(*flag)),
+        Value::Null => 0.0,
+        Value::Str(text) => zun_core::js_string_to_number(text),
+        _ => f64::NAN,
+    };
+    match kind {
+        JitKind::Num(zun_il::NumKind::F64 | zun_il::NumKind::F32) => {
+            Value::Float(number(&value), zun_il::NumKind::F64)
+        },
+        JitKind::Num(int) => Value::Int(number(&value) as i64, int),
+        JitKind::Bool => Value::Bool(match &value {
+            Value::Bool(flag) => *flag,
+            Value::Void | Value::Null => false,
+            Value::Str(text) => !text.is_empty(),
+            Value::Object(_) | Value::Function(_) => true,
+            other => number(other) != 0.0 && !number(other).is_nan(),
+        }),
+        JitKind::String => match value {
+            Value::Str(text) => Value::Str(text),
+            other => Value::Str(other.display().into()),
+        },
+        JitKind::Object => match value {
+            Value::Object(object) => Value::Object(object),
+            _ => Value::Null,
+        },
+        JitKind::Array => match value {
+            Value::Object(object)
+                if zun_gc::with_current_heap(|heap| heap.array_len(object).is_some()) =>
+            {
+                Value::Object(object)
+            }
+            _ => Value::Null,
+        },
+        JitKind::Function | JitKind::Other => Value::Void,
     }
 }
 
