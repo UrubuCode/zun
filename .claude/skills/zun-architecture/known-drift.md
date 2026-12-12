@@ -3298,3 +3298,49 @@ and this is older drift, not a regression.
 stale, or the bridged relaxation admits a consumer it should not. The two have
 opposite fixes — one deletes the test, the other restores a refusal — so it must
 not be "fixed" by editing the assertion until which one is true is established.
+
+## `seal_all_blocks` at the end, against the stated invariant
+
+`CLAUDE.md` says: "Seal every block exactly once; loop headers are sealed only
+after the back-edge." The translator instead calls `self.builder.seal_all_blocks()`
+once at the very end (`crates/zun_codegen/src/translate/mod.rs:1241`). Sealing
+late is not *incorrect* -- `cranelift-frontend` tolerates it -- but it is not what
+the invariant says, and it has a measurable consequence.
+
+Found by a design analysis of the 0.48 ns residue in `8dbced47` (read line by
+line, not probed): because the header is sealed in creation order, a reference or
+`any` local read inside the region gets a header block parameter, and the
+back-edge lookup then lands in a still-unsealed body block and keeps it. The
+result is a redundant `h = phi(entry, h)`. `remove_constant_phis` would delete it,
+but the safepoint spiller runs first, inside `finalize`, and the GC-rooted `obj`
+word is live across the back-edge poll's cold call because branch arguments count
+as live. So the loop executes a `stack_store` at the top of the header and a
+`stack_load` before the back-edge: a loop-carried recurrence through memory beside
+the `addsd` chains.
+
+**Measured, attribution not:** the floor row is 1.34-1.40 ns with an `any` bound
+and 0.85-0.92 ns with a `number` bound, both reaching 171 refused loops. The
+~0.48 ns gap is consistent with store-to-load forwarding (5-6 cycles) against a
+4-cycle `addsd` recurrence, but no CLIF was dumped and no counter was read, so
+the gap is not yet *shown* to be this. On a core with memory renaming the
+attribution would be wrong.
+
+**Two cheap checks before anyone acts on it:** dump `ctx.func.display()` for the
+floor region and look for `stack_store` at the header top and `stack_load` before
+the back-edge jump; and, for measurement only, disable the
+`declare_value_needs_stack_map` at `mod.rs:217` and re-run the floor row alone.
+
+**Two candidate fixes, neither attempted.** Narrow: in region mode, for a slot
+`RegionLocalUse` reports as never written, have `LoadLocal`, `load_any_local` and
+`store_osr_locals` use the entry-block values directly instead of SSA variables --
+semantically identical, since the region contains no `def_var` for it, and the
+entry values are already declared rooted. Principled: seal each block as the walk
+passes its last predecessor, which is what the invariant actually asks for, covers
+whole-method translations too, and is riskier because every predecessor must be
+known exactly. Either needs the equivalence suite under `ZUN_GC_STRESS`.
+
+**Deliberately not done now.** It is worth at most 0.48 ns per iteration on loops
+that read a reference or `any` local -- 1.5x at the floor, under 1% of a median
+41x row -- while 171 loops are still refused and a refused loop costs ~210 ns per
+iteration. Recorded so it is not rediscovered, and so the invariant's violation is
+written down next to its cost.
