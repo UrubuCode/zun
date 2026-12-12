@@ -9,13 +9,6 @@ impl<'a> Interp<'a> {
     pub(super) fn col_generator(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
             "generatorIteratorNew" => {
-                if let Some(method_rid) = args.first().and_then(|value| match value {
-                    Value::Int(value, _) => Some(*value as u32),
-                    Value::Float(value, _) => Some(*value as u32),
-                    _ => None,
-                }) {
-                    return self.create_generator(method_rid, &[]);
-                }
                 // A string (typed or boxed in `any`) iterates by code point.
                 let first_concrete = match args.first().ok_or(RunError::BadToken)? {
                     Value::Any(any) => {

@@ -181,7 +181,20 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         if let [ast::Expr::Spread { expr, .. }] = args {
-            return self.math_apply_expr(cx, method, expr, span);
+            // The spread iterates its operand (a Set, a generator) or throws;
+            // `mathApply` reads an array, which a local typed as one already is.
+            let is_array = matches!(expr.as_ref(), ast::Expr::Ident(name)
+                if cx.lookup(self.text(name)).is_some_and(|slot| {
+                    cx.locals[slot as usize] == Ty::Array
+                }));
+            if is_array {
+                return self.math_apply_expr(cx, method, expr, span);
+            }
+            let source = &ast::Expr::ArrayLiteral {
+                elements: vec![ast::ArrayElement::Spread(expr.as_ref().clone())],
+                span,
+            };
+            return self.math_apply_expr(cx, method, source, span);
         }
         // `Math.min`/`max`/`hypot` are variadic: fold the 2-arg native left to
         // right (`f(a,b,c)` → `f(f(a,b),c)`). 0 args give the identity.
