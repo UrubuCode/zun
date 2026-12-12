@@ -3,6 +3,35 @@ use crate::hir;
 use zun_syntax::ast;
 
 impl<'a> Checker<'a> {
+    /// The source position `rest[0]` stands for when deciding which classes
+    /// were declared above it. A hoisted declaration (a reassigned top-level
+    /// function, or a nested `var`) runs at the head of the module but keeps
+    /// the span of where it was written, so it stands for the earliest
+    /// statement still to come. Taking its own span ran the static initializers
+    /// of every class above that point before the `const`s they read.
+    fn flush_position(rest: &[ast::Stmt]) -> Option<u32> {
+        let own = Self::stmt_start(&rest[0])?;
+        let hoistable = matches!(
+            &rest[0],
+            ast::Stmt::Let {
+                init: ast::Expr::Function(_)
+                    | ast::Expr::Unary {
+                        op: ast::UnaryOp::Void,
+                        ..
+                    },
+                ..
+            }
+        );
+        if !hoistable {
+            return Some(own);
+        }
+        rest[1..]
+            .iter()
+            .filter_map(Self::stmt_start)
+            .chain([own])
+            .min()
+    }
+
     pub(super) fn check_block(
         &mut self,
         cx: &mut FunctionCx,
@@ -45,12 +74,12 @@ impl<'a> Checker<'a> {
             .collect();
         cx.pending_lexical.push((cx.scopes.len() - 1, lexical));
         let mut stmts: Vec<hir::Stmt> = Vec::with_capacity(block.statements.len());
-        for statement in &block.statements {
+        for (index, statement) in block.statements.iter().enumerate() {
             // Static initializers of classes declared above this statement run
             // here, in declaration order, with the module bindings in scope.
             if cx.is_module_scope && cx.scopes.len() == 2 && !self.pending_static_classes.is_empty()
             {
-                if let Some(start) = Self::stmt_start(statement) {
+                if let Some(start) = Self::flush_position(&block.statements[index..]) {
                     while let Some(&class_idx) = self.pending_static_classes.front() {
                         if self.classes[class_idx as usize].span_start >= start {
                             break;
