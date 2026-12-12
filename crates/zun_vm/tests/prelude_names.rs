@@ -79,7 +79,8 @@ fn a_class_hides_the_prelude_class() {
 
 #[test]
 fn a_class_named_like_an_intrinsic_is_refused() {
-    for name in LOWERED_BY_NAME {
+    // `class Array` is how a program adds methods to arrays.
+    for name in LOWERED_BY_NAME.into_iter().filter(|name| *name != "Array") {
         let src = zun_prelude::with_prelude(&format!("class {name} {{ zz = 4; }}"));
         let mut diags = Vec::new();
         let ast = zun_syntax::oxc::parse_subset(&src, true).expect("parses");
