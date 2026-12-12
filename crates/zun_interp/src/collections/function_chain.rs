@@ -111,10 +111,18 @@ impl<'a> Interp<'a> {
                 return Ok(Some(Value::Any(found)));
             }
         }
-        if !linked {
-            return Ok(None);
+        let rooted =
+            zun_gc::with_current_heap(|heap| super::inherits_object_prototype(heap, object));
+        let found = if linked {
+            self.prototype_chain_get(object, "constructor")?
+        } else {
+            None
+        };
+        // Past an explicit `null` there is no `Object.prototype.constructor`.
+        if found.is_none() && !rooted {
+            return Ok(Some(Value::Void));
         }
-        self.prototype_chain_get(object, "constructor")
+        Ok(found)
     }
 
     /// An accessor `name` an ordinary object inherits through its explicit

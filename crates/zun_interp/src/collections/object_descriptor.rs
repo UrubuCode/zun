@@ -1643,8 +1643,10 @@ impl<'a> Interp<'a> {
                     // class prototype is on its chain.
                     Some(obj) => {
                         self.types.is_assignable(obj.typedef_rid(), class_rid)
-                            || zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj))
-                                && {
+                            // A proxy answers through its `getPrototypeOf`.
+                            || zun_gc::with_current_heap(|heap| {
+                                heap.is_dynamic_object(obj) || heap.proxy_target(obj).is_some()
+                            }) && {
                                     let target = self.class_prototype_object(class_rid);
                                     self.proto_chain_contains(obj, target)?
                                 }

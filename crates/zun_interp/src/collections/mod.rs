@@ -1067,6 +1067,24 @@ pub(crate) fn array_join_text(obj: zun_gc::Obj) -> Option<String> {
     })
 }
 
+/// Whether the prototype chain of an ordinary object reaches
+/// `Object.prototype`. The link is implicit (`None`) on a plain object and an
+/// explicit `null` ends the chain (`Object.create(null)`), so nothing found
+/// past such an end may come from `Object.prototype`.
+pub(crate) fn inherits_object_prototype(heap: &zun_gc::Heap, start: zun_gc::Obj) -> bool {
+    let mut current = start;
+    for _ in 0..1024 {
+        let Some(link) = heap.dynamic_prototype(current) else {
+            return true;
+        };
+        let Some(address) = link.as_object() else {
+            return false;
+        };
+        current = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    }
+    true
+}
+
 /// EscapeRegExpPattern: the pattern text as it reads between two slashes. A
 /// `/` outside a character class and a line terminator are escaped, and an
 /// empty pattern is `(?:)`.

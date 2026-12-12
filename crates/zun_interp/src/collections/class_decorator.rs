@@ -288,7 +288,20 @@ impl<'a> Interp<'a> {
                     Value::Str(name) => name.to_string(),
                     _ => return Err(RunError::BadToken),
                 };
-                let operand = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
+                let mut operand = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
+                // A proxy with no `getPrototypeOf` trap has its target's chain.
+                while let Value::Object(proxy) = &operand {
+                    let (target, trapped) = zun_gc::with_current_heap(|heap| {
+                        (
+                            heap.proxy_target(*proxy),
+                            heap.proxy_trap(*proxy, "getPrototypeOf").is_some(),
+                        )
+                    });
+                    match target {
+                        Some(target) if !trapped => operand = Value::Object(target),
+                        _ => break,
+                    }
+                }
                 let found = match operand {
                     Value::Function(_) => ctor == "Function" || ctor == "Object",
                     // `Buffer` is the `Uint8Array` byte view here.
@@ -312,8 +325,13 @@ impl<'a> Interp<'a> {
                             builtin_constructor_name(heap, obj).map(|name| name == ctor)
                         });
                         match direct {
+                            // Everything but a chain cut by an explicit `null`.
+                            _ if ctor == "Object" => zun_gc::with_current_heap(|heap| {
+                                !heap.is_dynamic_object(obj)
+                                    || heap.is_instance_bag(obj)
+                                    || super::inherits_object_prototype(heap, obj)
+                            }),
                             Some(true) => true,
-                            _ if ctor == "Object" => true,
                             _ => {
                                 // A user subclass of a built-in extends its
                                 // `__Builtin<Name>` wrapper base.

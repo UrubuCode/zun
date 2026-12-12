@@ -1730,6 +1730,7 @@ impl Interp<'_> {
                         heap.is_dynamic_object(object)
                             && !heap.is_instance_bag(object)
                             && heap.array_len(object).is_none()
+                            && crate::collections::inherits_object_prototype(heap, object)
                     }) =>
                 {
                     self.object_proto_method_value(object, key)
