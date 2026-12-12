@@ -24,7 +24,11 @@ impl Checker<'_> {
             && !matches!(receiver, ast::Expr::Ident(_) | ast::Expr::Field { .. } | ast::Expr::StaticField { .. } if false)
         {
             let is_namespace =
-                matches!(receiver, ast::Expr::Ident(n) if cx.lookup(self.text(n)).is_none());
+                matches!(receiver, ast::Expr::Ident(n) if cx.lookup(self.text(n)).is_none()
+                    // A module-level `const` read inside a function is a value
+                    // too, though it is not a local there.
+                    && !self.module_globals.contains(self.text(n))
+                    && !cx.captures.contains_key(self.text(n)));
             if !is_namespace {
                 let probe = self.check_expr(cx, receiver);
                 if matches!(probe.ty, Ty::Any | Ty::DynamicObject) {

@@ -97,7 +97,13 @@ impl<'a> Interp<'a> {
         crate::unwind::CALL_ARGC_MARK.with(|mark| mark.set(Some(passed)));
         let fixed = (body.param_count as usize).saturating_sub(1);
         while args.len() < fixed {
-            args.push(Value::Null);
+            // An omitted dynamic parameter reads as `undefined`; a typed one
+            // keeps the `null` sentinel its default-value prologue tests for.
+            let kind = body.local_kinds.get(args.len()).copied().unwrap_or(255);
+            args.push(match zun_il::JitKind::from_byte(kind) {
+                zun_il::JitKind::Other => Value::Void,
+                _ => Value::Null,
+            });
         }
         let rest = args.split_off(fixed);
         let array = zun_gc::with_current_heap_mut(|heap| {

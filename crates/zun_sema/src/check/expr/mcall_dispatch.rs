@@ -140,6 +140,34 @@ impl Checker<'_> {
                 };
             }
         }
+        // Any other spread (over fixed parameters, or with arguments around it)
+        // has a count known only at run time: the call is dispatched by name,
+        // with the flattened list as its arguments.
+        if !private_direct && args.iter().any(|a| matches!(a, ast::Expr::Spread { .. })) {
+            if let Some((id, _)) = zun_natives::resolve("array", "methodCallSpread") {
+                let elements = args
+                    .iter()
+                    .map(|arg| match arg {
+                        ast::Expr::Spread { expr, .. } => {
+                            ast::ArrayElement::Spread((**expr).clone())
+                        }
+                        other => ast::ArrayElement::Expr(other.clone()),
+                    })
+                    .collect();
+                let literal = ast::Expr::ArrayLiteral { elements, span };
+                let mut list = self.check_expr(cx, &literal);
+                self.box_function_array_elements(&mut list);
+                let name = Self::string_literal(mname, span);
+                return hir::Expr {
+                    kind: hir::ExprKind::CallBuiltin {
+                        id,
+                        args: vec![Self::box_to_any(receiver), Self::box_to_any(name), list],
+                    },
+                    ty: Ty::Any,
+                    span,
+                };
+            }
+        }
         let (param_tys, return_ty, optional_count, signature_name) = {
             let sig = &self.signatures[func as usize];
             (

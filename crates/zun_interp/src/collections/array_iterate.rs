@@ -609,74 +609,36 @@ impl<'a> Interp<'a> {
                     _ => return Err(RunError::BadToken),
                 };
                 let list = args.get(2).ok_or(RunError::BadToken)?.clone();
-                let Some(target) = object(&receiver) else {
-                    return Err(RunError::Native(
-                        "TypeError: Cannot read properties of undefined".into(),
-                    ));
-                };
-                let is_array = zun_gc::with_current_heap(|heap| heap.array_len(target).is_some());
-                if is_array {
+                // An array takes its argument-list natives for the two methods
+                // whose argument count matters.
+                if let Some(target) = object(&receiver) {
+                    let is_array =
+                        zun_gc::with_current_heap(|heap| heap.array_len(target).is_some());
                     let native = match method.as_str() {
-                        "slice" => "arraySliceArgs",
-                        "splice" => "arraySpliceArgs",
-                        _ => {
-                            return Err(RunError::Native(format!(
-                                "TypeError: array.{method} is not supported with spread arguments"
-                            )))
-                        }
+                        "slice" if is_array => Some("arraySliceArgs"),
+                        "splice" if is_array => Some("arraySpliceArgs"),
+                        _ => None,
                     };
-                    return self.call_managed_collection(native, &[Value::Object(target), list]);
+                    if let Some(native) = native {
+                        return self.call_managed_collection(native, &[Value::Object(target), list]);
+                    }
                 }
-                // A typed array / `ArrayBuffer` / `DataView` (a Node `Buffer`)
-                // resolves its methods by name through the view surface.
-                let is_view = zun_gc::with_current_heap(|heap| {
-                    heap.typed_array_element(target).is_some()
-                        || heap.buffer_len(target).is_some()
-                        || heap.data_view_buffer(target).is_some()
+                // Everything else is the dynamic member call `recv.method(a, b)`
+                // with the list's elements as its arguments: class instances,
+                // plain objects, views, strings and `undefined` receivers all
+                // answer exactly what the unspread call answers.
+                let list = object(&list).ok_or(RunError::BadToken)?;
+                let mut call = vec![args[0].clone(), Value::Str(method.into())];
+                zun_gc::with_current_heap(|heap| {
+                    for index in 0..heap.array_len(list).unwrap_or(0) {
+                        let element = heap
+                            .array_get(list, index)
+                            .filter(|any| !any.is_hole())
+                            .unwrap_or_else(zun_core::Any::void);
+                        call.push(Value::Any(element));
+                    }
                 });
-                if is_view {
-                    let list_obj = object(&list).ok_or(RunError::BadToken)?;
-                    let call_values: Vec<Value> = zun_gc::with_current_heap(|heap| {
-                        let len = heap.array_len(list_obj).unwrap_or(0);
-                        (0..len)
-                            .map(|i| {
-                                heap.array_get(list_obj, i)
-                                    .and_then(|any| Value::unbox_any(any, heap))
-                                    .unwrap_or(Value::Void)
-                            })
-                            .collect()
-                    });
-                    return match self.typed_view_call(target, &method, &call_values)? {
-                        Some(result) => {
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
-                                .unwrap_or_else(zun_core::Any::void);
-                            Ok(Value::Any(boxed))
-                        }
-                        None => Err(RunError::Native(format!(
-                            "TypeError: {method} is not a function"
-                        ))),
-                    };
-                }
-                let handle =
-                    zun_gc::with_current_heap(|heap| heap.dynamic_get_function(target, &method));
-                let Some(handle) = handle else {
-                    return Err(RunError::Native(format!(
-                        "TypeError: {method} is not a function"
-                    )));
-                };
-                let list_obj = object(&list).ok_or(RunError::BadToken)?;
-                let call_values: Vec<Value> = zun_gc::with_current_heap(|heap| {
-                    let len = heap.array_len(list_obj).unwrap_or(0);
-                    (0..len)
-                        .map(|i| {
-                            heap.array_get(list_obj, i)
-                                .and_then(|any| Value::unbox_any(any, heap))
-                                .unwrap_or(Value::Void)
-                        })
-                        .collect()
-                });
-                let call_args = self.with_this_arg(handle, target, call_values);
-                self.invoke_function_value(handle, call_args)
+                self.call_managed_collection("dynamicCall6", &call)
             }
             _ => Err(RunError::BadToken),
         }
