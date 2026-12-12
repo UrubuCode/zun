@@ -100,6 +100,10 @@ class Error {
     // one, `new Error()` and `new Error(undefined)` own none.
     hasMessage: boolean = false;
 
+    // `err.stack = value` replaces the captured trace by any value.
+    stackValue: any = undefined;
+    hasStack: boolean = false;
+
     constructor(message: string = "", options?: any) {
         this.message = message;
         if (__zunErrorHasCause(options)) {
@@ -146,7 +150,35 @@ class Error {
     }
 
     // `err.stack`: the JS-shaped header line followed by the captured frames.
-    get stack(): string {
+    // V8's `Error.captureStackTrace(target)`: an own, non-enumerable `stack` on
+    // any object, with the header `String(target)` would give an error.
+    static captureStackTrace(target: any, constructorOpt?: any): void {
+        if (target === null || (typeof target !== "object" && typeof target !== "function")) {
+            throw new TypeError("Invalid object passed to captureStackTrace");
+        }
+        let header = "Error";
+        if (target instanceof Error) {
+            header = target.toString();
+        } else if (target.name !== undefined && typeof target !== "function") {
+            header = String(target.name);
+        }
+        const value = header + "\n" + captureStackTrace();
+        if (target instanceof Error) {
+            target.stack = value;
+            return;
+        }
+        Object.defineProperty(target, "stack", { value, writable: true, configurable: true, enumerable: false });
+    }
+
+    set stack(value: any) {
+        this.stackValue = value;
+        this.hasStack = true;
+    }
+
+    get stack(): any {
+        if (this.hasStack) {
+            return this.stackValue;
+        }
         if (this.stackFrames == "") {
             return this.toString();
         }

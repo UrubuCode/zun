@@ -70,7 +70,13 @@ pub(crate) fn field_kind_byte(ty: Ty) -> u8 {
         // rid, never in a heap field slot, so field decoding is unchanged by the
         // concrete-function local representation above.
         Ty::Function(_) => JitKind::Other.to_byte(),
-        _ => jitkind_byte(ty),
+        // A kind with no slot encoding of its own (`Promise`, `RegExp`,
+        // `symbol`, `bigint`, ...) is carried like an `any` field, which gives
+        // back the value that was stored. `Other` slots read `undefined`.
+        _ => match jitkind_byte(ty) {
+            byte if byte == JitKind::Other.to_byte() => 14,
+            byte => byte,
+        },
     }
 }
 

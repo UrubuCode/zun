@@ -430,15 +430,18 @@ impl<'a> Interp<'a> {
                 // (`(Cls as any).m()`, `this.m()` in a static): resolved on the
                 // class or its bases.
                 if let Value::Any(desc) = &receiver_concrete {
-                    if let Some(rid) = desc
-                        .as_class_descriptor()
-                        .and_then(|t| self.user_class_rid(t))
-                    {
+                    // The realm `Error` constructors are backed by prelude
+                    // classes, whose statics they answer.
+                    if let Some((token, rid)) = desc.as_class_descriptor().and_then(|t| {
+                        let user = self.user_class_rid(t);
+                        user.map(|rid| (rid | zun_natives::USER_CLASS_FLAG, rid))
+                            .or_else(|| self.error_family_rid(t).map(|rid| (t, rid)))
+                    }) {
                         // A function a script stored on the class value under
                         // the same name shadows the declared static method; the
                         // expando call below takes it.
                         let shadowed = Self::class_expando_read_own(
-                            rid | zun_natives::USER_CLASS_FLAG,
+                            token,
                             &Value::Str(member.as_ref().into()),
                         )
                         .is_some();

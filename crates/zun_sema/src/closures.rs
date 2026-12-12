@@ -198,7 +198,23 @@ impl Checker<'_> {
             body.into_iter()
                 .flat_map(|statement| match statement {
                     hir::Stmt::Return(Some(value)) if value.ty == Ty::Void => {
-                        vec![hir::Stmt::Expr(value), hir::Stmt::Return(None)]
+                        // An async body answers a value: `undefined` here.
+                        let answer = (function.is_async || function.is_generator).then(|| {
+                            let span = value.span;
+                            Self::box_to_any(hir::Expr {
+                                kind: hir::ExprKind::Unary {
+                                    op: hir::UnaryOp::Void,
+                                    operand: Box::new(hir::Expr {
+                                        kind: hir::ExprKind::Number(0.0),
+                                        ty: Ty::F64,
+                                        span,
+                                    }),
+                                },
+                                ty: Ty::Void,
+                                span,
+                            })
+                        });
+                        vec![hir::Stmt::Expr(value), hir::Stmt::Return(answer)]
                     }
                     other => vec![other],
                 })

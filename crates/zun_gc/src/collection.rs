@@ -580,7 +580,8 @@ impl Heap {
                 arrays, buffers, data_views, typed_views,
                 array_iterators, generator_frames, generator_states, set_iterators,
                 map_iterators, dates, errors, maps, sets, weak_map_objects, weak_set_objects,
-                node_buffers, weak_ref_objects, promises, regexes, bigints, proxies
+                node_buffers, weak_ref_objects, promises, regexes, bigints, proxies,
+                finalization_registries
             );
         }
         let in_nursery = self.nursery_chunks.in_range(address)

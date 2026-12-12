@@ -516,6 +516,16 @@ impl Interp<'_> {
                         return Ok(ArmFlow::Continue);
                     }
                 }
+                // A static of the prelude class behind a realm `Error`
+                // constructor (`Error.captureStackTrace`).
+                if !user_class && !matches!(name.as_str(), "prototype" | "name" | "length") {
+                    if let Some(rid) = self.error_family_rid(token) {
+                        if let Ok(Some(value)) = self.class_static_read(rid, &name) {
+                            push(stack, value);
+                            return Ok(ArmFlow::Continue);
+                        }
+                    }
+                }
                 if name == "BYTES_PER_ELEMENT" && !user_class {
                     if let Some(kind) = self.typed_ctor_kind(token) {
                         push(stack, Value::Float(kind.size() as f64, zun_il::NumKind::F64));
