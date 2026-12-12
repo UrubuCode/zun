@@ -593,7 +593,7 @@ impl Interp<'_> {
         if !object.has_typed_layout()
             || self.instance_method_rid(object, &format!("get_{name}")).is_none()
             || self.instance_method_rid(object, &format!("set_{name}")).is_some()
-            || zun_gc::with_current_heap(|heap| heap.dynamic_has(object, name))
+            || zun_gc::with_current_heap(|heap| heap.dynamic_has_own(object, name))
         {
             return None;
         }

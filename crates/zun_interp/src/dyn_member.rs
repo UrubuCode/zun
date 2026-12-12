@@ -247,7 +247,7 @@ impl Interp<'_> {
         // A method replaced on the class prototype (an own property wins, below).
         if let Value::Object(obj) = &concrete {
             if !self.replaced_methods.is_empty()
-                && zun_gc::with_current_heap(|heap| !heap.dynamic_has(*obj, &name))
+                && zun_gc::with_current_heap(|heap| !heap.dynamic_has_own(*obj, &name))
             {
                 if let Some(found) = self.replaced_method(*obj, &name) {
                     push(stack, found);
