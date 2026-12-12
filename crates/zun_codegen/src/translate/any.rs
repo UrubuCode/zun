@@ -1121,4 +1121,43 @@ impl Translator<'_> {
         stack.push((index, JitKind::Num(NumKind::U64)));
         Ok(())
     }
+
+    /// `numberCoerceStrict` — the ToNumber sema emits for the `any` operand of a
+    /// numeric operator, and so for every unary `+` (desugared to `(x as any) - 0`).
+    ///
+    /// Lowered as the identity it is, and **only** where it is one: when the
+    /// operand is a carrier this region itself produced by `box.any` from a slot
+    /// of kind exactly `Num(F64)`. `op_box_any` records that pair in `any_boxed`,
+    /// so the lookup succeeding *is* the proof. The carrier's tag is then
+    /// `AnyTag::Float` by construction and the native hands the payload straight
+    /// back — which is also what Tier 0 does without a call, in
+    /// `builtins::try_inline_number_coerce`. So this emits no IR and the two
+    /// tiers run the same semantic.
+    ///
+    /// The restriction is not conservatism, it is the whole soundness argument.
+    /// ToNumber of a value that is *not* a number is a string parse, a `valueOf`
+    /// call, or a TypeError for a BigInt or a Symbol, and none of those is the
+    /// identity. An `f64`-typed slot can hold such a value in **Tier 0** — one
+    /// `as any` at a call site is enough (`(f as any)({ valueOf() { return 42 } })`
+    /// reaches a `number` parameter) — but never in Tier 1: `jit_hook::packs_into`
+    /// refuses to enter compiled code when a referenced slot's representation
+    /// disagrees with its declared kind, so a `Num(F64)` slot here is a float
+    /// register. Anything else returns `Err` and keeps the region on Tier 0, where
+    /// the native runs; `eligible::any_operand_forms_rejections` mirrors the same
+    /// shape so eligibility and this decision agree.
+    pub(crate) fn emit_number_coerce_strict(
+        &mut self,
+        stack: &mut Vec<Slot>,
+    ) -> Result<(), String> {
+        let slot = stack.pop().ok_or("numberCoerceStrict operand")?;
+        match self.any_boxed.get(&slot.0).copied() {
+            Some(inner) if inner.1 == JitKind::Num(NumKind::F64) => {
+                stack.push(inner);
+                Ok(())
+            }
+            _ => Err(
+                "numberCoerceStrict of an operand this region did not box from an f64".into(),
+            ),
+        }
+    }
 }

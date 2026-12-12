@@ -1806,6 +1806,27 @@ fn any_operand_forms_rejections(
                 ) {
                     continue;
                 }
+                // `numberCoerceStrict` is lowered as the identity it is on one
+                // shape only: a `box.any` of a value this region produces as an
+                // exact `f64`, which is what `translate::any::op_box_any` records
+                // in `any_boxed`. ToNumber of anything else is a string parse, a
+                // `valueOf` call or a TypeError, so the region stays on Tier 0 and
+                // the native runs — see `emit_number_coerce_strict` for why an
+                // `f64` slot is a float register in Tier 1 and need not be in
+                // Tier 0.
+                if shape == Some(HandLowering::NumberCoerceStrict) {
+                    let boxed_f64 = producer_of(module, instrs, i, 0).is_some_and(|p| {
+                        instrs[p].opcode == Opcode::BoxAny
+                            && producer_of(module, instrs, p, 0)
+                                .is_some_and(|q| produces_f64(module, body, instrs, q))
+                    });
+                    if !boxed_f64 {
+                        out.push(format!(
+                            "numberCoerceStrict of an operand that is not a boxed f64 at {here:#06x}"
+                        ));
+                    }
+                    continue;
+                }
                 if is_bridged_builtin(instr) {
                     // The result is an `any` whatever the native declares, so it
                     // must meet a consumer that takes one. The producer walk behind

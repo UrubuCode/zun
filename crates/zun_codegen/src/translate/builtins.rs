@@ -60,6 +60,9 @@ impl Translator<'_> {
             Some(HandLowering::ArrayIteratorNext) => return self.emit_array_iterator_next(stack),
             Some(HandLowering::TypedArrayGetAny) => return self.emit_typed_array_get_any(stack),
             Some(HandLowering::NumberToIndex) => return self.emit_number_to_index(stack),
+            Some(HandLowering::NumberCoerceStrict) => {
+                return self.emit_number_coerce_strict(stack)
+            }
             _ => {}
         }
         if shape == Some(HandLowering::MapGet) {
