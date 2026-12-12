@@ -270,9 +270,12 @@ impl<'a> Interp<'a> {
     }
 
 
-    /// Whether `target` is an unbound closure marked `@this` (it declares or
-    /// reads a receiver as its hidden first parameter).
-    pub(crate) fn handle_is_this_closure(&self, target: zun_core::FunctionHandle) -> bool {
+    /// Whether `target` is an unbound function marked `@this`: it declares or
+    /// reads a receiver as its hidden first parameter. Both a closure
+    /// (`<closure@N@this>`) and a declaration (`name@this`) carry the marker;
+    /// asking for the closure spelling alone shifted every argument of a
+    /// declaration called through `any`.
+    pub(crate) fn handle_declares_this(&self, target: zun_core::FunctionHandle) -> bool {
         if target.is_bound() || target.builtin_method().is_some() {
             return false;
         }
@@ -281,66 +284,22 @@ impl<'a> Interp<'a> {
             .tables
             .method_defs
             .get((rid as usize).wrapping_sub(1))
-            .is_some_and(|method| {
-                let name = self.module.strings.get(method.name);
-                name.starts_with("<closure") && (name.contains("@this>") || name.contains("@this@rest>"))
-            })
+            .is_some_and(|method| self.module.strings.get(method.name).contains("@this"))
     }
 
     /// Whether a function value receives the `this` argument of `apply` /
-    /// `bind` as its leading parameter. Receivers are positional for an
-    /// unbound `@this` closure, a class instance method and a receiver-taking
-    /// built-in. A plain function keeps the positional receiver only when the
-    /// full argument list (`total_args`, receiver included) still fits its
-    /// declared parameters; otherwise the receiver is dropped, as in
-    /// ECMAScript. A bound function never takes a receiver.
-    pub(crate) fn handle_takes_this(
-        &self,
-        target: zun_core::FunctionHandle,
-        total_args: usize,
-    ) -> bool {
+    /// `bind` as its leading parameter: an unbound function marked `@this`, a
+    /// class instance method and a receiver-taking built-in. Every other callee
+    /// has no receiver slot and ignores `this`, however few arguments it is
+    /// given; guessing from the argument count put the receiver in the first
+    /// parameter of `Reflect.apply(f, obj, [1])` when `f` declared two.
+    pub(crate) fn handle_takes_this(&self, target: zun_core::FunctionHandle) -> bool {
         if target.is_bound() {
             return false;
         }
-        if target.builtin_method().is_some_and(|kind| kind >= 16) {
-            return true;
-        }
-        let rid = target.method_rid();
-        let Some(method) = self
-            .module
-            .tables
-            .method_defs
-            .get((rid as usize).wrapping_sub(1))
-        else {
-            return false;
-        };
-        let name = self.module.strings.get(method.name);
-        let class_member = self
-            .module
-            .tables
-            .type_defs
-            .iter()
-            .any(|def| (def.method_start..def.method_end).contains(&rid));
-        if name.contains("@this") || (class_member && !method.is_static && !name.starts_with('<')) {
-            return true;
-        }
-        let Some(body) = read_body(&self.module.code, method.body_offset).ok() else {
-            return false;
-        };
-        let declared =
-            (body.param_count as usize).saturating_sub(usize::from(target.environment().is_some()));
-        let rest = name.ends_with("@rest>")
-            || zun_il::MethodSig::is_rest(&self.module.blobs, method.signature);
-        if rest {
-            // Only a class instance method or an explicit `@this` takes a
-            // receiver, and both were answered above. A free function with a
-            // rest parameter does not: reading its leading fixed parameter as
-            // a receiver slot made `restFree.bind(null, 1)(2, 3)` arrive as
-            // `restFree(null, 1, 2, 3)`. This is the same mistake as the
-            // `virtual_slot` clause fixed in `4ae8a539`.
-            return false;
-        }
-        total_args <= declared
+        target.builtin_method().is_some_and(|kind| kind >= 16)
+            || self.handle_declares_this(target)
+            || self.method_rid_is_instance_method(target.method_rid())
     }
 
     pub(crate) fn resolve_call_target(
@@ -390,8 +349,7 @@ impl<'a> Interp<'a> {
             // receiver parameter (a plain function, or another bound
             // function) ignores it.
             let mut prepended = prepended;
-            let takes_this =
-                self.handle_takes_this(target, prepended.len() + call_args.len());
+            let takes_this = self.handle_takes_this(target);
             if !takes_this && !prepended.is_empty() {
                 prepended.remove(0);
             }

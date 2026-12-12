@@ -533,10 +533,23 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Invoke `handle` as a native callback with an `undefined` receiver.
     pub(crate) fn invoke_callback(
         &mut self,
         handle: zun_core::FunctionHandle,
         call_args: Vec<Value>,
+    ) -> Result<Value, RunError> {
+        self.invoke_callback_with_this(handle, Value::Void, call_args)
+    }
+
+    /// Invoke `handle` as a native callback with `this` as its receiver.
+    /// `call_args` holds the real arguments only: the receiver is added here,
+    /// and only for a callee that has a slot for it.
+    pub(crate) fn invoke_callback_with_this(
+        &mut self,
+        handle: zun_core::FunctionHandle,
+        this: Value,
+        mut call_args: Vec<Value>,
     ) -> Result<Value, RunError> {
         // Promise settlers and generator-method values are not plain methods.
         if handle.generator_method().is_some() || self.settler_of(handle).is_some() {
@@ -545,7 +558,19 @@ impl<'a> Interp<'a> {
         // A built-in method value used as a callback (`xs.map(Math.sqrt)`) runs
         // with an `undefined` receiver.
         if handle.builtin_method().is_some_and(|kind| kind >= 16) {
-            return self.invoke_builtin_with_this(handle, Value::Void, call_args);
+            return self.invoke_builtin_with_this(handle, this, call_args);
+        }
+        // A class instance method (`xs.map(inst.describe)`) and a function that
+        // reads `this` run with the callback's receiver, not with the first
+        // real argument in the receiver slot. Without this the element was
+        // consumed as the receiver and the *index* arrived as the first
+        // parameter, so `["-3"].map(inst.describe)` answered `d:0`. A bound
+        // handle already carries its receiver from the bound record.
+        if !handle.is_bound()
+            && (self.handle_declares_this(handle)
+                || self.method_rid_is_instance_method(handle.method_rid()))
+        {
+            call_args.insert(0, this);
         }
         // A *bound* handle whose target is a built-in or a generator method has
         // no method rid to resolve, so `resolve_call_target` raised `BadToken`
@@ -561,16 +586,10 @@ impl<'a> Interp<'a> {
         {
             return self.invoke_function_value(unwrapped, call_args);
         }
-        let (method_rid, mut final_args) = Self::finish_call_target(unwrapped, call_args);
-        // A class instance method used as a callback (`xs.map(inst.describe)`)
-        // runs with the callback's `thisArg`, which is `undefined` here -- not
-        // with the first real argument in the receiver slot. Without this the
-        // element was consumed as the receiver and the *index* arrived as the
-        // first parameter, so `["-3"].map(inst.describe)` answered `d:0`.
-        // A bound handle already carries its receiver from the bound record.
-        if !handle.is_bound() && self.method_rid_is_instance_method(method_rid) {
-            final_args.insert(0, Value::Void);
-        }
+        let (method_rid, final_args) = Self::finish_call_target(unwrapped, call_args);
+        // A declared function ending in a rest parameter takes its trailing
+        // arguments packed into the array it expects.
+        let mut final_args = self.pack_rest_call_args(method_rid, final_args);
         let target = self
             .module
             .tables

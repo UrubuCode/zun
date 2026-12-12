@@ -48,7 +48,7 @@ impl<'a> Interp<'a> {
                             .collect::<Result<Vec<_>, _>>()?;
                         let call_args = self.with_this_value(handle, Value::Str(text), call_values);
                         let result = self.invoke_function_value(handle, call_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -167,7 +167,7 @@ impl<'a> Interp<'a> {
                             };
                             if let Some(result) = routed {
                                 let boxed =
-                                    zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                                    zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                         .unwrap_or_else(zun_core::Any::null);
                                 return Ok(Value::Any(boxed));
                             }
@@ -175,7 +175,7 @@ impl<'a> Interp<'a> {
                     }
                     if let Value::Str(member) = args.get(1).ok_or(RunError::BadToken)? {
                         if let Some(result) = self.string_method_dyn(&text, member, &args[2..])? {
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::null);
                             return Ok(Value::Any(boxed));
                         }
@@ -394,7 +394,7 @@ impl<'a> Interp<'a> {
                             let call_args =
                                 self.with_this_value(handle, receiver_concrete.clone(), call_values);
                             let result = self.invoke_function_value(handle, call_args)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
@@ -454,7 +454,7 @@ impl<'a> Interp<'a> {
                             }
                             let handle = zun_core::FunctionHandle::new(mrid, None);
                             let result = self.invoke_function_value(handle, call_args)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
@@ -480,7 +480,7 @@ impl<'a> Interp<'a> {
                         let call_args =
                             self.with_this_value(handle, receiver_concrete.clone(), call_values);
                         let result = self.invoke_function_value(handle, call_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -519,7 +519,7 @@ impl<'a> Interp<'a> {
                         let call_args = args[2..].to_vec();
                         let handle = zun_core::FunctionHandle::new_builtin_method(kind);
                         let result = self.invoke_builtin_with_this(handle, Value::Void, call_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -556,7 +556,7 @@ impl<'a> Interp<'a> {
                             let call_args =
                                 self.with_this_value(handle, receiver_concrete.clone(), call_values);
                             let result = self.invoke_function_value(handle, call_args)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
@@ -569,7 +569,7 @@ impl<'a> Interp<'a> {
                         let call_args = args[2..].to_vec();
                         let handle = zun_core::FunctionHandle::new_builtin_method(kind);
                         let result = self.invoke_builtin_with_this(handle, Value::Void, call_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -697,7 +697,7 @@ impl<'a> Interp<'a> {
                             rest.insert(0, this_arg);
                         }
                         let result = self.invoke_function_value(handle, rest)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -724,7 +724,7 @@ impl<'a> Interp<'a> {
                             .collect::<Result<Vec<_>, _>>()?;
                         let call_args = self.with_this_value(method, Value::Function(*handle), call_values);
                         let result = self.invoke_function_value(method, call_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -754,7 +754,7 @@ impl<'a> Interp<'a> {
                                 let call_args = self.with_this_value(method, Value::Function(*handle), call_values);
                                 let result = self.invoke_function_value(method, call_args)?;
                                 let boxed =
-                                    zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                                    zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                         .unwrap_or_else(zun_core::Any::void);
                                 return Ok(Value::Any(boxed));
                             }
@@ -785,7 +785,7 @@ impl<'a> Interp<'a> {
                         let call_args =
                             self.with_this_value(method, Value::Function(*handle), call_values);
                         let result = self.invoke_function_value(method, call_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -804,7 +804,7 @@ impl<'a> Interp<'a> {
                             Value::Object(namespace),
                             args[2..].to_vec(),
                         )?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -872,16 +872,7 @@ impl<'a> Interp<'a> {
                         // (`4ae8a539`, `c07a0cea`, `0f47da98`, `529da44a`) --
                         // here the receiver was wrongly *omitted* rather than
                         // wrongly inserted.
-                        let takes_this = self
-                            .module
-                            .tables
-                            .method_defs
-                            .get((handle.method_rid() as usize).wrapping_sub(1))
-                            .map(|method| {
-                                let n = self.module.strings.get(method.name);
-                                n.ends_with("@this>") || n.ends_with("@this@rest>")
-                            })
-                            .unwrap_or(false)
+                        let takes_this = self.handle_declares_this(handle)
                             || self.method_rid_is_instance_method(handle.method_rid());
                         if takes_this {
                             call_args.insert(0, Value::Object(namespace));
@@ -953,7 +944,7 @@ impl<'a> Interp<'a> {
                 zun_gc::root!(species_receiver = namespace);
                 if let Some(result) = self.typed_view_call(namespace, &member, &call_args)? {
                     let result = self.apply_species(species_receiver.get(), &member, result)?;
-                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                         .unwrap_or_else(zun_core::Any::void);
                     return Ok(Value::Any(boxed));
                 }
@@ -980,7 +971,7 @@ impl<'a> Interp<'a> {
                         handle,
                         self.with_this_arg(handle, namespace, call_args),
                     )?;
-                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                         .unwrap_or_else(zun_core::Any::void);
                     return Ok(Value::Any(boxed));
                 }
@@ -1020,7 +1011,7 @@ impl<'a> Interp<'a> {
                                 call_args.insert(0, Value::Object(namespace));
                             }
                             let result = self.invoke_function_value(handle, call_args)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
@@ -1048,7 +1039,7 @@ impl<'a> Interp<'a> {
                     let mut native_args = vec![Value::Object(namespace)];
                     native_args.extend(call_args.iter().cloned());
                     let result = self.call_managed_collection(native, &native_args)?;
-                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                         .unwrap_or_else(zun_core::Any::void);
                     return Ok(Value::Any(boxed));
                 }
@@ -1120,7 +1111,7 @@ impl<'a> Interp<'a> {
                 {
                     if let Some(rid) = self.free_function_rid("__zunArrayToLocaleString") {
                         let result = self.call(rid, vec![Value::Object(namespace)], None)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -1317,7 +1308,7 @@ impl<'a> Interp<'a> {
                                 Value::Any(other),
                             ];
                             let result = self.call(rid, helper_args, None)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
@@ -1344,7 +1335,7 @@ impl<'a> Interp<'a> {
                                 native_args.resize(3, Value::Void);
                             }
                             let result = self.call_managed_collection(native, &native_args)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
@@ -1368,7 +1359,7 @@ impl<'a> Interp<'a> {
                             native_args.resize(3, Value::Void);
                         }
                         let result = self.call_managed_collection(spec.native, &native_args)?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -1391,7 +1382,7 @@ impl<'a> Interp<'a> {
                         } else {
                             self.call(rid, method_args, None)?
                         };
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                             .unwrap_or_else(zun_core::Any::void);
                         return Ok(Value::Any(boxed));
                     }
@@ -1410,7 +1401,7 @@ impl<'a> Interp<'a> {
                                     self.with_this_arg(handle, namespace, call_args),
                                 )?;
                                 let boxed =
-                                    zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                                    zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                         .unwrap_or_else(zun_core::Any::void);
                                 return Ok(Value::Any(boxed));
                             }
@@ -1467,7 +1458,7 @@ impl<'a> Interp<'a> {
                         {
                             let handle = self.make_promise_settler(namespace, mode);
                             let result = self.invoke_function_value(handle, call_args)?;
-                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
+                            let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                                 .unwrap_or_else(zun_core::Any::null);
                             return Ok(Value::Any(boxed));
                         }

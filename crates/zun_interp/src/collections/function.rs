@@ -32,7 +32,7 @@ impl<'a> Interp<'a> {
                         .collect::<Vec<_>>()
                 });
                 let mut call_args = Vec::with_capacity(1 + spread.len());
-                if self.handle_takes_this(target, 1 + spread.len()) {
+                if self.handle_takes_this(target) {
                     call_args.push(this_arg);
                 }
                 call_args.extend(spread);
@@ -58,7 +58,7 @@ impl<'a> Interp<'a> {
                 });
                 // A plain spread call of a receiver-taking closure: `this` is
                 // `undefined`, and the hidden parameter must not take an argument.
-                if self.handle_is_this_closure(target) {
+                if self.handle_declares_this(target) {
                     call_args.insert(0, Value::Void);
                 }
                 self.invoke_function_value(target, call_args)

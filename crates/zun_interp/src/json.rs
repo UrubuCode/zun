@@ -262,27 +262,6 @@ impl Interp<'_> {
         }
     }
 
-    /// Whether the function handle expects the receiver as a hidden first arg
-    /// (an object-literal method that uses `this`).
-    fn json_takes_this(&self, handle: zun_core::FunctionHandle) -> bool {
-        if handle.is_bound() {
-            return false;
-        }
-        self.module
-            .tables
-            .method_defs
-            .get((handle.method_rid() as usize).wrapping_sub(1))
-            .map(|method| {
-                self.module.strings.get(method.name).ends_with("@this>")
-                    || self
-                        .module
-                        .strings
-                        .get(method.name)
-                        .ends_with("@this@rest>")
-            })
-            .unwrap_or(false)
-    }
-
     fn json_call_with_this(
         &mut self,
         handle: zun_core::FunctionHandle,
@@ -306,11 +285,7 @@ impl Interp<'_> {
                 .unwrap_or(Value::Void)
             })
             .collect();
-        let mut call_args = call_args;
-        if self.json_takes_this(handle) {
-            call_args.insert(0, this);
-        }
-        let result = self.invoke_callback(handle, call_args)?;
+        let result = self.invoke_callback_with_this(handle, this, call_args)?;
         Ok(match result {
             Value::Any(any) => {
                 zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap)).unwrap_or(Value::Void)
