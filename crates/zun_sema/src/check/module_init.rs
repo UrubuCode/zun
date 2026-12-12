@@ -44,6 +44,7 @@ impl Checker<'_> {
             mutated_names: HashSet::new(),
             tdz_names: HashSet::new(),
             forward_slots: HashSet::new(),
+            inferred_lets: HashMap::new(),
             forward_pending: HashSet::new(),
             forward_captures: HashSet::new(),
             module_captures: HashSet::new(),

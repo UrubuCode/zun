@@ -172,6 +172,12 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a binding inferred as `ty` still holds a `ty` after a store of a
+    /// `stored` value. An `any` may be anything, so it does not.
+    pub(super) fn store_keeps_type(&self, stored: Ty, ty: Ty) -> bool {
+        stored == ty || (stored != Ty::Any && self.is_assignable(stored, ty))
+    }
+
     /// The names `function` assigns that may belong to the module: a parameter
     /// or a binding of the body's own block is the function's. (A name declared
     /// only in a nested block is kept: the body may still assign the outer one.)

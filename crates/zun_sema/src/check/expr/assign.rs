@@ -16,11 +16,30 @@ impl Checker<'_> {
             Some(slot) => {
                 cx.mutated.insert(slot);
                 let slot_ty = cx.locals[slot as usize];
+                // `let last = 0; last = null`: a literal `null` / `undefined`
+                // would be converted to the inferred number.
+                let nullish = match &value.kind {
+                    hir::ExprKind::Null => true,
+                    hir::ExprKind::Unary { op: hir::UnaryOp::Void, .. } => true,
+                    hir::ExprKind::BoxAny { value } => matches!(
+                        value.kind,
+                        hir::ExprKind::Null | hir::ExprKind::Unary { op: hir::UnaryOp::Void, .. }
+                    ),
+                    _ => false,
+                };
+                if nullish && matches!(slot_ty, Ty::F64 | Ty::Boolean | Ty::String | Ty::Int(_)) {
+                    if let Some(&declared_at) = cx.inferred_lets.get(&slot) {
+                        self.retyped_lets.insert(declared_at);
+                    }
+                }
                 coerce_numeric_literal(&mut value, slot_ty);
                 if !slot_ty.is_error()
                     && !value.ty.is_error()
                     && !self.is_assignable(value.ty, slot_ty)
                 {
+                    if let Some(&declared_at) = cx.inferred_lets.get(&slot) {
+                        self.retyped_lets.insert(declared_at);
+                    }
                     self.error(
                         value.span,
                         format!("cannot assign {:?} to {slot_ty:?}", value.ty),
@@ -156,6 +175,14 @@ impl Checker<'_> {
                 // Assignment to a module global (top-level `let`/`const`)
                 // stores through `globalSet`.
                 if self.module_globals.contains(&text) {
+                    if !value.ty.is_error() {
+                        self.global_stores.entry(text.clone()).or_default().push(value.ty);
+                        if let Some(&(declared_at, ty)) = self.inferred_globals.get(&text) {
+                            if !self.store_keeps_type(value.ty, ty) {
+                                self.retyped_lets.insert(declared_at);
+                            }
+                        }
+                    }
                     return self.global_set_expr(&text, value, span);
                 }
                 // Assignment to an undeclared / not-yet-declared (TDZ) name:

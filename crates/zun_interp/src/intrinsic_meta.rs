@@ -450,7 +450,7 @@ const PROTOTYPE_METHODS: &[(&str, &[(&str, u32)])] = &[
             ("normalize", 0), ("padEnd", 1), ("padStart", 1), ("repeat", 1), ("replace", 2),
             ("replaceAll", 2), ("search", 1), ("slice", 2), ("split", 2), ("substr", 2),
             ("substring", 2), ("startsWith", 1), ("toString", 0), ("toWellFormed", 0),
-            ("trim", 0), ("trimStart", 0), ("trimEnd", 0), ("toLowerCase", 0),
+            ("trim", 0), ("trimStart", 0), ("trimEnd", 0), ("trimLeft", 0), ("trimRight", 0), ("toLowerCase", 0),
             ("toUpperCase", 0), ("valueOf", 0),
             // Annex B legacy HTML methods; mirrors `zun_natives::STRING_HTML_METHODS`
             // (a test below keeps the two in step).

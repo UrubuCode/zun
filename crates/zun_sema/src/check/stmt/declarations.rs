@@ -118,6 +118,18 @@ impl Checker<'_> {
                 init = Self::unbox_to(init, declared);
                 declared
             }
+            // A function stores something else in this module binding: the
+            // entry's copy would read it converted to the inferred type.
+            None if self.widened_lets.contains(&name.span.start)
+                || (cx.is_module_scope
+                    && cx.scopes.len() == 2
+                    && self.global_stores.get(self.text(name)).is_some_and(|stores| {
+                        stores.iter().any(|&stored| !self.store_keeps_type(stored, init.ty))
+                    })) =>
+            {
+                init = Self::box_to_any(init);
+                Ty::Any
+            }
             // An unannotated reassigned variable initialised from an integer-typed
             // value (`let hi = arr.length - 1`) is a JS `number`: widen to f64 so
             // later float assignments type-check.
@@ -153,6 +165,13 @@ impl Checker<'_> {
             var_ty
         };
         let slot = cx.declare(&name_text, var_ty);
+        if declared.is_none() {
+            cx.inferred_lets.insert(slot, name.span.start);
+            if cx.is_module_scope && cx.scopes.len() == 2 && var_ty != Ty::Any {
+                self.inferred_globals
+                    .insert(name_text.clone(), (name.span.start, var_ty));
+            }
+        }
         // A never-reassigned local bound to a typed-array element read is typed
         // like the read: a numeric consumer narrows it, and the post-pass in
         // `typed_element_locals` makes the slot an `f64` unless a use observes it.

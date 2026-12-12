@@ -6,6 +6,66 @@ pub(super) fn has_spread(args: &[ast::Expr]) -> bool {
 }
 
 impl Checker<'_> {
+    /// A member call, read or write. The typed lowering knows the members and
+    /// arities of each built-in type; a JavaScript value also takes expando
+    /// properties (`array.helper = fn`) and looser calls (`xs.fill()`). When it
+    /// rejects one on a built-in receiver, the same expression is lowered with
+    /// the receiver as `any`. A class instance keeps its diagnostics: its
+    /// members are declared by the program.
+    pub(in crate::check) fn typed_or_dynamic(
+        &mut self,
+        cx: &mut FunctionCx,
+        expr: &ast::Expr,
+        object: &ast::Expr,
+    ) -> hir::Expr {
+        let before = self.diagnostics.len();
+        let typed = match expr {
+            ast::Expr::MethodCall { .. } => self.check_method_call(cx, expr),
+            ast::Expr::Field { .. } => self.check_field(cx, expr),
+            _ => self.check_field_assign(cx, expr),
+        };
+        if self.diagnostics.len() == before {
+            return typed;
+        }
+        let rejected = self.diagnostics.split_off(before);
+        let receiver = self.check_expr(cx, object).ty;
+        let built_in = matches!(
+            receiver,
+            Ty::Array | Ty::String | Ty::F64 | Ty::Boolean | Ty::Map | Ty::Set | Ty::RegExp
+                | Ty::Promise | Ty::Function(_)
+        );
+        if self.diagnostics.len() == before && built_in {
+            let span = object.span();
+            let mut dynamic = expr.clone();
+            if let ast::Expr::MethodCall { receiver: target, .. }
+            | ast::Expr::Field { object: target, .. }
+            | ast::Expr::FieldAssign { object: target, .. } = &mut dynamic
+            {
+                **target = ast::Expr::Cast {
+                    expr: Box::new(object.clone()),
+                    ty: ast::TypeAnnotation {
+                        name: ast::synthetic_ident("any"),
+                        is_array: false,
+                        array_depth: 0,
+                        nullable: false,
+                    },
+                    span,
+                };
+            }
+            let call = match &dynamic {
+                ast::Expr::MethodCall { .. } => self.check_method_call(cx, &dynamic),
+                ast::Expr::Field { .. } => self.check_field(cx, &dynamic),
+                _ => self.check_field_assign(cx, &dynamic),
+            };
+            if self.diagnostics.len() == before {
+                return call;
+            }
+        }
+        self.diagnostics.truncate(before);
+        self.diagnostics.extend(rejected);
+        typed
+    }
+
     /// A call or construction with a spread argument. The typed lowering is
     /// tried first. Many builtin shapes have none for an argument count known
     /// only at run time (`Math.max(...xs, y)`, `f.call(o, ...xs)`,

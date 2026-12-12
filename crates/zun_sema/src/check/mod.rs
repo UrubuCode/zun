@@ -196,6 +196,9 @@ pub fn check_with_externals_core_gated(
     )
 }
 
+/// Check the program, again when an unannotated `let` turns out to be assigned
+/// a value of another type (`let data = [..]; data = data.join()`). Its type
+/// was only inferred from the initializer, so the repeat declares it `any`.
 #[allow(clippy::too_many_arguments)]
 fn check_impl(
     source: &str,
@@ -207,6 +210,41 @@ fn check_impl(
     specialize: bool,
     partial: bool,
 ) -> hir::Program {
+    let mut widened: HashSet<u32> = HashSet::new();
+    loop {
+        let mut attempt = Vec::new();
+        let (hir, retyped) = check_once(
+            source,
+            program,
+            &mut attempt,
+            external_functions,
+            allow_external_modules,
+            allow_core,
+            specialize,
+            partial,
+            &widened,
+        );
+        let known = widened.len();
+        widened.extend(retyped);
+        if widened.len() == known {
+            diagnostics.append(&mut attempt);
+            return hir;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_once(
+    source: &str,
+    program: &ast::Program,
+    diagnostics: &mut Vec<Diagnostic>,
+    external_functions: &[ExternalFunction],
+    allow_external_modules: bool,
+    allow_core: bool,
+    specialize: bool,
+    partial: bool,
+    widened_lets: &HashSet<u32>,
+) -> (hir::Program, HashSet<u32>) {
     let hoisted = field_init_hoist::hoist(source, program);
     let program = hoisted.as_ref().unwrap_or(program);
     let mut external_by_name: HashMap<String, ExternalFunction> = HashMap::new();
@@ -232,6 +270,10 @@ fn check_impl(
     }
     let mut checker = Checker {
         codegen_sites: Vec::new(),
+        widened_lets: widened_lets.clone(),
+        retyped_lets: HashSet::new(),
+        global_stores: HashMap::new(),
+        inferred_globals: HashMap::new(),
         source,
         diagnostics,
         signatures: Vec::new(),
@@ -626,7 +668,8 @@ fn check_impl(
     crate::inline::inline_tiny_calls(&mut hir_program);
     // Integral loop counters count in an i64 slot; see `loop_counters`.
     crate::loop_counters::promote_loop_counters(&mut hir_program);
-    hir_program
+    let retyped = std::mem::take(&mut checker.retyped_lets);
+    (hir_program, retyped)
 }
 
 /// A collected function signature.
@@ -693,6 +736,16 @@ struct ClassInfo {
 }
 
 struct Checker<'a> {
+    /// Declarations (by name position) whose inferred type an earlier pass saw
+    /// contradicted: they are `any` (see `check_impl`).
+    widened_lets: HashSet<u32>,
+    /// The ones this pass saw contradicted.
+    retyped_lets: HashSet<u32>,
+    /// The types functions and closures store into each module binding.
+    global_stores: HashMap<String, Vec<Ty>>,
+    /// Module bindings typed from their initializer alone: where each is
+    /// declared, and as what.
+    inferred_globals: HashMap<String, (u32, Ty)>,
     codegen_sites: Vec<(u32, u32)>,
     source: &'a str,
     diagnostics: &'a mut Vec<Diagnostic>,
@@ -888,6 +941,9 @@ struct FunctionCx {
     /// Cells created at the head of a block for a binding declared further down
     /// that an earlier closure reads (see `forward_captures.rs`).
     forward_slots: HashSet<hir::LocalSlot>,
+    /// Locals typed from their initializer alone, with the position of the
+    /// declared name.
+    inferred_lets: HashMap<hir::LocalSlot, u32>,
     /// The `forward_slots` whose declaration has not been checked yet.
     forward_pending: HashSet<hir::LocalSlot>,
     /// Captured names backed by a forward cell in an enclosing frame: a read

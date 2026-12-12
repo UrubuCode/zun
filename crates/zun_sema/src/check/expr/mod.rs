@@ -86,7 +86,7 @@ impl Checker<'_> {
             }
             ast::Expr::New { args, .. } if has_spread(args) => self.check_spread_shape(cx, expr),
             ast::Expr::Call { .. } => self.check_call(cx, expr),
-            ast::Expr::MethodCall { .. } => self.check_method_call(cx, expr),
+            ast::Expr::MethodCall { receiver, .. } => self.typed_or_dynamic(cx, expr, receiver),
             ast::Expr::StaticMethodCall { .. } => self.check_static_method_call(cx, expr),
             ast::Expr::StaticField { .. } => self.check_static_field(cx, expr),
             ast::Expr::PrivateField { .. } => self.check_private_field(cx, expr),
@@ -97,7 +97,7 @@ impl Checker<'_> {
             ast::Expr::Cast { .. } => self.check_cast(cx, expr),
             ast::Expr::NewDynamic { .. } => self.check_new_dynamic(cx, expr),
             ast::Expr::New { .. } => self.check_new(cx, expr),
-            ast::Expr::Field { .. } => self.check_field(cx, expr),
+            ast::Expr::Field { object, .. } => self.typed_or_dynamic(cx, expr, object),
             ast::Expr::ChainRoot { .. } => self.check_chain_root(cx, expr),
             ast::Expr::TempBind { .. } => self.check_temp_bind(cx, expr),
             ast::Expr::OptionalChain { .. } => self.check_optional_chain(cx, expr),
@@ -107,7 +107,7 @@ impl Checker<'_> {
             ast::Expr::OptionalMethodCall { .. } => self.check_optional_method_call(cx, expr),
             ast::Expr::Index { .. } => self.check_index(cx, expr),
             ast::Expr::IndexAssign { .. } => self.check_index_assign(cx, expr),
-            ast::Expr::FieldAssign { .. } => self.check_field_assign(cx, expr),
+            ast::Expr::FieldAssign { object, .. } => self.typed_or_dynamic(cx, expr, object),
             ast::Expr::Spread { expr, .. } => {
                 self.error(span, "spread arguments are not lowered yet");
                 self.check_expr(cx, expr);
