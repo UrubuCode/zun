@@ -69,6 +69,8 @@ pub(super) struct Interp<'a> {
     /// so dynamic `instanceof` / managed-error construction resolve a class by
     /// name in O(1) instead of rescanning every `type_def`.
     pub(super) type_rid_by_name: std::cell::OnceCell<HashMap<String, u32>>,
+    /// The class of each field and instance method (see `Interp::owners`).
+    pub(super) member_owners: std::cell::OnceCell<(Vec<u32>, Vec<u32>)>,
     /// The call depth at which `new` is entering an ordinary function. The
     /// function itself is kept on the heap (see `set_new_target`).
     pub(super) constructing_at: Option<usize>,

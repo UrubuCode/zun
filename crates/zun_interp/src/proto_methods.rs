@@ -50,23 +50,23 @@ impl Interp<'_> {
     /// carry them, which is why this walks the base chain instead of
     /// comparing one rid.
     pub(crate) fn private_field_brand_ok(&self, field_rid: u32, object: zun_gc::Obj) -> bool {
-        let Some(owner) = self
-            .module
-            .tables
-            .type_defs
-            .iter()
-            .position(|ty| ty.field_start <= field_rid && field_rid < ty.field_end)
-            .map(|index| index as u32 + 1)
-        else {
-            return true;
-        };
+        let (fields, _) = self.owners();
+        match fields.get(field_rid as usize) {
+            Some(&owner) if owner != 0 => self.is_instance_layout(object, owner),
+            _ => true,
+        }
+    }
+
+    /// Whether `object` is laid out as an instance of the class `owner`: it is
+    /// one, or one of a class derived from it.
+    fn is_instance_layout(&self, object: zun_gc::Obj, owner: u32) -> bool {
         let mut current = object.typedef_rid();
         for _ in 0..64 {
-            if current == 0 {
-                return false;
-            }
             if current == owner {
                 return true;
+            }
+            if current == 0 {
+                return false;
             }
             let Some(type_def) = self.module.tables.type_defs.get(current as usize - 1) else {
                 return false;
@@ -74,6 +74,47 @@ impl Interp<'_> {
             current = type_def.base.rid();
         }
         false
+    }
+
+    /// The class of each field and of each instance method, by rid (0 for none).
+    fn owners(&self) -> &(Vec<u32>, Vec<u32>) {
+        self.member_owners.get_or_init(|| {
+            let tables = &self.module.tables;
+            let mut fields = vec![0; tables.field_defs.len() + 1];
+            let mut methods = vec![0; tables.method_defs.len() + 1];
+            for (index, def) in tables.type_defs.iter().enumerate() {
+                let owner = index as u32 + 1;
+                for rid in def.field_start..def.field_end {
+                    if let Some(slot) = fields.get_mut(rid as usize) {
+                        *slot = owner;
+                    }
+                }
+                for rid in def.method_start..def.method_end {
+                    let instance = tables
+                        .method_defs
+                        .get((rid as usize).wrapping_sub(1))
+                        .is_some_and(|method| !method.is_static);
+                    if let Some(slot) = methods.get_mut(rid as usize).filter(|_| instance) {
+                        *slot = owner;
+                    }
+                }
+            }
+            (fields, methods)
+        })
+    }
+
+    /// Whether a method is about to run on an object its class does not
+    /// describe (`C.prototype.m.call(other)`). Compiled code reads fields by
+    /// position, so such a call has to be interpreted, where every field access
+    /// checks the layout first.
+    pub(crate) fn receiver_is_foreign(&self, method_rid: u32, receiver: Option<&Value>) -> bool {
+        let (_, methods) = self.owners();
+        match methods.get(method_rid as usize) {
+            Some(&owner) if owner != 0 => {
+                matches!(receiver, Some(Value::Object(object)) if !self.is_instance_layout(*object, owner))
+            }
+            _ => false,
+        }
     }
 
     /// Whether the field this token names is declared private.

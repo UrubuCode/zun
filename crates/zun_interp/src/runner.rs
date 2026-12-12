@@ -89,6 +89,7 @@ impl<'a> OwnedGeneratorSession<'a> {
             async_state: AsyncState::default(),
             type_rid_by_name: std::cell::OnceCell::new(),
         source_spans: std::cell::OnceCell::new(),
+        member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
             function_rid_by_name: std::cell::OnceCell::new(),
@@ -428,6 +429,7 @@ impl<'a> ResumableSession<'a> {
                 async_state: AsyncState::default(),
                 type_rid_by_name: std::cell::OnceCell::new(),
         source_spans: std::cell::OnceCell::new(),
+        member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
                 function_rid_by_name: std::cell::OnceCell::new(),
@@ -585,6 +587,7 @@ pub(super) fn run_method_with(
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
         source_spans: std::cell::OnceCell::new(),
+        member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
         function_rid_by_name: std::cell::OnceCell::new(),
@@ -679,6 +682,7 @@ pub(crate) fn construct_class_loaded(
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
         source_spans: std::cell::OnceCell::new(),
+        member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
         function_rid_by_name: std::cell::OnceCell::new(),
@@ -754,6 +758,7 @@ pub(crate) fn bare_interp<'a>(
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
         source_spans: std::cell::OnceCell::new(),
+        member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
         function_rid_by_name: std::cell::OnceCell::new(),
@@ -1235,7 +1240,8 @@ impl Interp<'_> {
         // A native that re-enters a managed callee passes no link; the real
         // caller is the activation published for that native call.
         let parent = self.caller_link(parent);
-        if let Some(hook) = self.hook {
+        let foreign = self.hook.is_some() && self.receiver_is_foreign(method_rid, args.first());
+        if let Some(hook) = self.hook.filter(|_| !foreign) {
             // A JIT allocation may collect while the interpreter caller is
             // parked in this dispatch. Publish the caller chain as native
             // roots for that interval; the active Cranelift stack map covers

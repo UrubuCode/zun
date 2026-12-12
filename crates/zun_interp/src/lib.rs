@@ -1886,8 +1886,12 @@ impl Interp<'_> {
                     // reading one is valid. Without this, any typed class with a
                     // getter stopped working the moment an instance took an
                     // expando. `instance_class_prototype` draws the same line.
+                    // An instance of another class keeps other fields, or none,
+                    // in these slots: it is read by name as well.
+                    let foreign =
+                        obj.has_typed_layout() && !self.private_field_brand_ok(token.rid(), obj);
                     let loaded = zun_gc::with_current_heap(|h| {
-                        if h.is_dynamic_object(obj) && !h.is_instance_bag(obj) {
+                        if foreign || (h.is_dynamic_object(obj) && !h.is_instance_bag(obj)) {
                             None
                         } else {
                             Some(value::load_field(kind, obj, slot, h))
@@ -1985,6 +1989,38 @@ impl Interp<'_> {
                     let dynamic_target = zun_gc::with_current_heap(|h| {
                         h.is_dynamic_object(obj) && !h.is_instance_bag(obj)
                     });
+                    if obj.has_typed_layout() && !self.private_field_brand_ok(token.rid(), obj) {
+                        // An instance of another class: its own field or setter
+                        // of that name, else a new property of it.
+                        let Some(name) = self.public_field_name(token) else {
+                            return Err(RunError::BadToken);
+                        };
+                        let stored = if self.instance_member_set(obj, &name, &value) {
+                            Ok(true)
+                        } else {
+                            self.instance_member_setter_call(obj, &name, &value)
+                        };
+                        match stored {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let boxed = zun_gc::with_current_heap_mut(|h| value.box_any_cell(h))
+                                    .unwrap_or_else(zun_core::Any::void);
+                                zun_gc::with_current_heap_mut(|h| {
+                                    h.ensure_instance_bag(obj);
+                                    h.dynamic_set(obj, &name, boxed);
+                                });
+                            }
+                            Err(RunError::Thrown(exception)) => {
+                                if self.route_exception(&body, stack, pc, next - size, &exception) {
+                                    continue;
+                                }
+                                return Err(RunError::Thrown(exception));
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        push(stack, value);
+                        continue;
+                    }
                     let by_name = self
                         .public_field_name(token)
                         .filter(|_| dynamic_target)
@@ -2366,7 +2402,10 @@ impl Interp<'_> {
         parent: Option<&RootLink>,
     ) -> Result<Option<usize>, RunError> {
         if let Some(hook) = self.hook {
-            if stack.is_empty() && !hook.osr_loop_declined(method_rid, target) {
+            if stack.is_empty()
+                && !hook.osr_loop_declined(method_rid, target)
+                && !self.receiver_is_foreign(method_rid, locals.first())
+            {
                 // While the loop runs natively this activation is parked: offer its
                 // locals, its callers and this interpreter's tables to a string
                 // sweep taken by the compiled body.
