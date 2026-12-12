@@ -11,8 +11,11 @@ pub(super) fn collect_mutated_names(
                 note_declaration(checker.text(name), names);
                 collect_mutated_expr(checker, init, names);
             }
-            ast::Stmt::Destructure { init, .. }
-            | ast::Stmt::Expr(init) => collect_mutated_expr(checker, init, names),
+            ast::Stmt::Destructure { pattern, init, .. } => {
+                collect_mutated_pattern(checker, pattern, names);
+                collect_mutated_expr(checker, init, names);
+            }
+            ast::Stmt::Expr(init) => collect_mutated_expr(checker, init, names),
             ast::Stmt::If {
                 cond,
                 then_block,
@@ -53,11 +56,23 @@ pub(super) fn collect_mutated_names(
                 }
                 collect_mutated_names(checker, &body.statements, names);
             }
-            ast::Stmt::ForOf { iterable, body, .. } => {
+            ast::Stmt::ForOf {
+                pattern,
+                iterable,
+                body,
+                ..
+            } => {
+                collect_mutated_pattern(checker, pattern, names);
                 collect_mutated_expr(checker, iterable, names);
                 collect_mutated_names(checker, &body.statements, names);
             }
-            ast::Stmt::ForIn { object, body, .. } => {
+            ast::Stmt::ForIn {
+                pattern,
+                object,
+                body,
+                ..
+            } => {
+                collect_mutated_pattern(checker, pattern, names);
                 collect_mutated_expr(checker, object, names);
                 collect_mutated_names(checker, &body.statements, names);
             }
@@ -98,6 +113,52 @@ pub(super) fn collect_mutated_names(
                 collect_mutated_names(checker, std::slice::from_ref(statement), names)
             }
             ast::Stmt::Break { .. } | ast::Stmt::Continue { .. } => {}
+        }
+    }
+}
+
+/// The expressions a binding pattern evaluates: every element or property
+/// default, and every computed key.
+///
+/// A pattern is not a statement list, so `let [a = (K = 2)] = xs`,
+/// `let { [K = 2]: v } = o` and the same shapes in a `for-of` / `for-in` head
+/// hold assignments that no walk over statements can reach. The bound names
+/// themselves are not recorded here: the declarations a pattern introduces are
+/// decided by its caller (a module-scope rebinding is refused outright in
+/// `check::mod`), and recording them as mutations would read as writes.
+pub(super) fn collect_mutated_pattern(
+    checker: &Checker<'_>,
+    pattern: &ast::Pattern,
+    names: &mut HashSet<String>,
+) {
+    match pattern {
+        ast::Pattern::Ident { .. } => {}
+        ast::Pattern::Array { elements, rest, .. } => {
+            for element in elements.iter().flatten() {
+                collect_mutated_pattern(checker, &element.pattern, names);
+                if let Some(default) = &element.default {
+                    collect_mutated_expr(checker, default, names);
+                }
+            }
+            if let Some(rest) = rest {
+                collect_mutated_pattern(checker, rest, names);
+            }
+        }
+        ast::Pattern::Object {
+            properties, rest, ..
+        } => {
+            for property in properties {
+                if let ast::PropertyKey::Computed(key) = &property.key {
+                    collect_mutated_expr(checker, key, names);
+                }
+                collect_mutated_pattern(checker, &property.value, names);
+                if let Some(default) = &property.default {
+                    collect_mutated_expr(checker, default, names);
+                }
+            }
+            if let Some(rest) = rest {
+                collect_mutated_pattern(checker, rest, names);
+            }
         }
     }
 }
@@ -222,6 +283,15 @@ pub(super) fn collect_mutated_expr(
         // earlier sibling closure already captured it), so its assignments
         // count: every closure over that variable must then share a cell.
         ast::Expr::Function(function) => {
+            // A parameter default is evaluated in the caller's stead on every
+            // call that omits the argument, and it is an arbitrary expression:
+            // `(a = (K = 2)) => a` writes `K`. It is not part of the body's
+            // statement list, so the walk below would not see it.
+            for param in &function.params {
+                if let Some(default) = &param.default_value {
+                    collect_mutated_expr(checker, default, names);
+                }
+            }
             collect_mutated_names(checker, &function.body.statements, names);
             // Record every identifier-like token in the closure source so a
             // declaration can be boxed up front when a closure may capture it
@@ -244,10 +314,18 @@ pub(super) fn collect_mutated_expr(
         ast::Expr::Ident(name) => {
             names.insert(format!("\u{2}{}", checker.text(name)));
         }
+        // A template's interpolations are ordinary expressions: `` `${K = 2}` ``
+        // is an assignment, and the literal chunks around it carry nothing.
+        ast::Expr::Template { parts, .. } => {
+            for part in parts {
+                if let ast::TemplatePart::Expr(expression) = part {
+                    collect_mutated_expr(checker, expression, names);
+                }
+            }
+        }
         ast::Expr::Number { .. }
         | ast::Expr::BigInt { .. }
         | ast::Expr::String { .. }
-        | ast::Expr::Template { .. }
         | ast::Expr::RegexLiteral { .. }
         | ast::Expr::Bool { .. }
         | ast::Expr::Null { .. } => {}

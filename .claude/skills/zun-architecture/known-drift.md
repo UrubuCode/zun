@@ -84,6 +84,118 @@ harness without one never finishes.
     the analysis is whole-program, so this is its own stage.
     `ZUN_MIRROR_TRACE=1` now names each mirrored binding at compile time, so
     the next measurement does not need a disassembly to find it.
+  - **MOSTLY FIXED 2026-12-12 for numeric bindings: the mirror is kept and made
+    cheap, instead of being dropped.** The reverted attempt tried to *remove*
+    the mirror, which is the whole-program question. Keeping it and changing
+    its storage is not: a top-level `let` initialised from a number literal,
+    every assignment to which is syntactically a number
+    (`capture_analysis::numeric_source`'s markers, collected by
+    `all_assignment_markers`), gets an `f64` static of the synthetic
+    `<Module>` type, so the mirror is one `stsfld` instead of `box.any` + a
+    `globalSet` host call, and a read inside a function is `ldsfld` instead of
+    `globalGet`. The annotated form already did this; only the annotation
+    requirement is gone. A binding nothing assigns to folds to its literal
+    instead.
+    **The "every expression site in the program" claim was false when first
+    written, and the measurement beside it is dead.** Three positions the walk
+    recognised but did not enter -- a template interpolation (`` `${K = 2}` ``),
+    the parameter default of a nested function or arrow expression, and the
+    defaults and computed keys of a binding pattern -- plus a top-level
+    destructuring rebinding (`var K = 1; var [K] = xs;`), which left no
+    `REDECLARED` marker. Each made a read answer the stale literal where node
+    answers the written value. All four are closed (the first three by walking,
+    the fourth by refusing a name more than one top-level statement declares),
+    and the `eval(`/`Function(` gate now refuses both unannotated mechanisms.
+    The old before/after (`let sum` 1997 ms -> 470 ms) measured a cost that
+    `68d757ee` has since removed: a name merely *appearing* in the prelude no
+    longer gets a mirror, so `sum` is not slow on this base to begin with.
+    **Re-measured 2026-12-12 against `c1a2899c`, release, three runs each, end
+    to end:**
+    - `let zzq8 = 0; function show(){return zzq8}` with
+      `zzq8 = zzq8 + (i * 3 - 1)` over 2M iterations: **1342 / 1325 / 1323 ms
+      before, 155 / 143 / 148 ms after** (~9x). This is the mirror becoming a
+      `stsfld`.
+    - a fold (`const LIMIT = 1000` read by a hot nested loop, 2M iterations):
+      **1583 / 1096 / 1107 ms before, 126 / 124 / 125 ms after** (~9x).
+    - `zzq7 = zzq7 + i` (a bare identifier operand) does **not** move:
+      1381 / 1356 / 1367 before, 1430 / 1353 / 1341 after, and neither does
+      `acc = acc + k` inside a function. `numeric_source` requires *both*
+      operands of `+` to be numeric sources, since a string operand would
+      concatenate, and a loop counter or parameter is neither a literal, the
+      variable itself, nor `array[...]`. **So the reach of this mechanism is
+      narrower than "every numeric accumulator": widening it needs the operand's
+      type, which is a different proof.**
+    - `../rts/bench/analytic.ts`: `machine Math.floor captured`
+      1831.05 -> 1220.70 ns, `machine Math.sqrt captured` 1800.54 -> 1174.93,
+      `machine mask by captured` 144.96 -> 139.24 (noise), `floor empty loop`
+      1.22 -> 1.19, and the `[jit] loop` refused count is 170 before and after.
+    Conformance on this base: 215 fixtures, 180 pass / 212 reachable (84.9%),
+    17 Zun-divergent, 15 Zun errors, identical fixture by fixture before and
+    after.
+    **FIXED on the way: a compile-time panic the `<Module>` static could
+    already reach.** `check_once` built the `<Module>` class by *moving*
+    `module_field_layout` out of the checker, and `emit_specializations`
+    (Phase 3b) runs after that and re-checks a candidate's body, where
+    `Checker::module_field` indexes that layout -- so the first specialized
+    function that touched a field-backed binding panicked with "the len is 0
+    but the index is 0". Reachable on `c1a2899c` through the annotated
+    spelling (`let count: number = 0;` with `function request(i: any) {
+    count++ }`, verified on a built baseline binary), and reached by
+    `tests/syntax/bindings-named-like-runtime-functions` once the unannotated
+    form admitted `let count = 0`. The layout is cloned now, not taken;
+    `a_specialized_function_reaches_a_module_static_field` pins both
+    spellings.
+  - **STILL OPEN, and it is not the mirror: a module binding read through a
+    closure capture.** `../rts/bench/analytic.ts`'s `machine Math.floor
+    captured` row only fell 1678 -> 1068 ns (and `Math.sqrt captured`
+    1648 -> 1114); re-measured against `c1a2899c` on 2026-12-12 the same rows
+    are 1831 -> 1221 and 1801 -> 1175, against `machine Math.floor proven` at
+    1.40 ns and `Math.sqrt proven` at 2.12 -- so the gap is still nearly three
+    orders of magnitude and the diagnosis below is unchanged. It stays because
+    a closure *at module scope* does not read the
+    binding through `globalGet` at all -- it captures the entry's local, and a
+    captured-and-assigned local is cell-boxed, so each read is
+    `ldloc env; lddyn "cell"; unbox.any; lddyn "value"; unbox.any` on a
+    `DynamicObject` environment. What the static field removed from that row is
+    the *write* mirror, nothing else. `machine mask by captured` (a read-only
+    capture) did not move at all: 122 -> 130 ns, against `mask by literal` at
+    4.6. The fold cannot reach it either, for the same reason.
+    So the next stage for these rows is the capture, not the mirror: a
+    module binding that lives in a `<Module>` static needs no cell and no
+    capture, since the field *is* the shared storage -- route a closure's reads
+    and writes to the field and the chain above becomes `ldsfld` / `stsfld`.
+    That is a change to capture analysis, and it is its own stage.
+    The `alloc ... escaping` rows do not move either (1281.74 ns before and
+    after, to the hundredth): their `KEEP` is `let KEEP: any = null`, and both
+    mechanisms admit only `f64` (and `boolean` for the fold). An `Any`-typed
+    `<Module>` static would take it and needs no type proof at all; it is
+    untried.
+  - **The comment that said an unwritten `<Module>` static "reads as
+    `undefined` exactly as an unset realm entry did" was wrong, and the two
+    tiers disagree about it.** Tier 0 finds nothing in the heap's static table
+    and pushes `Value::Void`; Tier 1 reads the slot as the `f64` 0.0. For
+    `function probe(): int { return (SEED + 1) as int; }` with `SEED`
+    unwritten, Tier 0 answers 0 and Tier 1 answers 1
+    (`crates/zun_codegen/tests/equivalence_module_bindings.rs` pins both).
+    **Not new and not about module bindings:** a plain
+    `class Holder { static seed: number = 2.0 }` read before its initializer
+    runs diverges identically, verified 2026-12-12. Node throws a
+    ReferenceError and answers neither -- there is no TDZ for a module binding
+    read from inside a function, in any of its three storage shapes
+    (`crates/zun_vm/tests/module_binding_storage.rs` pins all three).
+  - **A closure capture of a module binding does not see a function's write.**
+    `let N = 5; function bump(){ N = N+1 } bump();` then reading `N` inside a
+    function *expression* at module scope answers 5 where node answers 6,
+    because the closure holds the entry's cell while `bump` wrote the shared
+    store. Verified 2026-12-12 to behave identically with the realm store and
+    with a `<Module>` static, so it predates both; it is the same capture
+    problem as the `captured` rows above.
+  - **The `globalThis` leak is closed for field-backed bindings.** A binding
+    that lives in a `<Module>` static writes no realm entry, so
+    `globalThis.K` answers `undefined` as node does, and `delete globalThis.K`
+    followed by a read answers the value as node does (a folded binding gets
+    the second of those too). The leak remains for every other module binding
+    -- see the `module bindings still leak onto globalThis` entry.
 - **OPEN - Type erasure.** Generics, unions, interfaces and structural types erase
   to `Any`. The typed fixed-layout world covers simple classes and numeric kinds.
 - **NOT DRIFT (recorded so audits stop reporting it) - "Tier 0 does metadata
@@ -1072,6 +1184,17 @@ treat a subagent's "pre-existing limit" as a claim to test, not a fact.**
   the `prove` analysis has drifted from its own tests. Add these to the
   known-red list beside `zun_codegen`'s stack-size pair and `wintercg`'s
   `headers_set_append_delete`.
+  **Two more for that list, found 2026-12-12 and proven not to be the change
+  that found them:** `zun_interp --lib`'s
+  `string_sweep_tests::a_loop_of_short_lived_strings_keeps_the_table_bounded`
+  ("the string table grew to 89970 slots for 200000 strings", against a
+  threshold of `count / 4` = 50000) and `zun_vm --test
+  end_to_end_classes_and_tiering`'s `adaptive_tiering_compiles_hot_methods`
+  (`hook.jit_is_defined(sq_rid)` is false after 5 calls at threshold 2). Both
+  programs are a single `function` with no top-level statements, and the ZIL
+  for each is byte-identical before and after that change -- so whatever broke
+  them is elsewhere. The tiering one is worth attention on its own: it asserts
+  that a hot method reaches Tier 1 at all.
 - **`zun_cli --test aot` fails with a *stale artifact*, not a bug.** Five tests
   assert the AOT staticlib is newer than the runtime sources; after any change
   under `zun_vm`/`zun_interp` they fail until `cargo build -p zun_vm` is run.
@@ -1089,6 +1212,22 @@ treat a subagent's "pre-existing limit" as a claim to test, not a fact.**
   decision is a trap: it fires on a comment or a string literal, and it is the
   reason a one-line prelude edit could move an unrelated fixture. Worth
   replacing with a real binding-use check.
+  **What that gate guards, revised 2026-12-12:** it forces
+  `globals_read_in_functions` to hold every module binding (keeping the
+  *mirror*), and it now also refuses both **unannotated** mechanisms -- the
+  constant fold and the `<Module>` static. An earlier note here said it did not
+  need to, on the ground that a direct `eval("N")` is compiled by the checker
+  with the module's bindings in scope and lowers to the same `ldsfld`. That is
+  true only of the shape the adapter inlines: one expression statement, in a
+  string literal, with no escape (`oxc/expr/call.rs::try_convert_direct_eval`).
+  Everything else -- a non-literal argument, several statements, an escape --
+  goes to the runtime, where the written value is a string at compile time and
+  no walk can enumerate it. Those mechanisms *prove* a property of every write,
+  so an unenumerable write has to refuse them; the mirror is only a cost.
+  (Indirect `eval` and `new Function` cannot see a module binding in node
+  either, and both throw a ReferenceError in Zun, before and after. An explicit
+  annotation still reaches the static under the gate: that is the program's own
+  statement about the type, not an inference from the writes.)
 - **`EvalHost` gained a required method, `compile_eval`.** `CompilerEvalHost`
   is the only implementor in this workspace; an out-of-tree host (the drift
   notes mention `zun-node`) will not compile until it adds one.
@@ -1098,6 +1237,10 @@ treat a subagent's "pre-existing limit" as a claim to test, not a fact.**
   `205c1b3d`, so it predates the eval work; `8f5c54c8` only hid these names
   from *generated code's* identifier lookups, so `(0, eval)("this.secret")`
   still sees one.
+  **Narrowed 2026-12-12:** a binding that lives in a `<Module>` static writes
+  no realm entry at all, so it does not leak. That is every top-level
+  `let`/`const` with a numeric value type that the program assigns to -- the
+  rest (strings, objects, `any`, and anything folded to a literal) still leak.
 - **OPEN - typed `.length` folds trailing `any` parameters to 0**, so
   `function one(x: any) {}; one.length` answers 0 where node says 1, and
   `eval.length` differs between the typed and dynamic paths.
