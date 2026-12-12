@@ -15,6 +15,16 @@ impl Checker<'_> {
         let param_hint = self.closure_param_hint.take();
         let self_name = self.closure_self_name.take();
         let captures = self.analyze_closure_captures(outer, function, self_name.as_deref());
+        let forward_captures = captures
+            .iter()
+            .filter(|capture| match capture.source {
+                hir::CaptureSource::Local(slot) => outer.forward_slots.contains(&slot),
+                hir::CaptureSource::Environment { .. } => {
+                    outer.forward_captures.contains(&capture.name)
+                }
+            })
+            .map(|capture| capture.name.clone())
+            .collect();
         let takes_this = std::mem::take(&mut self.closure_takes_this);
         let is_method = std::mem::take(&mut self.closure_is_method);
         let mut saw_default = false;
@@ -61,6 +71,9 @@ impl Checker<'_> {
             mutated: HashSet::new(),
             mutated_names: HashSet::new(),
             tdz_names: HashSet::new(),
+            forward_slots: HashSet::new(),
+            forward_pending: HashSet::new(),
+            forward_captures,
             pending_lexical: Vec::new(),
             param_slot_count: 0,
             boxed: HashSet::new(),
@@ -462,7 +475,7 @@ impl Checker<'_> {
             .collect()
     }
 
-    fn collect_capture_stmt(
+    pub(super) fn collect_capture_stmt(
         &self,
         cx: &FunctionCx,
         parameters: &HashSet<String>,
@@ -612,7 +625,7 @@ impl Checker<'_> {
             } else {
                 text
             };
-            if parameters.contains(text) {
+            if parameters.contains(text) || (uses.nested_only && uses.depth == 0) {
                 return;
             }
             if let Some(slot) = cx.lookup(text) {
@@ -759,14 +772,20 @@ impl Checker<'_> {
                 self.collect_capture_expr(cx, parameters, value, uses);
             }
             ast::Expr::Function(function) => {
-                let nested_parameters: HashSet<String> = function
+                let mut nested_parameters: HashSet<String> = function
                     .params
                     .iter()
                     .map(|parameter| self.text(&parameter.name).to_string())
                     .collect();
+                if uses.nested_only {
+                    nested_parameters.extend(parameters.iter().cloned());
+                    self.declared_names(&function.body.statements, &mut nested_parameters);
+                }
+                uses.depth += 1;
                 for statement in &function.body.statements {
                     self.collect_capture_stmt(cx, &nested_parameters, statement, uses);
                 }
+                uses.depth -= 1;
             }
             ast::Expr::RegexLiteral { .. } => {}
             ast::Expr::Template { parts, .. } => {

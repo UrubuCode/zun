@@ -489,6 +489,20 @@ function __zunDeadZone(name: string): any {
     throw new ReferenceError("Cannot access '" + name + "' before initialization");
 }
 
+// The content of a binding's cell between the head of its block and its
+// declaration, when a closure above the declaration captured it. The closure's
+// reads go through `__zunInitialized`, which reports a call made too early.
+function __zunUninitialized(): any {
+    return Symbol.for("\u0000zun.uninitialized");
+}
+
+function __zunInitialized(value: any, name: string): any {
+    if (typeof value === "symbol" && value === __zunUninitialized()) {
+        __zunDeadZone(name);
+    }
+    return value;
+}
+
 // `parseInt` / `parseFloat` as first-class values. Both are lowered at the call
 // site, so the global and `Number.parseInt` each had a value of their own and
 // `Number.parseInt === parseInt` was false; the specification makes them one

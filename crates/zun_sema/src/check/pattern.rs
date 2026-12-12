@@ -17,6 +17,11 @@ impl Checker<'_> {
             ast::Pattern::Ident { name, ty } => {
                 let declared = ty.as_ref().map(|t| self.resolve_annotation(t));
                 let slot_ty = declared.unwrap_or(value.ty);
+                if let Some(slot) = self.forward_slot(cx, name) {
+                    cx.forward_pending.remove(&slot);
+                    out.push(Self::store_forward(slot, value));
+                    return;
+                }
                 let text = self.text(name).to_string();
                 let slot = cx.declare(&text, slot_ty);
                 out.push(hir::Stmt::Let { slot, init: value });

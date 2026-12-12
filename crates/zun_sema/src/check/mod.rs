@@ -29,6 +29,8 @@ mod conditions;
 mod default_args;
 #[path = "../diagnostics.rs"]
 mod diagnostics;
+#[path = "../forward_captures.rs"]
+mod forward_captures;
 #[path = "../field_init_hoist.rs"]
 mod field_init_hoist;
 #[path = "../function_context.rs"]
@@ -824,6 +826,14 @@ struct FunctionCx {
     /// Parameter names still in their temporal dead zone while a default
     /// expression is being checked (later parameters and the parameter itself).
     tdz_names: HashSet<String>,
+    /// Cells created at the head of a block for a binding declared further down
+    /// that an earlier closure reads (see `forward_captures.rs`).
+    forward_slots: HashSet<hir::LocalSlot>,
+    /// The `forward_slots` whose declaration has not been checked yet.
+    forward_pending: HashSet<hir::LocalSlot>,
+    /// Captured names backed by a forward cell in an enclosing frame: a read
+    /// tests for the uninitialized mark.
+    forward_captures: HashSet<String>,
     /// Lexical names each open block declares *later*: `(index of the block's
     /// scope in `scopes`, names its `let`/`const` statements declare)`. A name
     /// read while it is still here and not yet in that scope is in its
@@ -864,6 +874,10 @@ struct CaptureUse {
     mutated: HashSet<hir::LocalSlot>,
     inherited: Vec<hir::Capture>,
     inherited_names: HashSet<String>,
+    /// Collect only names read inside a nested function, and treat every name
+    /// that function declares as its own.
+    nested_only: bool,
+    depth: usize,
 }
 
 impl Checker<'_> {

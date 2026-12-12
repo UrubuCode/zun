@@ -139,7 +139,7 @@ impl Checker<'_> {
                     return self.check_expr(cx, &void_zero);
                 }
                 if let Some(capture) = cx.captures.get(&text) {
-                    return hir::Expr {
+                    let read = hir::Expr {
                         kind: hir::ExprKind::CaptureLoad {
                             environment_slot: capture.environment_slot,
                             ty: capture.ty,
@@ -148,6 +148,7 @@ impl Checker<'_> {
                         ty: capture.ty,
                         span,
                     };
+                    return self.forward_capture_read(cx, &text, read);
                 }
                 // `eval` read as a value is the indirect-eval function: the
                 // module generates code from strings at run time.

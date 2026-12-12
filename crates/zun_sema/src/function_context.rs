@@ -32,7 +32,8 @@ impl FunctionCx {
                 .scopes
                 .iter()
                 .skip(*scope_index)
-                .any(|scope| scope.contains_key(name));
+                .filter_map(|scope| scope.get(name))
+                .any(|slot| !self.forward_pending.contains(slot));
             return !declared;
         }
         false

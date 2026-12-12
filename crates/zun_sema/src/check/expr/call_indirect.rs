@@ -58,6 +58,28 @@ impl Checker<'_> {
                 });
             }
         }
+        if cx.lookup(name).is_none() && cx.forward_captures.contains(name) {
+            if let Some(capture) = cx.captures.get(name) {
+                let read = hir::Expr {
+                    kind: hir::ExprKind::CaptureLoad {
+                        environment_slot: capture.environment_slot,
+                        ty: capture.ty,
+                        mode: capture.mode,
+                    },
+                    ty: capture.ty,
+                    span,
+                };
+                return Some(hir::Expr {
+                    kind: hir::ExprKind::IndirectCall {
+                        callee: Box::new(self.forward_capture_read(cx, name, read)),
+                        args: std::mem::take(args),
+                        func: hir::DYNAMIC_FUNCTION,
+                    },
+                    ty: Ty::Any,
+                    span,
+                });
+            }
+        }
         let callee_source: Option<(hir::ExprKind, Ty)> = match cx.lookup(name) {
             Some(slot) if cx.boxed.contains(&slot) => {
                 Some((hir::ExprKind::CellLoad { slot }, cx.locals[slot as usize]))

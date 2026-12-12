@@ -70,6 +70,9 @@ impl Checker<'_> {
         if matches!(init, ast::Expr::Function(_)) && !cx.mutated_names.contains(self.text(name)) {
             self.closure_self_name = Some(self.text(name).to_string());
         }
+        if let Some(slot) = self.forward_slot(cx, name) {
+            return self.check_forward_let(cx, slot, ty.as_ref(), init);
+        }
         if self.initializer_references_name(cx, &self.text(name).to_string(), init) {
             return self.check_self_referencing_let(cx, name, ty.as_ref(), init);
         }

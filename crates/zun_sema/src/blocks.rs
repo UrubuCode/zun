@@ -74,6 +74,7 @@ impl<'a> Checker<'a> {
             .collect();
         cx.pending_lexical.push((cx.scopes.len() - 1, lexical));
         let mut stmts: Vec<hir::Stmt> = Vec::with_capacity(block.statements.len());
+        self.declare_forward_captures(cx, block, &mut stmts);
         for (index, statement) in block.statements.iter().enumerate() {
             // Static initializers of classes declared above this statement run
             // here, in declaration order, with the module bindings in scope.
