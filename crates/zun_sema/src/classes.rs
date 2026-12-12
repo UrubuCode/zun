@@ -9,6 +9,14 @@ use zun_syntax::ast;
 /// native value itself carrying `X.prototype` (see `ClassInfo::native_base`).
 use zun_natives::NATIVE_CARRIER_BASES as NATIVE_CARRIERS;
 
+/// Built-ins the checker lowers by name, before it looks for a class. A program
+/// class of one of these names is refused ("duplicate class") instead of being
+/// half the program's and half the runtime's.
+const LOWERED_BY_NAME: &[&str] = &[
+    "Array", "Atomics", "BigInt", "FinalizationRegistry", "JSON", "Map", "RegExp", "Set",
+    "WeakMap", "WeakRef", "WeakSet", "crypto",
+];
+
 impl<'a> Checker<'a> {
     /// Whether `name` denotes a run-time value (a builtin global constructor or
     /// a binding declared in the source) rather than a misspelled class.
@@ -53,10 +61,25 @@ impl<'a> Checker<'a> {
         for raw in &raw_names {
             *declared.entry(raw.clone()).or_insert(0) += 1;
         }
+        let redeclared: std::collections::HashSet<String> = program
+            .classes
+            .iter()
+            .zip(&raw_names)
+            .filter(|(c, raw)| {
+                c.scope.is_none()
+                    && c.span.start < self.prelude_start
+                    && !LOWERED_BY_NAME.contains(&raw.as_str())
+            })
+            .map(|(_, raw)| raw.clone())
+            .collect();
         for (index, c) in program.classes.iter().enumerate() {
             let raw = raw_names[index].clone();
             if declared.get(&raw).copied().unwrap_or(0) > 1 {
-                if let Some(scope) = c.scope {
+                // A prelude class a program redeclares at its top level keeps
+                // its name within the prelude's own text.
+                let prelude = (c.span.start >= self.prelude_start && redeclared.contains(&raw))
+                    .then(|| Span::new(self.prelude_start, self.source.len() as u32));
+                if let Some(scope) = c.scope.or(prelude) {
                     self.scoped_class_names
                         .entry(raw.clone())
                         .or_default()

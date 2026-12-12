@@ -159,9 +159,10 @@ impl<'a> Interp<'a> {
         self.type_rid_by_name
             .get_or_init(|| {
                 let mut map = std::collections::HashMap::new();
+                // The runtime asks for its own classes. The prelude's follow
+                // the program's, which may have one of the same name: last wins.
                 for (index, ty) in self.module.tables.type_defs.iter().enumerate() {
-                    map.entry(self.module.strings.get(ty.name).to_string())
-                        .or_insert(index as u32 + 1);
+                    map.insert(self.module.strings.get(ty.name).to_string(), index as u32 + 1);
                 }
                 map
             })

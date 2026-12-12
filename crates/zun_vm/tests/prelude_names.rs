@@ -50,3 +50,43 @@ fn a_function_hides_the_prelude_function() {
         assert_eq!(out, ["u1 u2"], "`{name}`");
     }
 }
+
+/// Built-ins the checker lowers by name (`LOWERED_BY_NAME` in `zun_sema`).
+const LOWERED_BY_NAME: [&str; 12] = [
+    "Array", "Atomics", "BigInt", "FinalizationRegistry", "JSON", "Map", "RegExp", "Set",
+    "WeakMap", "WeakRef", "WeakSet", "crypto",
+];
+
+#[test]
+fn a_class_hides_the_prelude_class() {
+    let combined = zun_prelude::with_prelude("");
+    let names: Vec<&str> = combined
+        .lines()
+        .filter_map(|line| line.strip_prefix("class "))
+        .filter_map(|rest| rest.split([' ', '<', '{']).next())
+        .filter(|name| !name.starts_with("__") && !LOWERED_BY_NAME.contains(name))
+        .collect();
+    assert!(names.contains(&"Event"), "{names:?}");
+    for name in names {
+        let out = run_source(&format!(
+            "class {name} {{ zz = 4; hi() {{ return this.zz; }} }} \
+             function go() {{ return new {name}().hi(); }} console.log(go(), new {name}().zz); \
+             try {{ (undefined as any).q; }} catch (e: any) {{ console.log(e.name); }}"
+        ));
+        assert_eq!(out, ["4 4", "TypeError"], "`{name}`");
+    }
+}
+
+#[test]
+fn a_class_named_like_an_intrinsic_is_refused() {
+    for name in LOWERED_BY_NAME {
+        let src = zun_prelude::with_prelude(&format!("class {name} {{ zz = 4; }}"));
+        let mut diags = Vec::new();
+        let ast = zun_syntax::oxc::parse_subset(&src, true).expect("parses");
+        zun_sema::check(&src, &ast, &mut diags);
+        assert!(
+            diags.iter().any(|d| d.message.contains("duplicate class")),
+            "`{name}`: {diags:?}"
+        );
+    }
+}
