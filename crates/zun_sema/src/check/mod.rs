@@ -271,6 +271,9 @@ fn check_once(
     let mut checker = Checker {
         codegen_sites: Vec::new(),
         widened_lets: widened_lets.clone(),
+        prelude_start: source.rfind(PRELUDE_MARK).map_or(u32::MAX, |at| at as u32),
+        hidden_prelude_functions: HashMap::new(),
+        user_functions: HashMap::new(),
         retyped_lets: HashSet::new(),
         global_stores: HashMap::new(),
         inferred_globals: HashMap::new(),
@@ -363,10 +366,7 @@ fn check_once(
     // a reader nor a writer of it. Counting it made a top-level loop over a
     // variable called `sum` mirror every store, and run 680x slower than the
     // same loop over a name the prelude happens not to use.
-    let prelude_start = checker
-        .source
-        .rfind(PRELUDE_MARK)
-        .map_or(u32::MAX, |at| at as u32);
+    let prelude_start = checker.prelude_start;
     let mut user_globals: HashSet<String> = HashSet::new();
     for statement in &program.top_level {
         let mut add = |name: &ast::Name| {
@@ -380,6 +380,15 @@ fn check_once(
                 forward_captures::pattern_names(pattern, &mut add);
             }
             _ => {}
+        }
+    }
+    // A binding of the program hides the prelude function of its name.
+    for name in &user_globals {
+        if let Some(&func) = checker.by_name.get(name) {
+            if program.functions[func as usize].span.start >= prelude_start {
+                checker.hidden_prelude_functions.insert(name.clone(), func);
+                checker.user_functions.insert(name.clone(), None);
+            }
         }
     }
     // Slice 1 of the module-JIT epic (docs/design/module-jit-osr.md): a
@@ -608,6 +617,7 @@ fn check_once(
     let top_level_main = if program.top_level.is_empty() {
         None
     } else {
+        checker.enter_scope_of(0);
         let function = checker.check_top_level(&program.top_level);
         let index = functions.len() as u32;
         functions.push(function);
@@ -736,6 +746,14 @@ struct ClassInfo {
 }
 
 struct Checker<'a> {
+    /// Where the prelude starts in `source` (`u32::MAX` without one).
+    prelude_start: u32,
+    /// Prelude functions the program redeclares, as a function or a variable.
+    /// Inside the prelude the name is still its own function.
+    hidden_prelude_functions: HashMap<String, u32>,
+    /// What each of those names is to the program: its function, or `None` for
+    /// a variable (found through `module_globals`).
+    user_functions: HashMap<String, Option<u32>>,
     /// Declarations (by name position) whose inferred type an earlier pass saw
     /// contradicted: they are `any` (see `check_impl`).
     widened_lets: HashSet<u32>,

@@ -9,6 +9,7 @@ impl Checker<'_> {
         f: &ast::Function,
         this_class: Option<u32>,
     ) -> hir::Function {
+        self.enter_scope_of(f.span.start);
         for (index, parameter) in f.params.iter().enumerate() {
             if parameter.is_rest && index + 1 != f.params.len() {
                 self.error(parameter.name.span, "rest parameter must be last");

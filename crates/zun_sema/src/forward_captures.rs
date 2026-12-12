@@ -172,6 +172,23 @@ impl Checker<'_> {
         }
     }
 
+    /// Make `by_name` answer as the code at source position `at` sees it: the
+    /// program and the prelude may each have a `max`.
+    pub(super) fn enter_scope_of(&mut self, at: u32) {
+        let in_prelude = at >= self.prelude_start;
+        for (name, &hidden) in &self.hidden_prelude_functions {
+            let function = if in_prelude {
+                Some(hidden)
+            } else {
+                self.user_functions.get(name).copied().flatten()
+            };
+            match function {
+                Some(function) => self.by_name.insert(name.clone(), function),
+                None => self.by_name.remove(name),
+            };
+        }
+    }
+
     /// Whether a binding inferred as `ty` still holds a `ty` after a store of a
     /// `stored` value. An `any` may be anything, so it does not.
     pub(super) fn store_keeps_type(&self, stored: Ty, ty: Ty) -> bool {

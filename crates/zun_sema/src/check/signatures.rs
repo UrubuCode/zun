@@ -43,12 +43,30 @@ impl Checker<'_> {
         // later in the source file.
         for (index, f) in program.functions.iter().enumerate() {
             let name = self.text(&f.name).to_string();
-            if self.by_name.insert(name, index as u32).is_some() {
-                self.error(f.name.span, "duplicate function declaration");
+            let index = index as u32;
+            match self.by_name.get(&name).copied() {
+                // The program's own function of a prelude function's name.
+                Some(users)
+                    if f.span.start >= self.prelude_start
+                        && program.functions[users as usize].span.start < self.prelude_start =>
+                {
+                    self.hidden_prelude_functions.insert(name.clone(), index);
+                    self.user_functions.insert(name, Some(users));
+                }
+                Some(_) => self.error(f.name.span, "duplicate function declaration"),
+                None => {
+                    self.by_name.insert(name, index);
+                }
             }
         }
         for f in &program.functions {
-            let name = self.text(&f.name).to_string();
+            let mut name = self.text(&f.name).to_string();
+            // Two functions of one module cannot export one name: the prelude's
+            // gives way to the program's.
+            let hidden = self.hidden_prelude_functions.get(&name).copied();
+            if hidden == Some(self.signatures.len() as u32) {
+                name = format!("__zunPrelude_{name}");
+            }
             if matches!(f.body.statements.first(), Some(ast::Stmt::Let { name, .. }) if self.text(name) == "arguments")
             {
                 self.arguments_functions
