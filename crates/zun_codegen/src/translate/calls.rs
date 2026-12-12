@@ -93,7 +93,8 @@ impl Translator<'_> {
             let slot = self.types.virtual_slot(rid).ok_or("virtual method slot")?;
             let owner = self
                 .method_owner(rid)
-                .filter(|_| self.bridge_enabled && receiver_kind == Some(JitKind::Object));
+                .filter(|_| self.bridge_enabled && receiver_kind == Some(JitKind::Object))
+                .filter(|&owner| !self.class_is_known(receiver, owner));
             let checked = match owner {
                 None => None,
                 Some(owner) => {

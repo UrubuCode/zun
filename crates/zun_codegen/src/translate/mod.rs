@@ -286,14 +286,17 @@ pub fn translate_body(
     };
     // OSR: jump straight to the patchpoint block; IL block 0 is left
     // unreachable but is still lowered so every block ends up filled.
-    builder
-        .ins()
-        .jump(osr_block.or(first).expect("entry target"), &[]);
+    let entry_target = osr_block.or(first).expect("entry target");
+    // The checks of the parameters' classes go between the two once the body is
+    // translated and has said which ones it relies on (see `layout.rs`).
+    let entry_checks = builder.create_block();
+    builder.ins().jump(entry_checks, &[]);
     builder.switch_to_block(if region.is_some() {
         osr_block.expect("OSR region has a patchpoint block")
     } else {
         first.expect("block 0")
     });
+    let known_classes = layout::KnownClasses::new(&instrs, body, &local_kinds, osr_block.is_some());
 
     let mut t = Translator {
         builder,
@@ -335,10 +338,13 @@ pub fn translate_body(
             .as_ref()
             .map_or((0, instrs.len()), |r| (r.start_idx, r.end_idx)),
         osr_exit,
+        known_classes,
         deopt_sites: Vec::new(),
         deopt_stress: if region.is_some() { deopt::DeoptStress::from_env() } else { None },
     };
     t.run(&instrs, &offset_of_index, &index_of_offset)?;
+    t.finish_entry_checks(entry_checks, entry_target, &entry_params, body)?;
+    t.builder.seal_all_blocks();
     if let Some(error) = t.osr_error.take() {
         return Err(error);
     }
@@ -542,6 +548,7 @@ pub(crate) struct Translator<'a> {
     pub(crate) any_boxed: HashMap<Value, Slot>,
     /// The method being translated (named by an unbox fault so the host can rebuild Tier 0's error).
     pub(crate) method_rid: u32,
+    pub(crate) known_classes: layout::KnownClasses,
     /// Whether the method body returns an `any` (an OSR region itself returns the resume pc).
     pub(crate) body_returns_any: bool,
     pub(crate) local_kinds: Vec<JitKind>,
@@ -788,6 +795,7 @@ impl Translator<'_> {
                         self.push_any(&mut stack, any);
                     } else {
                         let v = self.builder.use_var(self.vars[slot]);
+                        self.known_classes.loaded(slot, v);
                         stack.push((v, self.local_kinds[slot]));
                     }
                 }
@@ -808,6 +816,7 @@ impl Translator<'_> {
                         if kind == JitKind::Other {
                             return Err("stloc: an any value meets a typed local".into());
                         }
+                        self.known_classes.stored(slot, v);
                         self.builder.def_var(self.vars[slot], v);
                     }
                 }
@@ -948,7 +957,12 @@ impl Translator<'_> {
                     index_of_offset,
                     &mut builtin_ids,
                 )?,
-                Opcode::NewObj => self.op_new_obj(instr, &mut stack)?,
+                Opcode::NewObj => {
+                    self.op_new_obj(instr, &mut stack)?;
+                    if let (Operand::Token(class), Some(&(object, _))) = (instr.operand, stack.last()) {
+                        self.known_classes.created(object, class.rid());
+                    }
+                }
                 Opcode::ArrayLength => self.op_array_length(&mut stack)?,
                 Opcode::NewArray => self.op_new_array(&mut stack)?,
                 Opcode::UnboxAny => self.op_unbox_any(instr, offset_of_index[i], instrs.get(i + 1), &mut stack)?,
@@ -1141,7 +1155,8 @@ impl Translator<'_> {
                         && instrs[i - 1].operand == Operand::Local(0);
                     let owner = self
                         .field_owner(field_rid)
-                        .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object && !receiver_known);
+                        .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object && !receiver_known)
+                        .filter(|&owner| !self.class_is_known(ptr, owner));
                     let v = if let Some(owner) = owner {
                         let (typed, foreign) = self.branch_on_layout(ptr, owner);
                         let join = self.builder.create_block();
@@ -1194,7 +1209,8 @@ impl Translator<'_> {
                     )?;
                     let owner = self
                         .field_owner(field_rid)
-                        .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object);
+                        .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object)
+                        .filter(|&owner| !self.class_is_known(ptr, owner));
                     let join = match owner {
                         None => None,
                         Some(owner) => {
@@ -1305,7 +1321,6 @@ impl Translator<'_> {
             self.builder.ins().return_(&[pc]);
         }
         self.finish_exc_exit(osr_out_ptr);
-        self.builder.seal_all_blocks();
         Ok(())
     }
 

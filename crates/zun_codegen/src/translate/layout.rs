@@ -8,6 +8,11 @@
 //! table, which lists its ancestors (`virtual_tables` in `Jit::new`); anything
 //! else takes a cold path that has the interpreter do the access by name.
 //!
+//! Two receivers need no check where they are used. A parameter the method never
+//! assigns is checked once on entry, for every class the body relies on; if it
+//! is something else, the whole call is handed to the interpreter. And an object
+//! made by `new` in the method, in a local assigned only there, is what it is.
+//!
 //! Without a bridge (AOT, the codegen-only tests) there is no interpreter to
 //! fall back to and no table address to embed, and the access is unchecked.
 
@@ -29,7 +34,164 @@ pub(crate) fn lineage(zm: &ZmModule, type_rid: u32) -> Vec<u32> {
     chain
 }
 
+/// What is known about the classes of the values being translated.
+#[derive(Default)]
+pub(crate) struct KnownClasses {
+    /// Reference parameters the body never assigns.
+    fixed_params: Vec<bool>,
+    /// Locals assigned exactly once.
+    assigned_once: Vec<bool>,
+    /// The class of such a local, when that one assignment stores a new object.
+    local_class: HashMap<usize, u32>,
+    /// The parameter a loaded value is.
+    param_of: HashMap<Value, usize>,
+    /// The exact class of a value.
+    class_of: HashMap<Value, u32>,
+    /// The classes the body takes each parameter to be, to check on entry.
+    required: BTreeSet<(usize, u32)>,
+}
+
+impl KnownClasses {
+    /// An OSR entry gets its locals from a running interpreter frame: it cannot
+    /// hand the call over, so its parameters are checked at each use.
+    pub(crate) fn new(
+        instrs: &[zun_il::Instruction],
+        body: &MethodBody<'_>,
+        local_kinds: &[JitKind],
+        osr: bool,
+    ) -> Self {
+        let mut stores = vec![0usize; local_kinds.len()];
+        for instr in instrs {
+            if let (Opcode::StoreLocal, Operand::Local(slot)) = (instr.opcode, instr.operand) {
+                if let Some(count) = stores.get_mut(slot as usize) {
+                    *count += 1;
+                }
+            }
+        }
+        let params = body.param_count as usize;
+        Self {
+            fixed_params: (0..local_kinds.len())
+                .map(|slot| {
+                    !osr && slot < params && stores[slot] == 0 && local_kinds[slot] == JitKind::Object
+                })
+                .collect(),
+            assigned_once: (0..local_kinds.len())
+                .map(|slot| !osr && slot >= params && stores[slot] == 1)
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn created(&mut self, object: Value, class: u32) {
+        self.class_of.insert(object, class);
+    }
+
+    pub(crate) fn stored(&mut self, slot: usize, value: Value) {
+        if self.assigned_once[slot] {
+            if let Some(&class) = self.class_of.get(&value) {
+                self.local_class.insert(slot, class);
+            }
+        }
+    }
+
+    pub(crate) fn loaded(&mut self, slot: usize, value: Value) {
+        if self.fixed_params[slot] {
+            self.param_of.insert(value, slot);
+        } else if let Some(&class) = self.local_class.get(&slot) {
+            self.class_of.insert(value, class);
+        }
+    }
+}
+
 impl Translator<'_> {
+    /// Whether `object` is known to be an instance of `owner`. For a parameter
+    /// this makes it so, by adding the class to what is checked on entry.
+    pub(crate) fn class_is_known(&mut self, object: Value, owner: u32) -> bool {
+        if let Some(&class) = self.known_classes.class_of.get(&object) {
+            return lineage(self.zm, class).contains(&owner);
+        }
+        if let Some(&slot) = self.known_classes.param_of.get(&object) {
+            self.known_classes.required.insert((slot, owner));
+            return true;
+        }
+        false
+    }
+
+    /// Fill `checks`, the block between the entry and the body: each parameter is
+    /// null or of the classes the body takes it to be, or the interpreter runs
+    /// the call instead.
+    pub(crate) fn finish_entry_checks(
+        &mut self,
+        checks: Block,
+        body_start: Block,
+        entry_params: &[Value],
+        body: &MethodBody<'_>,
+    ) -> Result<(), String> {
+        self.builder.switch_to_block(checks);
+        let required = std::mem::take(&mut self.known_classes.required);
+        if required.is_empty() {
+            self.builder.ins().jump(body_start, &[]);
+            return Ok(());
+        }
+        // An `any` parameter arrives as two words, any other as one.
+        let mut word = 0;
+        let words: Vec<usize> = self.local_kinds[..body.param_count as usize]
+            .iter()
+            .map(|&kind| {
+                let at = word;
+                word += if kind == JitKind::Other { 2 } else { 1 };
+                at
+            })
+            .collect();
+        let interpret = self.builder.create_block();
+        self.builder.set_cold_block(interpret);
+        for (slot, owner) in required {
+            let object = entry_params[words[slot]];
+            let next = self.builder.create_block();
+            let present = self.builder.create_block();
+            self.builder.ins().brif(object, present, &[], next, &[]);
+            self.builder.switch_to_block(present);
+            let (typed, foreign) = self.branch_on_layout(object, owner);
+            self.builder.switch_to_block(typed);
+            self.builder.ins().jump(next, &[]);
+            self.builder.switch_to_block(foreign);
+            self.builder.ins().jump(interpret, &[]);
+            self.builder.switch_to_block(next);
+        }
+        self.builder.ins().jump(body_start, &[]);
+
+        self.builder.switch_to_block(interpret);
+        let mut args: Vec<Slot> = Vec::with_capacity(words.len());
+        for (slot, &at) in words.iter().enumerate() {
+            let kind = self.local_kinds[slot];
+            if kind == JitKind::Other {
+                let any = self.any_from_words(entry_params[at], entry_params[at + 1]);
+                self.push_any(&mut args, any);
+            } else {
+                args.push((entry_params[at], kind));
+            }
+        }
+        let target = self.builder.ins().iconst(types::I64, i64::from(self.method_rid));
+        let return_kind = body.returns_value.then(|| JitKind::from_byte(body.return_kind));
+        let mut result = Vec::new();
+        // A throw stays pending for the caller, which looks for one after any call.
+        self.emit_bridged_dispatch(target, &args, return_kind, &mut result)?;
+        match (return_kind, result.pop()) {
+            (Some(JitKind::Other), Some(slot)) => {
+                let any = self.any_of(slot)?;
+                let payload = self.join_payload(any);
+                self.builder.ins().return_(&[any.tag, payload]);
+            }
+            (Some(_), Some((value, _))) => {
+                self.builder.ins().return_(&[value]);
+            }
+            _ => {
+                self.builder.ins().return_(&[]);
+            }
+        }
+        Ok(())
+    }
+
     /// The class whose field range holds `field_rid`.
     pub(crate) fn field_owner(&self, field_rid: u32) -> Option<u32> {
         let owns = |def: &zun_metadata::TypeDef| (def.field_start..def.field_end).contains(&field_rid);
