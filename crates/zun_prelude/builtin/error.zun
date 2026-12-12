@@ -100,7 +100,7 @@ class Error {
     // one, `new Error()` and `new Error(undefined)` own none.
     hasMessage: boolean = false;
 
-    constructor(message: string, options?: any) {
+    constructor(message: string = "", options?: any) {
         this.message = message;
         if (__zunErrorHasCause(options)) {
             this.cause = options.cause;

@@ -132,6 +132,33 @@ impl<'a> Checker<'a> {
                 }
             }
             stmts.push(lowered);
+            // The names a top-level destructuring binds are module globals too.
+            if let (ast::Stmt::Destructure { pattern, .. }, true) =
+                (statement, cx.is_module_scope && cx.scopes.len() == 2)
+            {
+                let mut names = Vec::new();
+                super::forward_captures::pattern_names(pattern, &mut |name| {
+                    names.push((self.text(name).to_string(), name.span));
+                });
+                for (name, span) in names {
+                    if !self.globals_read_in_functions.contains(&name) {
+                        continue;
+                    }
+                    let Some(slot) = cx.lookup(&name) else {
+                        continue;
+                    };
+                    let read = hir::Expr {
+                        kind: if cx.boxed.contains(&slot) {
+                            hir::ExprKind::CellLoad { slot }
+                        } else {
+                            hir::ExprKind::Local(slot)
+                        },
+                        ty: cx.locals[slot as usize],
+                        span,
+                    };
+                    stmts.push(hir::Stmt::Expr(self.global_set_expr(&name, read, span)));
+                }
+            }
         }
         // Anything still pending (a declaration at the tail) runs at the end.
         if cx.is_module_scope && cx.scopes.len() == 2 {

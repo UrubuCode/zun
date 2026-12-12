@@ -244,7 +244,7 @@ impl Checker<'_> {
 }
 
 /// Call `add` with every name `pattern` binds.
-fn pattern_names(pattern: &ast::Pattern, add: &mut impl FnMut(&ast::Name)) {
+pub(super) fn pattern_names(pattern: &ast::Pattern, add: &mut impl FnMut(&ast::Name)) {
     match pattern {
         ast::Pattern::Ident { name, .. } => add(name),
         ast::Pattern::Array { elements, rest, .. } => {

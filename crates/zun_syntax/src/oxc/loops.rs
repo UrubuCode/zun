@@ -150,7 +150,31 @@ pub(super) fn convert_for_in(
 ) -> Result<Stmt, String> {
     let span = |span: oxc_span::Span| Span::new(span.start, span.end);
     let ForStatementLeft::VariableDeclaration(declaration) = &for_in_statement.left else {
-        return Err("OXC adapter supports declared for-in bindings only".into());
+        // `for (target in object)`: store each key into an existing binding or
+        // member at the top of the body.
+        let Some(target) = for_in_statement.left.as_assignment_target() else {
+            return Err("OXC adapter does not support this for-in binding".into());
+        };
+        let temp = fresh_destructure_temp();
+        let whole = span(for_in_statement.span);
+        let store = match target {
+            AssignmentTarget::ArrayAssignmentTarget(_)
+            | AssignmentTarget::ObjectAssignmentTarget(_) => {
+                convert_destructuring_assignment(source, target, Expr::Ident(temp), whole)?
+            }
+            plain => store_into_target(source, plain, Expr::Ident(temp), whole)?,
+        };
+        let mut body = convert_if_branch(source, &for_in_statement.body)?;
+        body.statements.insert(0, Stmt::Expr(store));
+        return Ok(Stmt::ForIn {
+            pattern: crate::ast::Pattern::Ident {
+                name: temp,
+                ty: None,
+            },
+            object: convert_expression(source, &for_in_statement.right)?,
+            body,
+            span: whole,
+        });
     };
     if declaration.declarations.len() != 1 {
         return Err("OXC adapter supports one for-in binding".into());

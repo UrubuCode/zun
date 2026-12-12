@@ -681,15 +681,9 @@ impl Checker<'_> {
         if (mname_peek == "test" || mname_peek == "isMatch") && args.len() == 1 {
             if let Some((pattern, flags)) = self.static_regex(receiver) {
                 let mut subject = self.check_expr(cx, &args[0]);
-                coerce_numeric_literal(&mut subject, Ty::String);
-                if !subject.ty.is_error() && !self.is_assignable(subject.ty, Ty::String) {
-                    self.error(
-                        subject.span,
-                        format!(
-                            "`{mname_peek}` expects a string argument, found {:?}",
-                            subject.ty
-                        ),
-                    );
+                // The subject is converted with ToString, whatever it is.
+                if subject.ty != Ty::String && !subject.ty.is_error() {
+                    subject = self.to_string_for_parse(subject);
                 }
                 let matcher = self.regex_matchers.len() as u32;
                 self.regex_matchers

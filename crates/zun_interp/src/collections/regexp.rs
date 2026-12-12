@@ -46,10 +46,12 @@ impl<'a> Interp<'a> {
             "regexpTest" => {
                 let object =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let input = match args.get(1).ok_or(RunError::BadToken)? {
+                zun_gc::root!(object = object);
+                let input: zun_core::ZStr = match args.get(1).ok_or(RunError::BadToken)? {
                     Value::Str(input) => input.clone(),
-                    _ => return Err(RunError::BadToken),
+                    other => self.dyn_to_string(other)?.into(),
                 };
+                let object = object.get();
                 Ok(Value::Bool(
                     zun_gc::with_current_heap_mut(|heap| heap.regex_test_stateful(object, &input))
                         .ok_or(RunError::BadToken)?
@@ -212,7 +214,7 @@ impl<'a> Interp<'a> {
                 let source =
                     zun_gc::with_current_heap(|heap| heap.regex_source(object).map(str::to_owned))
                         .ok_or(RunError::BadToken)?;
-                Ok(Value::Str(source.into()))
+                Ok(Value::Str(escape_regex_source(&source).into()))
             }
             "regexpFlags" | "regexpFlag" => {
                 let object =

@@ -296,10 +296,20 @@ fn check_impl(
     // function (JS module scope). Register their names before any function body
     // is checked so a forward reference resolves through `globalGet`.
     for statement in &program.top_level {
-        if let ast::Stmt::Let { name, .. } = statement {
-            checker
-                .module_globals
-                .insert(checker.text(name).to_string());
+        match statement {
+            ast::Stmt::Let { name, .. } => {
+                checker
+                    .module_globals
+                    .insert(checker.text(name).to_string());
+            }
+            ast::Stmt::Destructure { pattern, .. } => {
+                let mut names = Vec::new();
+                forward_captures::pattern_names(pattern, &mut |name| {
+                    names.push(checker.text(name).to_string());
+                });
+                checker.module_globals.extend(names);
+            }
+            _ => {}
         }
     }
     // Slice 1 of the module-JIT epic (docs/design/module-jit-osr.md): a

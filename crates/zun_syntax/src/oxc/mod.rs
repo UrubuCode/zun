@@ -231,6 +231,30 @@ pub fn parse_subset(source: &str, typescript: bool) -> Result<Program, Vec<Strin
                 continue;
             }
         }
+        // `export const x = ..` declares the binding; `export default expr`
+        // evaluates the expression.
+        match &statement {
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::VariableDeclaration(declaration) = &export.declaration {
+                    for declarator in &declaration.declarations {
+                        top_level.extend(
+                            convert_declarator_stmts(source, declarator)
+                                .map_err(|error| vec![error])?,
+                        );
+                    }
+                    continue;
+                }
+            }
+            Statement::ExportDefaultDeclaration(export) => {
+                if let Some(expression) = export.declaration.as_expression() {
+                    top_level.push(Stmt::Expr(
+                        convert_expression(source, expression).map_err(|error| vec![error])?,
+                    ));
+                    continue;
+                }
+            }
+            _ => {}
+        }
         let Some(function) = function else {
             // Any other top-level node is an executable module statement (a JS/TS
             // module body): convert it and collect it to run as the program.

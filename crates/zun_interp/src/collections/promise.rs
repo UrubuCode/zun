@@ -46,17 +46,16 @@ impl<'a> Interp<'a> {
                 // see `make_promise_settler`/`settler_of`), then synchronously
                 // invoke the executor with them. An executor throw rejects the
                 // promise with the thrown value and is swallowed (ECMAScript).
-                let executor = match args.first().ok_or(RunError::BadToken)? {
-                    Value::Function(handle) => *handle,
-                    _ => return Err(RunError::BadToken),
-                };
+                let executor = callback_arg(args.first()).ok_or_else(|| {
+                    RunError::Native("TypeError: Promise resolver is not a function".into())
+                })?;
                 let promise = zun_gc::with_current_heap_mut(|heap| heap.alloc_promise());
                 // The executor runs managed code that can move the promise; it is read back
                 // through the guard afterwards (rejection on a throw, and the result).
                 zun_gc::root!(promise = promise);
                 let resolve = self.make_promise_settler(promise.get(), SETTLE_RESOLVE);
                 let reject = self.make_promise_settler(promise.get(), SETTLE_REJECT);
-                match self.invoke_function_value(
+                match self.invoke_callback(
                     executor,
                     vec![Value::Function(resolve), Value::Function(reject)],
                 ) {

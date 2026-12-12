@@ -6,7 +6,6 @@
 // Deferred for v1 (documented, not defects):
 //   * `stringify`'s `replacer` and `space` (indentation) arguments.
 //   * `toJSON` hooks on values.
-//   * `parse`'s `reviver` argument.
 //   * `stringify(undefined)` returns the string "undefined" (JS returns the
 //     `undefined` value; the return type here is `string`).
 //
@@ -206,13 +205,37 @@ class JSON {
 
     // --- parse -------------------------------------------------------------
 
-    static parse(text: any): any {
+    static parse(text: any, reviver: any = undefined): any {
         if (typeof text === "symbol") {
             throw new TypeError("Cannot convert a Symbol value to a string");
         }
         let parser = new JsonParser(String(text));
-        return parser.parseDocument();
+        const result: any = parser.parseDocument();
+        if (typeof reviver !== "function") {
+            return result;
+        }
+        return __zunJsonRevive({ "": result }, "", reviver);
     }
+}
+
+// InternalizeJSONProperty: revive the members of `holder[key]` depth first,
+// then hand the value to `reviver` with the holder as `this`. A member the
+// reviver answers `undefined` for is deleted.
+function __zunJsonRevive(holder: any, key: string, reviver: any): any {
+    const value: any = holder[key];
+    if (value !== null && typeof value === "object") {
+        const names: any = Object.keys(value);
+        for (let i = 0; i < names.length; i++) {
+            const name: any = names[i];
+            const revived: any = __zunJsonRevive(value, name, reviver);
+            if (revived === undefined) {
+                delete value[name];
+            } else {
+                value[name] = revived;
+            }
+        }
+    }
+    return reviver.call(holder, key, value);
 }
 
 // Recursive-descent parser state. `pos` is a UTF-16 code unit index.

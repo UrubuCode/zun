@@ -438,7 +438,9 @@ impl Interp<'_> {
             if let Some((source, flags)) = info {
                 let flag_of = |c: char| Some(Value::Bool(flags.contains(c)));
                 let answer = match name.as_str() {
-                    "source" => Some(Value::Str(source.into())),
+                    "source" => Some(Value::Str(
+                        crate::collections::escape_regex_source(&source).into(),
+                    )),
                     "flags" => Some(Value::Str(zun_core::ordered_flags(&flags).into())),
                     "global" => flag_of('g'),
                     "ignoreCase" => flag_of('i'),

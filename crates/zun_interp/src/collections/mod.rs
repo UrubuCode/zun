@@ -147,8 +147,10 @@ pub(super) fn weak_key(value: &Value) -> Option<zun_gc::Obj> {
 /// passes `null`/`undefined` for an omitted `then`/`catch`/`finally` slot).
 /// Promoted from the preamble closure.
 pub(super) fn callback_arg(value: Option<&Value>) -> Option<zun_core::FunctionHandle> {
-    match value {
-        Some(Value::Function(handle)) => Some(*handle),
+    // A function carried by an `any` may arrive as a cell or a `functionBox`.
+    let value = unbox_arg(value?).ok()?;
+    match zun_gc::with_current_heap(|heap| unbox_function_box(value, heap)) {
+        Value::Function(handle) => Some(handle),
         _ => None,
     }
 }
@@ -1065,12 +1067,63 @@ pub(crate) fn array_join_text(obj: zun_gc::Obj) -> Option<String> {
     })
 }
 
+/// EscapeRegExpPattern: the pattern text as it reads between two slashes. A
+/// `/` outside a character class and a line terminator are escaped, and an
+/// empty pattern is `(?:)`.
+pub(crate) fn escape_regex_source(source: &str) -> String {
+    if source.is_empty() {
+        return "(?:)".to_string();
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut in_class = false;
+    let mut chars = source.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                out.push(c);
+                match chars.next() {
+                    // An escaped line terminator keeps one backslash.
+                    Some('\n') => out.push('n'),
+                    Some('\r') => out.push('r'),
+                    Some('\u{2028}') => out.push_str("u2028"),
+                    Some('\u{2029}') => out.push_str("u2029"),
+                    Some(next) => out.push(next),
+                    None => {}
+                }
+                continue;
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '/' if !in_class => out.push('\\'),
+            '\n' => {
+                out.push_str("\\n");
+                continue;
+            }
+            '\r' => {
+                out.push_str("\\r");
+                continue;
+            }
+            '\u{2028}' => {
+                out.push_str("\\u2028");
+                continue;
+            }
+            '\u{2029}' => {
+                out.push_str("\\u2029");
+                continue;
+            }
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A regexp object's string form, `/source/flags`, with the flags in canonical
 /// order; `None` when `obj` is not a regexp. The one assembly every
 /// stringification path (`String(re)`, `re.toString()`, template literals)
 /// goes through.
 pub(crate) fn regex_to_string(heap: &zun_gc::Heap, obj: zun_gc::Obj) -> Option<String> {
-    let source = heap.regex_source(obj)?;
+    let source = escape_regex_source(heap.regex_source(obj)?);
     let flags = zun_core::ordered_flags(heap.regex_flags(obj).unwrap_or(""));
     Some(format!("/{source}/{flags}"))
 }

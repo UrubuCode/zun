@@ -67,6 +67,66 @@ impl Checker<'_> {
                 };
             }
         }
+        // A key of unknown type may hold a Symbol: decide at run time.
+        if key.ty == Ty::Any && dynamic_receiver {
+            let (key_slot, key_name) = self.synthetic_local(cx, Ty::Any);
+            let (object_slot, object_name) = self.synthetic_local(cx, object.ty);
+            let store = |slot, value: hir::Expr| hir::Expr {
+                ty: value.ty,
+                kind: hir::ExprKind::Assign {
+                    slot,
+                    value: Box::new(value),
+                },
+                span,
+            };
+            let (key_ast, object_ast) = (ast::Expr::Ident(key_name), ast::Expr::Ident(object_name));
+            let test = self.check_expr(
+                cx,
+                &ast::Expr::Binary {
+                    op: ast::BinaryOp::Eq,
+                    lhs: Box::new(ast::Expr::Unary {
+                        op: ast::UnaryOp::Typeof,
+                        operand: Box::new(key_ast.clone()),
+                        span,
+                    }),
+                    rhs: Box::new(ast::Expr::String {
+                        value: "symbol".to_string(),
+                        span,
+                    }),
+                    span,
+                },
+            );
+            let text = ast::Expr::Template {
+                parts: vec![ast::TemplatePart::Expr(Box::new(key_ast.clone()))],
+                span,
+            };
+            let by_name = self.check_in_operator(cx, &text, &object_ast, span);
+            if let Some((id, _)) = zun_natives::resolve("collections", "symbolHas") {
+                let (object_read, key_read) =
+                    (self.check_expr(cx, &object_ast), self.check_expr(cx, &key_ast));
+                let by_symbol = hir::Expr {
+                    kind: hir::ExprKind::CallBuiltin {
+                        id,
+                        args: vec![Self::box_to_any(object_read), key_read],
+                    },
+                    ty: Ty::Boolean,
+                    span,
+                };
+                let chosen = hir::Expr {
+                    kind: hir::ExprKind::Conditional {
+                        condition: Box::new(test),
+                        when_true: Box::new(by_symbol),
+                        when_false: Box::new(by_name),
+                    },
+                    ty: Ty::Boolean,
+                    span,
+                };
+                return crate::check::default_args::run_all_before(
+                    vec![store(key_slot, key), store(object_slot, object)],
+                    chosen,
+                );
+            }
+        }
         let key = if key.ty != Ty::String && !key.ty.is_error() {
             self.to_string_for_parse(key)
         } else {
