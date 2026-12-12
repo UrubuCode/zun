@@ -365,11 +365,11 @@ fn check_impl(
     {
         let mut assigned: HashSet<String> = HashSet::new();
         for function in &program.functions {
-            checker.collect_mutated_names(&function.body.statements, &mut assigned);
+            checker.collect_assigned_outer_names(function, &mut assigned);
         }
         for class in &program.classes {
             for method in &class.methods {
-                checker.collect_mutated_names(&method.body.statements, &mut assigned);
+                checker.collect_assigned_outer_names(method, &mut assigned);
             }
         }
         // Function-valued module bindings (`let f = function () {}`) that any
@@ -844,6 +844,9 @@ struct FunctionCx {
     /// Captured names backed by a forward cell in an enclosing frame: a read
     /// tests for the uninitialized mark.
     forward_captures: HashSet<String>,
+    /// Captured names whose variable is a top-level binding, not a local of an
+    /// enclosing function that happens to share the name of one.
+    module_captures: HashSet<String>,
     /// Lexical names each open block declares *later*: `(index of the block's
     /// scope in `scopes`, names its `let`/`const` statements declare)`. A name
     /// read while it is still here and not yet in that scope is in its

@@ -292,7 +292,15 @@ impl Checker<'_> {
             && cx.scopes.get(1).and_then(|s| s.get(name).copied()) == Some(slot)
             && (matches!(
                 cx.locals[slot as usize],
-                Ty::Any | Ty::F64 | Ty::Boolean | Ty::String
+                Ty::Any
+                    | Ty::F64
+                    | Ty::Boolean
+                    | Ty::String
+                    | Ty::Array
+                    | Ty::Map
+                    | Ty::Set
+                    | Ty::DynamicObject
+                    | Ty::Instance(_)
             ) || (cx.locals[slot as usize] == Ty::Function(hir::DYNAMIC_FUNCTION)
                 && self.reassigned_fn_names.contains(name)))
     }

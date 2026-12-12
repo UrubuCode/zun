@@ -172,6 +172,33 @@ impl Checker<'_> {
         }
     }
 
+    /// The names `function` assigns that may belong to the module: a parameter
+    /// or a binding of the body's own block is the function's. (A name declared
+    /// only in a nested block is kept: the body may still assign the outer one.)
+    pub(super) fn collect_assigned_outer_names(
+        &self,
+        function: &ast::Function,
+        assigned: &mut HashSet<String>,
+    ) {
+        let mut names = HashSet::new();
+        self.collect_mutated_names(&function.body.statements, &mut names);
+        for parameter in &function.params {
+            names.remove(self.text(&parameter.name));
+        }
+        for statement in &function.body.statements {
+            match statement {
+                ast::Stmt::Let { name, .. } => {
+                    names.remove(self.text(name));
+                }
+                ast::Stmt::Destructure { pattern, .. } => pattern_names(pattern, &mut |name| {
+                    names.remove(self.text(name));
+                }),
+                _ => {}
+            }
+        }
+        assigned.extend(names);
+    }
+
     /// Every name the statements of one function body declare, at any block
     /// depth, without entering nested functions.
     pub(super) fn declared_names(&self, statements: &[ast::Stmt], names: &mut HashSet<String>) {

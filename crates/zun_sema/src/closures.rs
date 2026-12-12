@@ -25,6 +25,20 @@ impl Checker<'_> {
             })
             .map(|capture| capture.name.clone())
             .collect();
+        let module_captures = captures
+            .iter()
+            .filter(|capture| match capture.source {
+                hir::CaptureSource::Local(slot) => {
+                    outer.is_module_scope
+                        && outer.scopes.get(1).and_then(|scope| scope.get(&capture.name))
+                            == Some(&slot)
+                }
+                hir::CaptureSource::Environment { .. } => {
+                    outer.module_captures.contains(&capture.name)
+                }
+            })
+            .map(|capture| capture.name.clone())
+            .collect();
         let takes_this = std::mem::take(&mut self.closure_takes_this);
         let is_method = std::mem::take(&mut self.closure_is_method);
         for capture in &captures {
@@ -60,6 +74,7 @@ impl Checker<'_> {
             forward_slots: HashSet::new(),
             forward_pending: HashSet::new(),
             forward_captures,
+            module_captures,
             pending_lexical: Vec::new(),
             param_slot_count: 0,
             boxed: HashSet::new(),
@@ -173,7 +188,8 @@ impl Checker<'_> {
             &mut body,
             &inner.boxed,
             &inner.locals,
-            function.params.len() + usize::from(takes_this),
+            // The environment is slot zero, ahead of the receiver.
+            1 + function.params.len() + usize::from(takes_this),
         );
         // An expression-bodied arrow whose body is a void call (`() => log(x)`)
         // returns nothing: evaluate it as a statement, then return bare.
@@ -615,6 +631,12 @@ impl Checker<'_> {
                 return;
             }
             if let Some(slot) = cx.lookup(text) {
+                // A module binding some function assigns lives in the realm
+                // store: a closure that captured the entry's own copy went on
+                // reading and writing a variable nobody else saw.
+                if self.reads_through_global(cx, text, slot) {
+                    return;
+                }
                 if uses.slot_set.insert(slot) {
                     uses.slots.push(slot);
                 }

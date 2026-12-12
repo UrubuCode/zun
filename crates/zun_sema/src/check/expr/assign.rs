@@ -122,7 +122,8 @@ impl Checker<'_> {
                     // realm store, which module-scope reads consult once any
                     // function body assigns the name.
                     if self.module_globals.contains(&text)
-                        && matches!(capture.ty, Ty::Any | Ty::F64 | Ty::Boolean | Ty::String)
+                        && cx.module_captures.contains(&text)
+                        && !matches!(capture.ty, Ty::Function(_))
                     {
                         let load = || hir::Expr {
                             kind: hir::ExprKind::CaptureLoad {

@@ -357,7 +357,13 @@ impl<'a> Interp<'a> {
             "arrayFlat" => {
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let depth_raw = self.dyn_to_number(args.get(1).unwrap_or(&Value::Void))?;
+                // `flat()` flattens one level; `flat(undefined)` is the same.
+                let depth_raw = match args.get(1) {
+                    Some(value) if !matches!(unbox_arg(value)?, Value::Void) => {
+                        self.dyn_to_number(value)?
+                    }
+                    _ => 1.0,
+                };
                 let depth = if depth_raw.is_nan() || depth_raw < 0.0 {
                     0
                 } else {

@@ -23,8 +23,37 @@ impl Checker<'_> {
                     return;
                 }
                 let text = self.text(name).to_string();
+                // As for a plain `let`: a binding that is reassigned and that a
+                // closure may capture lives in a cell from its declaration, so
+                // a read lowered before the capture already goes through it.
+                let captured_and_written = cx.mutated_names.contains(&text)
+                    && cx.mutated_names.contains(&format!("\u{1}{text}"))
+                    && !matches!(slot_ty, Ty::Function(_));
                 let slot = cx.declare(&text, slot_ty);
-                out.push(hir::Stmt::Let { slot, init: value });
+                if captured_and_written {
+                    cx.boxed.insert(slot);
+                    out.push(hir::Stmt::BoxedLet { slot, init: value });
+                } else {
+                    out.push(hir::Stmt::Let { slot, init: value });
+                }
+                // A name a top-level destructuring binds is a module global.
+                // It is mirrored at once: a later default may read it.
+                if cx.is_module_scope
+                    && cx.scopes.len() == 2
+                    && self.module_globals.contains(&text)
+                    && self.globals_read_in_functions.contains(&text)
+                {
+                    let read = hir::Expr {
+                        kind: if captured_and_written {
+                            hir::ExprKind::CellLoad { slot }
+                        } else {
+                            hir::ExprKind::Local(slot)
+                        },
+                        ty: slot_ty,
+                        span,
+                    };
+                    out.push(hir::Stmt::Expr(self.global_set_expr(&text, read, span)));
+                }
             }
             ast::Pattern::Array { elements, rest, .. } => {
                 // A string destructures by code point.

@@ -47,6 +47,7 @@ impl Checker<'_> {
             forward_slots: HashSet::new(),
             forward_pending: HashSet::new(),
             forward_captures: HashSet::new(),
+            module_captures: HashSet::new(),
             pending_lexical: Vec::new(),
             param_slot_count: 0,
             boxed: HashSet::new(),
