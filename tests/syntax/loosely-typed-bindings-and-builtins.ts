@@ -6,3 +6,4 @@ function inner() { let q = 1; const up = () => { q = { deep: true }; }; up(); le
 const s = "  hi  "; console.log("[" + s.trimLeft() + "]", "[" + s.trimRight() + "]", s.toString() === s, s.valueOf().length, Array(3).fill().map((_: any, i: any) => i).join());
 try { "abc".nope(); } catch (e: any) { console.log(e.name); } console.log("abc".nope, (5).toString(), [3, 1].toString(), "ab".at(), [1, 2].with(0, 9).join());
 let last = 0; for (const x of [1, 2]) { last = x; } last = null; console.log(last); let u; u = 1; u = "x"; console.log(u);
+const anyText: any = "  hi  "; console.log("[" + anyText.trimLeft() + "][" + anyText.trimRight() + "]", ["trimLeft"].map((k: any) => anyText[k]()).join());

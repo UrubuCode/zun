@@ -214,7 +214,13 @@ impl<'a> Interp<'a> {
                         receiver_concrete
                     };
                 if let Value::Str(_) = &receiver_concrete {
-                    if let Some((id, native)) = zun_natives::resolve("string", &member) {
+                    // Annex B spells two of the trims a second way.
+                    let native_name = match member.as_ref() {
+                        "trimLeft" => "trimStart",
+                        "trimRight" => "trimEnd",
+                        other => other,
+                    };
+                    if let Some((id, native)) = zun_natives::resolve("string", native_name) {
                         let mut native_values = Vec::with_capacity(args.len() - 1);
                         native_values.push(receiver_concrete.clone());
                         for arg in &args[2..] {
