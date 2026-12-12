@@ -67,6 +67,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         for (index, default) in defaults.iter().enumerate() {
             let Some(default) = default else { continue };
             let slot = slot_offset + index as u16;
+            let mut omitted = None;
             if is_cell(slot) {
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
                 self.emit_dynamic_load("$value");
@@ -74,9 +75,17 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     self.emit(Instruction::simple(Opcode::ConstUndef));
                 } else {
                     self.emit_const_null(NullKind::Any);
+                    self.emit(Instruction::simple(Opcode::CmpEq));
+                    omitted = Some(self.emit_branch(Opcode::BranchTrue));
+                    self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
+                    self.emit_dynamic_load("$value");
+                    self.emit(Instruction::simple(Opcode::ConstUndef));
                 }
                 self.emit(Instruction::simple(Opcode::CmpEq));
                 let skip = self.emit_branch(Opcode::BranchFalse);
+                if let Some(omitted) = omitted {
+                    self.patch_to_here(omitted);
+                }
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
                 self.expr(default);
                 self.emit(Instruction::simple(Opcode::BoxAny));
@@ -88,14 +97,24 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
             self.emit(Instruction::simple(Opcode::BoxAny));
             // Dynamic params use `undefined` as the omitted marker (an explicit
-            // `null` keeps its value); typed params keep the null sentinel.
+            // `null` keeps its value). A typed call site marks an omitted typed
+            // param with the null sentinel, while a dynamic one, or an explicit
+            // `f(undefined)`, passes `undefined`: both take the default.
             if locals.get(slot as usize) == Some(&zun_sema::hir::Ty::Any) {
                 self.emit(Instruction::simple(Opcode::ConstUndef));
             } else {
                 self.emit_const_null(NullKind::Any);
+                self.emit(Instruction::simple(Opcode::CmpEq));
+                omitted = Some(self.emit_branch(Opcode::BranchTrue));
+                self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
+                self.emit(Instruction::simple(Opcode::BoxAny));
+                self.emit(Instruction::simple(Opcode::ConstUndef));
             }
             self.emit(Instruction::simple(Opcode::CmpEq));
             let skip = self.emit_branch(Opcode::BranchFalse);
+            if let Some(omitted) = omitted {
+                self.patch_to_here(omitted);
+            }
             self.expr(default);
             self.emit(Instruction::new(Opcode::StoreLocal, Operand::Local(slot)));
             self.patch_to_here(skip);

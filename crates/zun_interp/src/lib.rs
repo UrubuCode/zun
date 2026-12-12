@@ -577,6 +577,14 @@ impl Interp<'_> {
                             (JitKind::Num(n @ (NumKind::F32 | NumKind::F64)), Value::Bool(b)) => {
                                 Some(Value::Float(if b { 1.0 } else { 0.0 }, n))
                             }
+                            // `undefined` for a parameter with a default value
+                            // is left for the prologue to replace.
+                            (JitKind::Num(NumKind::F32 | NumKind::F64), Value::Void)
+                                if decoded::decoded_for(body.code)
+                                    .tests_omitted_param(index as u16) =>
+                            {
+                                Some(Value::Void)
+                            }
                             (JitKind::Num(n @ (NumKind::F32 | NumKind::F64)), Value::Void) => {
                                 Some(Value::Float(f64::NAN, n))
                             }

@@ -19,6 +19,19 @@ pub(crate) struct DecodedBody {
 }
 
 impl DecodedBody {
+    /// Whether the body replaces an omitted typed parameter `slot` with its
+    /// default: the `slot === undefined` test the default-value prologue emits.
+    pub(crate) fn tests_omitted_param(&self, slot: u16) -> bool {
+        use zun_il::{Opcode, Operand};
+        self.instructions.windows(4).any(|window| {
+            window[0].0.opcode == Opcode::LoadLocal
+                && matches!(window[0].0.operand, Operand::Local(local) if local == slot)
+                && window[1].0.opcode == Opcode::BoxAny
+                && window[2].0.opcode == Opcode::ConstUndef
+                && window[3].0.opcode == Opcode::CmpEq
+        })
+    }
+
     fn build(code: &[u8]) -> Self {
         let mut instructions = Vec::new();
         let mut index_of = vec![NOT_START; code.len()];
