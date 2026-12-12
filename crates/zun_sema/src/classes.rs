@@ -10,8 +10,8 @@ use zun_syntax::ast;
 use zun_natives::NATIVE_CARRIER_BASES as NATIVE_CARRIERS;
 
 /// Built-ins the checker lowers by name, before it looks for a class. A program
-/// class of one of these names is refused ("duplicate class") instead of being
-/// half the program's and half the runtime's.
+/// class of one of these names is refused instead of being half the program's
+/// and half the runtime's.
 const LOWERED_BY_NAME: &[&str] = &[
     "Array", "Atomics", "BigInt", "FinalizationRegistry", "JSON", "Map", "RegExp", "Set",
     "WeakMap", "WeakRef", "WeakSet", "crypto",
@@ -90,7 +90,18 @@ impl<'a> Checker<'a> {
         for c in &program.classes {
             let name = self.text(&c.name).to_string();
             let index = self.classes.len() as u32;
-            if self.classes_by_name.insert(name, index).is_some() {
+            let built_in = LOWERED_BY_NAME.contains(&name.as_str());
+            let of_prelude = c.span.start >= self.prelude_start;
+            if built_in && c.scope.is_none() && !of_prelude && self.prelude_start != u32::MAX {
+                self.error(
+                    c.name.span,
+                    format!("a class named `{name}` is not supported: the name is the built-in's"),
+                );
+            }
+            let duplicate = self.classes_by_name.insert(name, index).is_some();
+            // The prelude's own class of a name refused above is not a second
+            // mistake of the program.
+            if duplicate && !(built_in && of_prelude) {
                 self.error(c.name.span, "duplicate class");
             }
             let base_name = c.base.as_ref().map(|b| self.text(b).to_string());

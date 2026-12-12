@@ -85,7 +85,7 @@ fn a_class_named_like_an_intrinsic_is_refused() {
         let ast = zun_syntax::oxc::parse_subset(&src, true).expect("parses");
         zun_sema::check(&src, &ast, &mut diags);
         assert!(
-            diags.iter().any(|d| d.message.contains("duplicate class")),
+            diags.iter().any(|d| d.message.contains("is not supported")),
             "`{name}`: {diags:?}"
         );
     }
