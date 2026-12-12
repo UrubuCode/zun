@@ -85,6 +85,8 @@ fn run_both(name: &str, src: &str) -> (Vec<String>, u64, u64) {
 
 /// The guard holds on every iteration: the loop runs native and never deopts.
 fn fast_path(name: &str, src: &str, want: &[&str]) {
+    // The stress sweep changes the deopt count of every run in the process.
+    let _env = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (lines, transfers, deopts) = run_both(name, src);
     assert_eq!(lines, want, "{name}: unexpected output");
     assert!(transfers > 0, "{name}: the loop never reached native code");
@@ -93,6 +95,8 @@ fn fast_path(name: &str, src: &str, want: &[&str]) {
 
 /// The guard fails: the loop still runs native, and hands back at the compare.
 fn deopts(name: &str, src: &str, want: &[&str]) {
+    // The stress sweep changes the deopt count of every run in the process.
+    let _env = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (lines, transfers, deopts) = run_both(name, src);
     assert_eq!(lines, want, "{name}: unexpected output");
     assert!(transfers > 0, "{name}: the loop never reached native code");
@@ -101,6 +105,8 @@ fn deopts(name: &str, src: &str, want: &[&str]) {
 
 /// The shape has no lowering: the loop stays interpreted, with the same result.
 fn refused(name: &str, src: &str, want: &[&str]) {
+    // The stress sweep changes the deopt count of every run in the process.
+    let _env = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (lines, transfers, _) = run_both(name, src);
     assert_eq!(lines, want, "{name}: unexpected output");
     assert_eq!(transfers, 0, "{name}: the loop was expected to stay interpreted");
