@@ -114,9 +114,40 @@ box.any + a globalSet builtin, because the name appears as an identifier word
 inside some function body (globals_read_in_functions)
 ```
 
-The fix is its own stage (the analysis is whole-program; see the reverted
-attempt below). Measure with a name the prelude does not use, or the mirror is
-what you are measuring.
+**Fixed for numeric bindings, 2026-12-12, and the paragraph above is now
+history.** The mirror is still there; its storage changed. A top-level `let`
+initialised from a number literal, every assignment to which is syntactically a
+number, gets an `f64` static field of the synthetic `<Module>` type, so the
+mirror is one `stsfld` and a read inside a function is `ldsfld` -- neither is a
+host call and both are lowered by the typed translator. A binding nothing
+assigns to folds to its literal instead. (The annotated spellings
+`let sum: number = 0` and `const N: number = 5` already did both; the
+annotation requirement is what went away.)
+
+Re-measured the A/B/A above in one session, interleaved, end to end:
+
+```
+                before (773b0dcf)        after
+let sum         1997 / 1567 / 1431 ms    470 / 154 / 128 ms
+let zzq7         143 /  142 /  113 ms    135 / 131 / 115 ms
+```
+
+The 680x from the variable's name alone is gone. `ZUN_MIRROR_TRACE=1` now says
+which of the two forms a mirrored name got, so a measurement cannot read a
+`stsfld` mirror as the expensive one.
+
+**What this did not fix, measured on `../rts/bench/analytic.ts`:** a module
+binding read by a closure *at module scope* is not a `globalGet` at all -- the
+closure captures the entry's local, and a captured-and-assigned local is
+cell-boxed, so each read is `ldloc env; lddyn "cell"; unbox.any;
+lddyn "value"; unbox.any` against a `DynamicObject` environment. So
+`machine Math.floor captured` only fell 1678 -> 1068 ns (the write mirror,
+nothing else), `machine Math.sqrt captured` 1648 -> 1114, and the read-only
+`machine mask by captured` did not move at all (122 -> 130 ns, against
+`mask by literal` at 4.6). The `alloc ... escaping` rows did not move either
+(1281.74 ns before and after): their `KEEP` is `let KEEP: any = null`, and
+both mechanisms admit only `f64`. 169 `[jit] loop` refusals, 142
+`osr-enter`, 2 `osr-skip`, unchanged.
 
 What remains true from the old finding: whole-method eligibility of `<main>` is
 still refused (a module body almost always contains a dynamic op, and the std
@@ -137,7 +168,11 @@ JITting the module entry as a whole method (as .NET does for `Main`) is still
 deferred -- a heuristic that drops the realm-store mirror for "unread"
 top-level bindings was prototyped and reverted because it silently breaks
 self-reassigning top-level functions, nested function expressions, exports and
-`eval` (the soundness analysis is whole-program, not local).
+`eval` (the soundness analysis is whole-program, not local). The 2026-12-12
+change above does **not** reopen that: it keeps the mirror and changes where it
+stores, so no reader loses sight of a binding, and the proof it needs is local
+to one binding's initializer and its assignment sites.
+
 ## Measured 2026-12-01 (exec x3 min, ms)
 
 | workload | ms |

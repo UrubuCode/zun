@@ -34,5 +34,19 @@ fn a_name_the_prelude_uses_locally_is_not_mirrored() {
 #[test]
 fn a_name_the_program_reads_in_a_function_is_mirrored() {
     let hir = main_hir("let sum = 0; function show() { return sum; } sum = 1; show();");
-    assert!(hir.contains("String(\"sum\")"), "{hir}");
+    // The mirror has two storage shapes, and this `sum` now takes the cheaper
+    // one: it is initialised from a number literal and every assignment to it
+    // is a number, so sema gives it a static field of the synthetic `<Module>`
+    // type (`zun_sema/src/check/mod.rs`). The mirror beside the local's store
+    // is then one `StaticFieldSet`, and with the realm store gone so is the
+    // `String("sum")` key this looked for. A binding that proves less still
+    // mirrors by name through a `globalSet` builtin call.
+    //
+    // Either shape is a mirror and is what lets `show` observe the write;
+    // neither of them would mean there is no mirror at all, which is what this
+    // test is here to catch.
+    assert!(
+        hir.contains("String(\"sum\")") || hir.contains("StaticFieldSet"),
+        "{hir}"
+    );
 }

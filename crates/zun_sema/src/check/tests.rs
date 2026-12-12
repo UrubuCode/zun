@@ -1627,3 +1627,364 @@ fn a_conditional_over_element_reads_narrows_only_at_a_numeric_consumer() {
     );
     assert!(mixed.contains(&any), "{mixed}");
 }
+
+// ---------------------------------------------------------------- module bindings
+//
+// A module-scope `let`/`const` read inside a function lowers to `globalGet`, a
+// lookup by string name on the realm global object. Two mechanisms replace it
+// with something the typed translator can lower -- a constant fold and a static
+// field of the synthetic `<Module>` type -- and these pin which bindings each
+// one admits, and which it must refuse.
+
+/// The lowered body of the first declared function in `src`.
+fn first_function_body(src: &str) -> String {
+    format!("{:?}", check_ok(src).functions[0].body)
+}
+
+#[test]
+fn unannotated_literal_module_binding_folds_at_every_read() {
+    // Step 1: the fold no longer asks for an annotation. A number literal is
+    // `f64` and a boolean literal `boolean`, which is the whole of what the
+    // annotation was proving.
+    for (init, folded) in [("1023", "Number(1023.0)"), ("true", "Boolean(true)")] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = {init};\nread();");
+        let body = first_function_body(&src);
+        assert!(body.contains(folded), "`let K = {init}` must fold: {body}");
+        assert!(
+            !body.contains("CallBuiltin"),
+            "a folded read leaves no lookup: {body}"
+        );
+        // The annotated spelling, which already folded, lowers identically.
+        let annotated = format!(
+            "function read(): any {{ return K; }}\nlet K: {} = {init};\nread();",
+            if init == "true" { "boolean" } else { "number" }
+        );
+        assert_eq!(body, first_function_body(&annotated), "{init}");
+    }
+}
+
+#[test]
+fn a_module_binding_with_a_non_literal_initializer_does_not_fold() {
+    for init in ["1 + 1", "\"text\"", "[1]", "{}", "null"] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = {init};\nread();");
+        let body = first_function_body(&src);
+        assert!(
+            body.contains("CallBuiltin"),
+            "`let K = {init}` must keep its lookup: {body}"
+        );
+    }
+}
+
+#[test]
+fn an_assigned_module_binding_does_not_fold() {
+    // The fold is only sound for a binding nothing writes, and the write may
+    // sit in a function body, a top-level statement or a closure.
+    for setter in [
+        "function bump(): void { K = 2; }",
+        "K = 2;",
+        "const bump = (): void => { K = 2; };",
+    ] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = 1;\n{setter}");
+        let body = first_function_body(&src);
+        assert!(
+            !body.contains("Number(1.0)"),
+            "`{setter}` must stop the fold: {body}"
+        );
+    }
+}
+
+#[test]
+fn a_numerically_assigned_module_binding_gets_a_static_field() {
+    // Step 2: every assignment is syntactically a number, so the binding lives
+    // in an `f64` static of `<Module>`: `ldsfld` to read, `stsfld` to write.
+    let hir = check_ok(
+        "function read(): number { return K; }\n\
+         function bump(): void { K = K * 2; }\n\
+         let K = 1;\nbump();",
+    );
+    let read = format!("{:?}", hir.functions[0].body);
+    let bump = format!("{:?}", hir.functions[1].body);
+    assert!(read.contains("StaticFieldGet"), "{read}");
+    assert!(bump.contains("StaticFieldSet"), "{bump}");
+    let module_type = hir.classes.last().expect("the <Module> type");
+    assert_eq!(module_type.name, "<Module>");
+    assert_eq!(module_type.fields[0].name, "K");
+    assert_eq!(module_type.fields[0].ty, Ty::F64);
+    assert!(module_type.fields[0].is_static);
+}
+
+#[test]
+fn a_module_binding_an_unproven_assignment_reaches_keeps_its_realm_lookup() {
+    // Each of these writes something that is not provably a number, so the
+    // binding keeps the dynamic realm store rather than an `f64` slot.
+    for setter in [
+        // A string, which `+` would concatenate rather than add.
+        "function set(s: string): void { K = s; }",
+        "function set(): void { K = \"text\"; }",
+        "function set(s: string): void { K = K + s; }",
+        // An `any`, which may be anything at all.
+        "function set(v: any): void { K = v; }",
+        // An array element: a number only if the array is a numeric view, and
+        // nothing here says which array a module binding is written from.
+        "function set(xs: any): void { K = xs[0]; }",
+        // A write inside a nested closure of a function body.
+        "function set(s: string): void { const inner = (): void => { K = s; }; inner(); }",
+        // A write inside a parameter default -- a site the mirror scan does not
+        // visit, which is why the step-2 proof walks the program itself.
+        "function set(a: any = (K = \"text\")): void {}",
+    ] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = 1;\n{setter}");
+        let body = first_function_body(&src);
+        assert!(
+            !body.contains("StaticFieldGet") && !body.contains("Number(1.0)"),
+            "`{setter}` must keep the realm lookup: {body}"
+        );
+        assert!(body.contains("CallBuiltin"), "`{setter}`: {body}");
+    }
+}
+
+#[test]
+fn a_write_in_a_class_method_parameter_default_stops_the_static_field() {
+    // A method's parameter default is an expression that neither `assigned`
+    // nor `top_assigned` visits -- they walk statement lists.
+    // `all_assignment_markers` walks the declarations, so it sees this one.
+    //
+    // A class *field* initializer is not in this test because it is refused by
+    // another mechanism, not by this walk: `class C { tag: any = (K = "text") }`
+    // is not a diagnostic -- the store is recorded and the repeat pass declares
+    // `K` itself `any` (`widened_lets`), which both unannotated mechanisms now
+    // consult. `a_module_binding_widened_to_any_gets_no_numeric_static_field`
+    // pins that case.
+    let body = first_function_body(
+        "function read(): any { return K; }\n\
+         class C { tag(a: any = (K = \"text\")): void {} }\n\
+         let K = 1;\nnew C().tag();",
+    );
+    assert!(
+        !body.contains("StaticFieldGet") && !body.contains("Number(1.0)"),
+        "{body}"
+    );
+    // The same position with a number: the walk has to *see* the write to stop
+    // the fold, and once seen the write is provably numeric, so the binding is
+    // admitted to the static instead. A fold here would answer 1 where node
+    // answers 2, which is what makes this the load-bearing half of the test.
+    let numeric = first_function_body(
+        "function read(): any { return K; }\n\
+         class C { tag(a: any = (K = 2)): void {} }\n\
+         let K = 1;\nnew C().tag();",
+    );
+    assert!(!numeric.contains("Number(1.0)"), "{numeric}");
+    assert!(numeric.contains("StaticFieldGet"), "{numeric}");
+}
+
+#[test]
+fn a_boolean_module_binding_gets_no_unannotated_static_field() {
+    // `numeric_source` proves numbers, so it cannot carry a boolean. An
+    // assigned unannotated boolean binding therefore keeps its realm store;
+    // one nothing assigns to has already folded.
+    let body = first_function_body(
+        "function read(): any { return K; }\n\
+         function flip(): void { K = false; }\n\
+         let K = true;\nflip();",
+    );
+    assert!(!body.contains("StaticFieldGet"), "{body}");
+    assert!(body.contains("CallBuiltin"), "{body}");
+}
+
+#[test]
+fn a_write_inside_a_template_interpolation_is_part_of_the_proof() {
+    // `` `${K = 2}` `` assigns `K` from a position no statement list visits:
+    // the interpolation is an expression inside a template literal. The walk
+    // used to stop at the template, so `K` folded to its literal and `read()`
+    // answered 1 where node answers 2.
+    //
+    // Seen, the write is numeric, so the binding is admitted to the static
+    // field and every read answers the written value.
+    let numeric = first_function_body(
+        "function read(): any { return K; }\n\
+         let K = 1;\n\
+         const s: string = `${K = 2}`;",
+    );
+    assert!(!numeric.contains("Number(1.0)"), "must not fold: {numeric}");
+    assert!(numeric.contains("StaticFieldGet"), "{numeric}");
+    // The same position with a non-number refuses both mechanisms.
+    let text = first_function_body(
+        "function read(): any { return K; }\n\
+         let K = 1;\n\
+         const s: string = `${K = \"text\"}`;",
+    );
+    assert!(
+        !text.contains("Number(1.0)") && !text.contains("StaticFieldGet"),
+        "{text}"
+    );
+    assert!(text.contains("CallBuiltin"), "{text}");
+}
+
+#[test]
+fn a_write_in_a_nested_arrow_parameter_default_is_part_of_the_proof() {
+    // The parameter default of a *function expression* -- an arrow here -- is
+    // not in its body's statement list, and the walk's closure arm only
+    // visited the body. `K` folded to 1 where node answers 2.
+    let numeric = first_function_body(
+        "function read(): any { return K; }\n\
+         let K = 1;\n\
+         const set: any = (a: any = (K = 2)): any => a;\n\
+         set();",
+    );
+    assert!(!numeric.contains("Number(1.0)"), "must not fold: {numeric}");
+    assert!(numeric.contains("StaticFieldGet"), "{numeric}");
+    let text = first_function_body(
+        "function read(): any { return K; }\n\
+         let K = 1;\n\
+         const set: any = (a: any = (K = \"text\")): any => a;\n\
+         set();",
+    );
+    assert!(
+        !text.contains("Number(1.0)") && !text.contains("StaticFieldGet"),
+        "{text}"
+    );
+    assert!(text.contains("CallBuiltin"), "{text}");
+}
+
+#[test]
+fn a_top_level_destructure_rebinding_the_name_refuses_both_mechanisms() {
+    // `var K = 1; var [K] = ["text"];` declares one binding twice, so neither
+    // initializer is what a read answers -- node answers `"text"`. The markers
+    // are keyed by name and cannot say which declaration a write reached, so
+    // the binding is refused rather than proved.
+    let body = first_function_body(
+        "function read(): any { return K; }\n\
+         var K = 1;\n\
+         var [K] = [\"text\"];",
+    );
+    assert!(
+        !body.contains("Number(1.0)") && !body.contains("StaticFieldGet"),
+        "{body}"
+    );
+    assert!(body.contains("CallBuiltin"), "{body}");
+}
+
+#[test]
+fn a_write_inside_a_destructuring_default_is_part_of_the_proof() {
+    // A pattern is not a statement list either: the default of an element or
+    // of a property, and a computed key, are expressions the walk has to
+    // enter. Unwalked, each of these folded `K` to 1 where node answers 2.
+    //
+    // The writes here are numbers on purpose. A *non-numeric* write in the
+    // same position is caught by a different mechanism -- checking the default
+    // records the store, and the repeat pass declares the binding `any`
+    // (`a_module_binding_widened_to_any_gets_no_numeric_static_field`) -- so
+    // only a numeric one could ever have been a wrong answer.
+    for pattern in [
+        "const [a = (K = 2)]: any = xs;",
+        "const { p: b = (K = 2) }: any = o;",
+        "const { [(K = 2)]: c }: any = o;",
+    ] {
+        let body = first_function_body(&format!(
+            "function read(): any {{ return K; }}\n\
+             let K = 1;\n\
+             const xs: any = [];\n\
+             const o: any = {{}};\n\
+             {pattern}"
+        ));
+        assert!(!body.contains("Number(1.0)"), "`{pattern}`: {body}");
+        assert!(body.contains("StaticFieldGet"), "`{pattern}`: {body}");
+    }
+}
+
+#[test]
+fn a_program_that_generates_code_keeps_every_binding_in_the_realm_store() {
+    // `eval` and `new Function` take a string, so a write through them is
+    // invisible to any walk over the AST. The same gate that keeps every realm
+    // mirror refuses both unannotated mechanisms; an explicit annotation is
+    // the program's own statement about the binding and still counts.
+    for generator in ["eval(\"K = 2\");", "const f: any = new Function(\"return 1;\");"] {
+        let body = first_function_body(&format!(
+            "function read(): any {{ return K; }}\nlet K = 1;\n{generator}"
+        ));
+        assert!(
+            !body.contains("Number(1.0)") && !body.contains("StaticFieldGet"),
+            "`{generator}`: {body}"
+        );
+        assert!(body.contains("CallBuiltin"), "`{generator}`: {body}");
+    }
+}
+
+#[test]
+fn a_module_binding_widened_to_any_gets_no_numeric_static_field() {
+    // A class field initializer writing the binding is *not* rejected: the
+    // first pass records the store, and the repeat declares the binding `any`
+    // (`widened_lets`). An `f64` static would be a second, contradicting
+    // answer about the same name, so both unannotated mechanisms consult that
+    // set. Node answers `"text"` for `read()` here.
+    let body = first_function_body(
+        "function read(): any { return K; }\n\
+         class C { tag: any = (K = \"text\"); }\n\
+         let K = 1;\n\
+         new C();",
+    );
+    assert!(
+        !body.contains("Number(1.0)") && !body.contains("StaticFieldGet"),
+        "{body}"
+    );
+    assert!(body.contains("CallBuiltin"), "{body}");
+}
+
+#[test]
+fn a_name_the_prelude_declares_locally_still_reaches_the_static_field() {
+    // The marker walk reads the whole compiled source, prelude included, and
+    // the markers are keyed by name: a prelude function with a local called
+    // `count` left `DECLARED count` (and its own writes) in the same set, so
+    // every user binding of that name was refused. Those are the commonest
+    // names there are -- on this base the prelude declares `i` 110 times,
+    // `index` 58, `out` 46, `count` 7 -- which would have left the change
+    // worth little.
+    //
+    // The prelude cannot name a user binding, so its markers are collected
+    // apart and the ones naming a user global are dropped, the same partition
+    // `prelude_start` already draws for the realm mirror.
+    for name in ["count", "i", "index", "out", "result", "total", "value"] {
+        let src = zun_prelude::with_prelude(&format!(
+            "function read(): any {{ return {name}; }}\n\
+             function bump(): void {{ {name} = {name} + 1; }}\n\
+             let {name} = 1;\n\
+             bump();\n\
+             read();"
+        ));
+        let body = format!("{:?}", check_ok(&src).functions[0].body);
+        assert!(body.contains("StaticFieldGet"), "`{name}`: {body}");
+        assert!(!body.contains("CallBuiltin"), "`{name}`: {body}");
+    }
+}
+
+#[test]
+fn a_specialized_function_reaches_a_module_static_field() {
+    // Phase 3b re-checks a certified candidate's body to synthesize its
+    // monomorphic copy, and that happens *after* the `<Module>` class is
+    // built. The field layout used to be moved out into that class, so
+    // `Checker::module_field` indexed an empty vector and the compile panicked
+    // ("the len is 0 but the index is 0") as soon as a specialized body
+    // touched a field-backed binding.
+    //
+    // Reachable before this change through the annotated spelling, which is
+    // why both are pinned: `tests/syntax/bindings-named-like-runtime-functions`
+    // is the fixture that found it, through `let count = 0` and
+    // `function request(i: any)`.
+    for binding in ["let count = 0;", "let count: number = 0;"] {
+        let hir = check_specialized_ok(&format!(
+            "{binding}\n\
+             function request(i: any): void {{ count = count + 1; }}\n\
+             request(1);\n\
+             request(2);"
+        ));
+        let module_type = hir.classes.last().expect("the <Module> type");
+        assert_eq!(module_type.name, "<Module>", "{binding}");
+        assert_eq!(module_type.fields[0].name, "count", "{binding}");
+        let stores = hir
+            .functions
+            .iter()
+            .filter(|function| format!("{:?}", function.body).contains("StaticFieldSet"))
+            .count();
+        assert!(stores >= 1, "{binding}: no store reaches the static field");
+    }
+}
