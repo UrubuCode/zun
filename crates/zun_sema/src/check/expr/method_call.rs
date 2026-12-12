@@ -82,9 +82,19 @@ impl Checker<'_> {
         let mut receiver = self.check_expr(cx, receiver);
         let mname = self.text(method).to_string();
         // A function-valued field (`bump = () => ...`) is invoked through its
-        // value, not through a method slot.
+        // value, not through a method slot. One typed `any` goes through the
+        // dynamic member call below, which passes the object as `this`.
+        let by_name = args.len() <= 6 && !super::spread_optional::has_spread(args);
         if let Ty::Instance(class) = receiver.ty {
-            if self.method_of(class, &mname).is_none() && self.field_of(class, &mname).is_some() {
+            let dynamic_field = by_name
+                && !mname.starts_with('#')
+                && self.full_fields(class).iter().any(|(name, ty, is_static, _)| {
+                    !is_static && *name == mname && *ty == Ty::Any
+                });
+            if self.method_of(class, &mname).is_none()
+                && self.field_of(class, &mname).is_some()
+                && !dynamic_field
+            {
                 let callee = ast::Expr::Field {
                     object: receiver_ast.clone(),
                     field: method.clone(),
@@ -148,6 +158,28 @@ impl Checker<'_> {
                     self.poison(span)
                 }
             };
+        }
+        // `object.f()` where `f` is an `any` field or a getter: the function it
+        // holds is called with the object as `this`, as by name at run time.
+        if let Ty::Instance(class) = receiver.ty {
+            let holds_function = !mname.starts_with('#')
+                && self.method_of(class, &mname).is_none()
+                && (self.method_of(class, &format!("get_{mname}")).is_some()
+                    || self
+                        .full_fields(class)
+                        .iter()
+                        .any(|(name, ty, is_static, _)| {
+                            !is_static && *name == mname && *ty == Ty::Any
+                        }));
+            if holds_function {
+                let backup = receiver.clone();
+                if let Ok(call) =
+                    self.mcall_view_dynamic_forced(cx, receiver, &mname, method, args, span)
+                {
+                    return call;
+                }
+                return self.check_method_call_tail(cx, backup, mname, method, args, span);
+            }
         }
         self.check_method_call_tail(cx, receiver, mname, method, args, span)
     }

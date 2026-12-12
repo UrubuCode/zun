@@ -481,8 +481,12 @@ impl<'a> Interp<'a> {
             if index >= length {
                 break;
             }
-            let element = zun_gc::with_current_heap(|heap| heap.array_get(obj, index))
-                .unwrap_or_else(zun_core::Any::void);
+            let element = if super::ARRAY_ACCESSORS.load(std::sync::atomic::Ordering::Relaxed) {
+                self.array_element_value(obj, index)?
+            } else {
+                zun_gc::with_current_heap(|heap| heap.array_get(obj, index))
+            }
+            .unwrap_or_else(zun_core::Any::void);
             index += 1;
             let concrete = zun_gc::with_current_heap(|heap| Value::unbox_any(element, heap));
             // A symbol element refuses ToString, so the whole join throws.
@@ -822,8 +826,16 @@ impl<'a> Interp<'a> {
             // String hint: `Object.prototype.toString` always exists and
             // returns a primitive, so a missing own `toString` ends the
             // search (it never falls through to `valueOf`).
+            // An own `toString` that is not callable shadows it, and the
+            // search goes on to `valueOf`.
             if hint == "string" && name == "toString" && method.is_none() && !null_prototype {
-                return Ok(None);
+                let shadowed = zun_gc::with_current_heap(|heap| {
+                    heap.is_dynamic_object(obj) && heap.dynamic_get(obj, name).is_some()
+                });
+                if !shadowed {
+                    return Ok(None);
+                }
+                rejected = true;
             }
             if let Some((method, call_args)) = method {
                 let result = self.invoke_function_value(method, call_args)?;

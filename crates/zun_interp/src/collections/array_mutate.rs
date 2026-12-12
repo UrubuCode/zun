@@ -354,6 +354,15 @@ impl<'a> Interp<'a> {
                         }
                     }
                     let result = heap.alloc_dynamic();
+                    // An array's elements are own properties too.
+                    for index in 0..heap.array_len(source).unwrap_or(0) {
+                        let key = index.to_string();
+                        if !excluded_names.contains(&key) {
+                            if let Some(value) = heap.array_get(source, index).filter(|value| !value.is_hole()) {
+                                heap.dynamic_set(result, key, value);
+                            }
+                        }
+                    }
                     for key in heap.dynamic_keys(source).unwrap_or_default() {
                         if !excluded_names.contains(&key) {
                             if let Some(value) = heap.dynamic_get(source, &key) {

@@ -400,8 +400,18 @@ impl<'a> Interp<'a> {
             "objectIsPrototypeOf" => {
                 let prototype =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let target =
-                    object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let target = args.get(1).ok_or(RunError::BadToken)?;
+                // A function or a class inherits `Function.prototype`; a
+                // primitive inherits nothing here.
+                if Self::keeps_properties_in_a_bag(target) {
+                    return Ok(Value::Bool(
+                        prototype == Self::function_prototype_singleton()
+                            || prototype == Self::object_prototype_singleton(),
+                    ));
+                }
+                let Some(target) = object(target) else {
+                    return Ok(Value::Bool(false));
+                };
                 Ok(Value::Bool(self.proto_chain_contains(target, prototype)?))
             }
             "objectDefineProperty" | "reflectDefineProperty" => {

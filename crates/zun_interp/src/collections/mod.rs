@@ -85,6 +85,11 @@ pub(crate) fn object(value: &Value) -> Option<zun_gc::Obj> {
     }
 }
 
+/// Set by the first accessor defined on an array index; until then no element
+/// read has to look for one.
+pub(crate) static ARRAY_ACCESSORS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The object whose property table holds the own properties scripts stored on
 /// `value`: the object itself, or the expando bag standing for a function or a
 /// class value. `None` for a primitive.

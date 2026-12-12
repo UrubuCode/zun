@@ -553,11 +553,28 @@ impl Interp<'_> {
                     "TypeError: Cannot assign to read only property '{name}' of object '#<Object>'"
                 )
             }),
-            Some(false) => None,
+            Some(false) => self.getter_only_refusal(object, name),
             None => zun_gc::with_current_heap(|heap| {
                 crate::integrity::named_store_refusal(heap, object, name)
-            }),
+            })
+            .or_else(|| self.getter_only_refusal(object, name)),
         }
+    }
+
+    /// The refusal of a write to an accessor the class of `object` declares
+    /// with a getter and no setter.
+    fn getter_only_refusal(&self, object: zun_gc::Obj, name: &str) -> Option<String> {
+        if !object.has_typed_layout()
+            || self.instance_method_rid(object, &format!("get_{name}")).is_none()
+            || self.instance_method_rid(object, &format!("set_{name}")).is_some()
+            || zun_gc::with_current_heap(|heap| heap.dynamic_has(object, name))
+        {
+            return None;
+        }
+        let class = self.json_class_name(object);
+        Some(format!(
+            "TypeError: Cannot set property {name} of #<{class}> which has only a getter"
+        ))
     }
 
     /// Run the `set <name>` accessor a typed class instance declares (searching

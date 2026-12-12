@@ -1495,6 +1495,7 @@ impl<'a> Interp<'a> {
                     if let Some(handle) =
                         property.as_ref().and_then(super::callback_handle)
                     {
+                        let call_args = self.with_this_arg(handle, namespace, call_args);
                         let result = self.invoke_function_value(handle, call_args)?;
                         let boxed = zun_gc::with_current_heap_mut(|heap| {
                             result.box_any_cell(heap)
@@ -1502,15 +1503,6 @@ impl<'a> Interp<'a> {
                         .unwrap_or_else(zun_core::Any::null);
                         return Ok(Value::Any(boxed));
                     }
-                    // An **element** reached as a member call: `pairs[0][1]()`
-                    // where the inner value is a function. The property read
-                    // above only consults the dynamic table, and an array's
-                    // index lives in its storage, so a call through a numeric
-                    // key answered "1 is not a function" while `typeof` of the
-                    // same read answered "function". The general member read
-                    // resolves an index, a string key and the prototype chain
-                    // alike; it runs only here, as the last step before the
-                    // throw, so no earlier lookup is repeated.
                     // An **element** reached as a member call: `pairs[0][1]()`
                     // where the inner value is a function. The property read
                     // above only consults the dynamic table and
@@ -1526,6 +1518,32 @@ impl<'a> Interp<'a> {
                         })
                     });
                     if let Some(handle) = element.as_ref().and_then(super::callback_handle) {
+                        let result = self.invoke_function_value(handle, call_args)?;
+                        let boxed = zun_gc::with_current_heap_mut(|heap| {
+                            result.box_any_cell(heap)
+                        })
+                        .unwrap_or_else(zun_core::Any::null);
+                        return Ok(Value::Any(boxed));
+                    }
+                    // The function a getter answers: `o.f()` with `get f()`.
+                    // The getter can collect: the receiver and the arguments
+                    // are read back through a guard and a rooted array.
+                    let held = zun_gc::with_current_heap_mut(|heap| heap.alloc_array(0));
+                    for value in &call_args {
+                        zun_gc::with_current_heap_mut(|heap| {
+                            let any = value.box_any_cell(heap).unwrap_or_else(zun_core::Any::void);
+                            heap.array_push(held, any);
+                        });
+                    }
+                    zun_gc::root!(receiver = namespace);
+                    zun_gc::root!(held = held);
+                    let answered = self.dynamic_member_get(namespace, &member)?;
+                    // (A built-in found on the chain was already tried above.)
+                    if let Some(handle) = super::callback_handle(&answered)
+                        .filter(|handle| handle.builtin_method().is_none())
+                    {
+                        let call_args = self.read_array_values(held.get())?;
+                        let call_args = self.with_this_arg(handle, receiver.get(), call_args);
                         let result = self.invoke_function_value(handle, call_args)?;
                         let boxed = zun_gc::with_current_heap_mut(|heap| {
                             result.box_any_cell(heap)

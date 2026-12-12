@@ -533,6 +533,39 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// An element just read from `array`, or what the accessor defined on its
+    /// index answers.
+    pub(crate) fn settle_element(
+        &mut self,
+        array: zun_gc::Obj,
+        element: Value,
+    ) -> Result<Value, RunError> {
+        if !super::ARRAY_ACCESSORS.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(element);
+        }
+        let Value::Object(record) = element else {
+            return Ok(element);
+        };
+        let getter = zun_gc::with_current_heap(|heap| {
+            (heap.array_len(array).is_some() && heap.dynamic_has(record, "__elemAcc"))
+                .then(|| heap.dynamic_accessor_getter(record, "v"))
+        });
+        match getter {
+            None => Ok(element),
+            Some(None) => Ok(Value::Void),
+            Some(Some(getter)) => {
+                let args = self.with_this_arg(getter, array, Vec::new());
+                match self.invoke_function_value(getter, args)? {
+                    Value::Any(any) => Ok(zun_gc::with_current_heap(|heap| {
+                        Value::unbox_any(any, heap)
+                    })
+                    .unwrap_or(Value::Void)),
+                    value => Ok(value),
+                }
+            }
+        }
+    }
+
     /// Invoke `handle` as a native callback with an `undefined` receiver.
     pub(crate) fn invoke_callback(
         &mut self,

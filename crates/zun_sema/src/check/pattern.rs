@@ -264,12 +264,12 @@ impl Checker<'_> {
             ast::Pattern::Object {
                 properties, rest, ..
             } => {
-                if !matches!(
-                    value.ty,
-                    Ty::Any | Ty::DynamicObject | Ty::Instance(_) | Ty::Error
-                ) {
-                    self.error(span, "object destructuring requires an object value");
-                }
+                // Any other value (an array, a string, a Map) is read through
+                // the dynamic carrier, by the names the pattern gives.
+                let value = match value.ty {
+                    Ty::Any | Ty::DynamicObject | Ty::Instance(_) | Ty::Error => value,
+                    _ => Self::box_to_any(value),
+                };
                 let temp = cx.declare(&self.fresh_temp_name(cx), value.ty);
                 let temp_ty = value.ty;
                 out.push(hir::Stmt::Let {
@@ -281,8 +281,19 @@ impl Checker<'_> {
                 // then also excluded from the `...rest` object.
                 let mut computed: Vec<(hir::LocalSlot, Ty)> = Vec::new();
                 for property in properties {
+                    // `{ 0: first }` names an element: a key like any computed one.
+                    let numeric = match &property.key {
+                        ast::PropertyKey::Number { value, span } => {
+                            Some(Box::new(ast::Expr::Number { value: *value, span: *span }))
+                        }
+                        _ => None,
+                    };
+                    let computed_key = match &property.key {
+                        ast::PropertyKey::Computed(key) => Some(key),
+                        _ => numeric.as_ref(),
+                    };
                     let (read, static_key) =
-                        if let ast::PropertyKey::Computed(key_expr) = &property.key {
+                        if let Some(key_expr) = computed_key {
                             let key_value = self.check_expr(cx, key_expr);
                             let key_ty = key_value.ty;
                             let key_temp = cx.declare(&self.fresh_temp_name(cx), key_ty);

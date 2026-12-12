@@ -2684,10 +2684,15 @@ impl Interp<'_> {
             let Ok(index) = name.parse::<usize>() else {
                 return false;
             };
-            if index >= len || array_refusal(level, ArrayOp::Write).is_some() {
+            let op = if index >= len { ArrayOp::Add } else { ArrayOp::Write };
+            if array_refusal(level, op).is_some() {
                 return false;
             }
+            crate::collections::ARRAY_ACCESSORS.store(true, std::sync::atomic::Ordering::Relaxed);
             zun_gc::with_current_heap_mut(|heap| {
+                if index >= len {
+                    heap.array_resize(array, index + 1);
+                }
                 let record = heap.alloc_dynamic();
                 heap.dynamic_set(record, "__elemAcc", zun_core::Any::bool(true));
                 heap.dynamic_define_accessor(

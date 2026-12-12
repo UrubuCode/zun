@@ -215,7 +215,7 @@ class JSON {
         if (typeof reviver !== "function") {
             return result;
         }
-        return __zunJsonRevive({ "": result }, "", reviver, new __ZunJsonSources(source).value());
+        return __zunJsonRevive({ "": result }, "", reviver, __zunJsonBind(new __ZunJsonSources(source).value(), result));
     }
 }
 
@@ -291,14 +291,26 @@ class __ZunJsonSources {
         }
         this.at = this.at + 1;
         this.skipSpace();
-        return { members, isArray: !isObject };
+        return { members };
     }
 }
 
-// The entry of `name` in what was parsed for `value`, unless a reviver put
-// another kind of value there since.
+// Note in each container of `parsed` the object it became, so one a reviver put
+// in its place is told apart.
+function __zunJsonBind(parsed: any, value: any): any {
+    if (parsed.members !== undefined) {
+        parsed.value = value;
+        for (const name of Object.keys(parsed.members)) {
+            __zunJsonBind(parsed.members[name], value[name]);
+        }
+    }
+    return parsed;
+}
+
+// The entry of `name` in what was parsed for `value`, unless a reviver replaced
+// the container since.
 function __zunJsonSourceOf(parsed: any, value: any, name: string): any {
-    if (parsed === undefined || parsed.members === undefined || parsed.isArray !== Array.isArray(value)) {
+    if (parsed === undefined || parsed.members === undefined || parsed.value !== value) {
         return undefined;
     }
     return parsed.members[name];

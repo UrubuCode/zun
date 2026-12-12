@@ -1038,6 +1038,12 @@ impl Interp<'_> {
                 } else {
                     None
                 };
+                if let Some(None) = proto_accessor {
+                    let message = format!(
+                        "TypeError: Cannot set property {name} of #<Object> which has only a getter"
+                    );
+                    throw_native_arm!(self, body, stack, pc, next - size, message);
+                }
                 if let Some(setter) = proto_accessor {
                     if let Some(setter) = setter {
                         match self.invoke_function_value(
@@ -1790,6 +1796,16 @@ impl Interp<'_> {
             })
         } else {
             return Err(RunError::BadToken);
+        };
+        let value = match self.settle_element(object, value) {
+            Ok(value) => value,
+            Err(RunError::Thrown(exception)) => {
+                if self.route_exception(body, stack, pc, next - size, &exception) {
+                    return Ok(ArmFlow::Continue);
+                }
+                return Err(RunError::Thrown(exception));
+            }
+            Err(error) => return Err(error),
         };
         push(stack, value);
         Ok(ArmFlow::Next)

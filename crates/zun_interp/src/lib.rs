@@ -896,6 +896,16 @@ impl Interp<'_> {
                             .and_then(|any| value::Value::unbox_any(any, heap))
                     })
                     .ok_or(RunError::BadToken)?;
+                    let value = match self.settle_element(array, value) {
+                        Ok(value) => value,
+                        Err(RunError::Thrown(exception)) => {
+                            if self.route_exception(&body, stack, pc, next - size, &exception) {
+                                continue;
+                            }
+                            return Err(RunError::Thrown(exception));
+                        }
+                        Err(error) => return Err(error),
+                    };
                     push(stack, value);
                 }
                 Opcode::StoreArray => {

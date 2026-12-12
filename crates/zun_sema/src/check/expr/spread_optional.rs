@@ -20,12 +20,48 @@ fn as_any(expr: &ast::Expr) -> ast::Expr {
 }
 
 impl Checker<'_> {
+    /// Whether `expr` calls, on a built-in constructor, a method it inherits
+    /// (`Object.hasOwnProperty("keys")`) instead of a static of its own.
+    fn calls_inherited_static(&self, object: &ast::Expr, expr: &ast::Expr) -> bool {
+        let (ast::Expr::Ident(name), ast::Expr::MethodCall { method, .. }) = (object, expr) else {
+            return false;
+        };
+        self.text(name).starts_with(|c: char| c.is_ascii_uppercase())
+            && matches!(
+                self.text(method),
+                "hasOwnProperty"
+                    | "isPrototypeOf"
+                    | "propertyIsEnumerable"
+                    | "toString"
+                    | "toLocaleString"
+                    | "valueOf"
+            )
+    }
+
+    /// Whether `expr` calls or writes an accessor of the class of `receiver`.
+    fn uses_accessor(&self, receiver: Ty, expr: &ast::Expr) -> bool {
+        let Ty::Instance(class) = receiver else {
+            return false;
+        };
+        let name = match expr {
+            ast::Expr::MethodCall { method, .. } => method,
+            ast::Expr::FieldAssign { field, .. } | ast::Expr::Field { field, .. } => field,
+            _ => return false,
+        };
+        let name = self.text(name);
+        name == "__proto__"
+            || self.method_of(class, &format!("get_{name}")).is_some()
+            || self.method_of(class, &format!("set_{name}")).is_some()
+    }
+
     /// A member call, read or write. The typed lowering knows the members and
     /// arities of each built-in type; a JavaScript value also takes expando
     /// properties (`array.helper = fn`) and looser calls (`xs.fill()`). When it
     /// rejects one on a built-in receiver, the same expression is lowered with
-    /// the receiver as `any`. A class instance keeps its diagnostics: its
-    /// members are declared by the program.
+    /// the receiver as `any`. A class instance keeps its diagnostics, its members
+    /// being declared by the program, except for what JavaScript lets any
+    /// program do with an accessor: call the function a getter answers, or
+    /// assign to one without a setter (a TypeError at run time).
     pub(in crate::check) fn typed_or_dynamic(
         &mut self,
         cx: &mut FunctionCx,
@@ -50,7 +86,8 @@ impl Checker<'_> {
             receiver,
             Ty::Array | Ty::String | Ty::F64 | Ty::Boolean | Ty::Map | Ty::Set | Ty::RegExp
                 | Ty::Promise | Ty::Function(_)
-        );
+        ) || self.uses_accessor(receiver, expr)
+            || self.calls_inherited_static(object, expr);
         if self.diagnostics.len() == before && built_in {
             let mut dynamic = expr.clone();
             if let ast::Expr::MethodCall { receiver: target, .. }
