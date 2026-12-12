@@ -307,6 +307,13 @@ pub trait Sink {
     /// Terminate the process with an exit code. Defaults to a no-op so a host
     /// that captures output (tests) is not torn down; a real host exits.
     fn exit(&mut self, _code: i32) {}
+
+    /// Whether the event loop waits for a timer's delay to pass. A capturing
+    /// sink answers no, and the loop jumps its clock to the next due time, so a
+    /// timed test is fast and deterministic; a program running for real waits.
+    fn waits_for_timers(&self) -> bool {
+        false
+    }
 }
 
 /// The implementation of a native function: neutral args in, neutral value out.

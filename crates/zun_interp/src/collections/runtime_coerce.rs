@@ -11,16 +11,30 @@ use core::cmp::Ordering;
 
 impl<'a> Interp<'a> {
     /// The current virtual time (ms), seeded lazily from the real `nowMillis`
-    /// clock on first use. The real clock is only the *base*; the loop advances
-    /// this virtual clock by fast-forward between macrotasks rather than
-    /// sleeping (see [`Self::fire_one_timer`]).
+    /// clock on first use. With a capturing output the real clock is only the
+    /// *base*: the loop advances this virtual clock by fast-forward between
+    /// macrotasks (see [`Self::fire_one_timer`]). A real run follows the real
+    /// clock.
     pub(crate) fn timer_now(&mut self) -> i64 {
+        if self.output.waits_for_timers() {
+            let real = real_now_millis(self.output);
+            let clock = &mut self.async_state.timers.clock;
+            *clock = real.max(*clock);
+            return *clock;
+        }
         if !self.async_state.timers.seeded {
             let real = real_now_millis(self.output);
             self.async_state.timers.clock = real;
             self.async_state.timers.seeded = true;
         }
         self.async_state.timers.clock
+    }
+
+    /// The delay `setTimeout` / `setInterval` arm: HTML and Node run a delay
+    /// below one millisecond as one, which puts it after `setImmediate` and in
+    /// order with `setTimeout(f, 1)`. The virtual clock keeps zero.
+    pub(crate) fn timer_delay(&self, delay: i64) -> i64 {
+        delay.max(i64::from(self.output.waits_for_timers()))
     }
 
     /// Arm a timer: allocate a scheduler [`TaskId`] (which doubles as the
@@ -100,10 +114,10 @@ impl<'a> Interp<'a> {
     }
 
     /// Fire the single earliest-due ready timer as one macrotask, returning
-    /// whether a timer was fired (`false` when none remain). The earliest timer
-    /// is always fired regardless of real wall-clock time: if it is not yet due
-    /// the virtual clock fast-forwards to its due time (no real sleeping), which
-    /// is what makes a timed program terminate deterministically. A due timer is
+    /// whether a timer was fired (`false` when none remain). A real run sleeps
+    /// until the timer is due; with a capturing output the virtual clock
+    /// fast-forwards to its due time instead, which is what makes a timed test
+    /// fast and deterministic. A due timer is
     /// scheduled on the scheduler's task tier and consumed through it, so the
     /// scheduler stays the authority on micro-before-macro ordering. An interval
     /// re-arms itself (at `now + period`) unless it was cleared meanwhile.
@@ -112,7 +126,15 @@ impl<'a> Interp<'a> {
             return Ok(false);
         };
         let entry = self.async_state.timers.entries.remove(index);
-        if entry.due > self.async_state.timers.clock {
+        if self.output.waits_for_timers() {
+            loop {
+                let left = entry.due - self.timer_now();
+                if left <= 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(left as u64));
+            }
+        } else if entry.due > self.async_state.timers.clock {
             self.async_state.timers.clock = entry.due;
         }
         self.async_state.scheduler.schedule_task(entry.task);
@@ -122,17 +144,13 @@ impl<'a> Interp<'a> {
         );
         if ran {
             if let Value::Function(handle) = &entry.callback {
-                // A throw from a timer callback is swallowed (detached-task
-                // semantics, as in the microtask drain); a non-throw fault
-                // still aborts the turn.
-                match self.invoke_callback(*handle, entry.args.clone()) {
-                    Ok(_) | Err(RunError::Thrown(_)) => {}
-                    Err(other) => return Err(other),
-                }
+                // An exception that escapes a timer callback ends the program,
+                // as one that escapes the main script does.
+                self.invoke_callback(*handle, entry.args.clone())?;
             }
             if let Some(period) = entry.period {
                 if !self.async_state.scheduler.is_task_cancelled(entry.task) {
-                    let now = self.async_state.timers.clock;
+                    let now = self.timer_now();
                     let seq = self.async_state.timers.next_seq;
                     self.async_state.timers.next_seq += 1;
                     self.async_state.timers.entries.push(TimerEntry {

@@ -829,17 +829,29 @@ impl Interp<'_> {
                         parent,
                     };
                     let _published = self.publish_native_link(&link);
-                    let flow = match instr.opcode {
+                    let outcome = match instr.opcode {
                         Opcode::LoadDynamic => {
-                            self.op_load_dynamic(stack, pc, &body, instr, next, size)?
+                            self.op_load_dynamic(stack, pc, &body, instr, next, size)
                         }
                         Opcode::StoreDynamic => {
-                            self.op_store_dynamic(stack, pc, &body, instr, next, size)?
+                            self.op_store_dynamic(stack, pc, &body, instr, next, size)
                         }
                         Opcode::LoadDynamicValue => {
-                            self.op_load_dynamic_value(stack, pc, &body, next, size)?
+                            self.op_load_dynamic_value(stack, pc, &body, next, size)
                         }
-                        _ => self.op_store_dynamic_value(stack, pc, &body, next, size)?,
+                        _ => self.op_store_dynamic_value(stack, pc, &body, next, size),
+                    };
+                    let flow = match outcome {
+                        Ok(flow) => flow,
+                        // An accessor reached by a path that did not route its
+                        // exception: the handler around this access still gets it.
+                        Err(RunError::Thrown(exception)) => {
+                            if self.route_exception(&body, stack, pc, next - size, &exception) {
+                                continue;
+                            }
+                            return Err(RunError::Thrown(exception));
+                        }
+                        Err(error) => return Err(error),
                     };
                     match flow {
                         ArmFlow::Next => {}
@@ -2106,7 +2118,16 @@ impl Interp<'_> {
                     push(stack, result);
                 }
                 Opcode::Await => {
-                    let promise = pop(stack)?.as_object();
+                    let operand = collections::unbox_arg(&pop(stack)?)?;
+                    let is_promise = matches!(&operand, Value::Object(object)
+                        if zun_gc::with_current_heap(|heap| heap.promise_state(*object).is_some()));
+                    let promise = if is_promise {
+                        operand.as_object()
+                    } else {
+                        // `await 5`, or a thenable: PromiseResolve wraps it.
+                        self.call_managed_collection("promiseResolveStatic", &[operand])?
+                            .as_object()
+                    };
                     // Awaiting a promise handles it — clear any
                     // unhandled-rejection tracking even on the synchronous
                     // already-settled fast path below.
@@ -2526,6 +2547,13 @@ pub(crate) fn function_of_linked_bag(bag: zun_gc::Obj) -> Option<zun_core::Any> 
 pub(crate) fn expando_receiver(value: Value) -> Value {
     match value {
         Value::Function(handle) => Value::Object(function_expando_bag(handle)),
+        // A function in its `any` cell is the same function.
+        Value::Any(any) => {
+            match zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap)) {
+                Some(Value::Function(handle)) => Value::Object(function_expando_bag(handle)),
+                _ => Value::Any(any),
+            }
+        }
         other => other,
     }
 }

@@ -221,7 +221,7 @@ impl<'a> Interp<'a> {
                         _ => 0,
                     }
                 };
-                let delay = delay.max(0);
+                let delay = self.timer_delay(delay);
                 let period = if name == "setInterval" {
                     Some(delay.max(0))
                 } else {
@@ -236,8 +236,8 @@ impl<'a> Interp<'a> {
                     Some(Value::Float(ms, _)) => *ms as i64,
                     Some(Value::Int(ms, _)) => *ms,
                     _ => 0,
-                }
-                .max(0);
+                };
+                let delay = self.timer_delay(delay);
                 let period = if name == "setIntervalArgs" {
                     Some(delay)
                 } else {

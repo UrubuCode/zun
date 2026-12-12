@@ -933,9 +933,9 @@ impl Interp<'_> {
     /// earliest-due ready timer as one macrotask, then drain microtasks again,
     /// and so on until **no microtask and no pending timer remain**. A
     /// `setTimeout(cb, 0)` therefore fires only after every currently-queued
-    /// microtask has run (macrotask < microtask drain). Timers advance a virtual
-    /// clock by fast-forward rather than sleeping, so a timed program terminates
-    /// deterministically (see [`Interp::fire_one_timer`]).
+    /// microtask has run (macrotask < microtask drain). Whether a timer's delay
+    /// is waited for or skipped is the output's choice (see
+    /// [`Interp::fire_one_timer`]).
     pub(super) fn run_event_loop(&mut self) -> Result<(), RunError> {
         loop {
             self.drain_microtasks()?;
@@ -976,21 +976,27 @@ impl Interp<'_> {
                 .pid_by_obj
                 .iter()
                 .find_map(|(&addr, &(bridged, hash))| (bridged == pid).then_some((addr, hash)));
-            let message = match found {
-                Some((addr, hash)) => {
-                    let promise = unsafe { zun_gc::Obj::from_addr(addr as *mut u64) };
-                    Some(promise)
-                        .filter(|promise| promise.identity_hash() == hash)
-                        .and_then(|promise| {
-                            zun_gc::with_current_heap(|heap| heap.promise_error(promise))
-                        })
-                        .unwrap_or_else(|| "Promise rejected".into())
-                }
-                None => "Promise rejected".into(),
+            let promise = found
+                .map(|(addr, hash)| (unsafe { zun_gc::Obj::from_addr(addr as *mut u64) }, hash))
+                .filter(|(promise, hash)| promise.identity_hash() == *hash)
+                .map(|(promise, _)| promise);
+            let (reason, text) = match promise {
+                Some(promise) => zun_gc::with_current_heap(|heap| {
+                    (heap.promise_reason(promise), heap.promise_error(promise))
+                }),
+                None => (None, None),
             };
+            // An object reason reads as its own string form (`Error: boom`).
+            let message = reason
+                .filter(|reason| reason.as_object().is_some())
+                .and_then(|reason| self.dyn_to_string(&Value::Any(reason)).ok())
+                .or_else(|| text.map(|text| text.to_string()))
+                .unwrap_or_else(|| "Promise rejected".to_string());
             self.output
-                .println(&format!("UnhandledPromiseRejection: {message}"));
+                .eprintln(&format!("UnhandledPromiseRejection: {message}"));
         }
+        // An unhandled rejection fails the program (Node since v15).
+        self.output.exit(1);
     }
 
     /// Drain the scheduler's runnable queue to empty: run reactions, and resume

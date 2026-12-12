@@ -87,4 +87,8 @@ impl Output for StdoutOutput {
     fn exit(&mut self, code: i32) {
         std::process::exit(code);
     }
+
+    fn waits_for_timers(&self) -> bool {
+        true
+    }
 }

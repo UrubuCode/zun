@@ -6,6 +6,11 @@ use zun_interp::CaptureOutput;
 
 /// Compile `src` to a module, serialize it, run it, and return output lines.
 fn run_source(src: &str) -> Vec<String> {
+    run_capture(src).lines
+}
+
+/// As [`run_source`], keeping the error stream and the exit code too.
+fn run_capture(src: &str) -> CaptureOutput {
     let mut diags = Vec::new();
     let ast = zun_syntax::oxc::parse_subset(src, true)
         .unwrap_or_else(|errors| panic!("parse errors: {errors:?}"));
@@ -16,7 +21,7 @@ fn run_source(src: &str) -> Vec<String> {
     let bytes = module.write();
     let mut out = CaptureOutput::default();
     zun_vm::execute_with(&bytes, &mut out).expect("program should run");
-    out.lines
+    out
 }
 
 /// `Promise.withResolvers()` exposes the promise plus external resolve/reject.
@@ -67,11 +72,10 @@ fn any_all_rejected_yields_an_aggregate_error() {
 /// A promise that rejects with no handler attached by turn end is reported.
 #[test]
 fn unhandled_rejection_is_reported_at_turn_end() {
-    let out = run_source(
-        "async function main() { \
-            Promise.reject(\"boom\"); }",
-    );
-    assert_eq!(out, ["UnhandledPromiseRejection: boom"]);
+    let out = run_capture("async function main() { Promise.reject(\"boom\"); }");
+    assert_eq!(out.errors, ["UnhandledPromiseRejection: boom"]);
+    assert!(out.lines.is_empty(), "{:?}", out.lines);
+    assert_eq!(out.exit_code, Some(1));
 }
 
 /// Attaching `.catch` after the rejection notices it, so it is NOT reported —
