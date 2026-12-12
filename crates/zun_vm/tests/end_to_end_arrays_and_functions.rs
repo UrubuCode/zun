@@ -509,10 +509,11 @@ fn function_apply_spreads_an_array_and_equals_call() {
     let out = run_source(
         "function greet(base: number, x: number): number { return base + x; }\n\
          function main() {\n\
-            let a = new Array(1);\n\
-            a[0] = 5.0;\n\
-            print((greet.apply(10.0, a)) as number);\n\
-            print(greet.call(10.0, 5.0));\n\
+            let a = new Array(2);\n\
+            a[0] = 10.0;\n\
+            a[1] = 5.0;\n\
+            print((greet.apply(null, a)) as number);\n\
+            print(greet.call(null, 10.0, 5.0));\n\
          }",
     );
     assert_eq!(out, ["15", "15"]);
@@ -520,13 +521,13 @@ fn function_apply_spreads_an_array_and_equals_call() {
 
 #[test]
 fn function_bind_fixes_this_and_partial_arguments() {
-    // `const g = f.bind(1, 2); g(3)` equals `f.call(1, 2, 3)`.
+    // `const g = f.bind(null, 1, 2); g(3)` equals `f.call(null, 1, 2, 3)`.
     let out = run_source(
         "function add3(a: number, b: number, c: number): number { return a + b + c; }\n\
          function main() {\n\
-            let g = add3.bind(1.0, 2.0);\n\
+            let g = add3.bind(null, 1.0, 2.0);\n\
             print((g(3.0)) as number);\n\
-            print(add3.call(1.0, 2.0, 3.0));\n\
+            print(add3.call(null, 1.0, 2.0, 3.0));\n\
          }",
     );
     assert_eq!(out, ["6", "6"]);
@@ -539,7 +540,7 @@ fn bound_function_is_a_first_class_value() {
         "function add3(a: number, b: number, c: number): number { return a + b + c; }\n\
          function invokeWith(fn: Function, x: number): number { return (fn(x)) as number; }\n\
          function main() {\n\
-            let g = add3.bind(1.0, 2.0);\n\
+            let g = add3.bind(null, 1.0, 2.0);\n\
             print(invokeWith(g, 3.0));\n\
          }",
     );
@@ -548,11 +549,11 @@ fn bound_function_is_a_first_class_value() {
 
 #[test]
 fn function_bind_accepts_a_function_valued_this_argument() {
-    // Binding a function as the leading (`this`) argument: `f` is a function
-    // parameter, so `apply1.bind(dbl)` fixes `f = dbl`. A function value cannot
+    // Binding a function as the receiver: `apply1` declares `this`, so
+    // `apply1.bind(dbl)` fixes it to `dbl`. A function value cannot
     // box into `Any`, so the bound record carries it in a `functionBox` wrapper.
     let out = run_source(
-        "function apply1(f: Function, x: number): number { return (f(x)) as number; }\n\
+        "function apply1(this: any, x: number): number { let f: any = this; return (f(x)) as number; }\n\
          function dbl(n: number): number { return n * 2.0; }\n\
          function main() {\n\
             let g = apply1.bind(dbl);\n\
@@ -565,12 +566,12 @@ fn function_bind_accepts_a_function_valued_this_argument() {
 #[test]
 fn function_bind_preserves_a_function_valued_partial_argument_position() {
     // A function in a non-leading partial slot keeps its order among the
-    // prepended arguments: `combine.bind(1.0, dbl)` fixes `a = 1`, `f = dbl`.
+    // prepended arguments: `combine.bind(null, 1.0, dbl)` fixes `a = 1`, `f = dbl`.
     let out = run_source(
         "function combine(a: number, f: Function, x: number): number { return a + ((f(x)) as number); }\n\
          function dbl(n: number): number { return n * 2.0; }\n\
          function main() {\n\
-            let g = combine.bind(1.0, dbl);\n\
+            let g = combine.bind(null, 1.0, dbl);\n\
             print((g(5.0)) as number);\n\
          }",
     );

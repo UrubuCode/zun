@@ -284,12 +284,12 @@ fn proxy_apply_falls_back_to_the_underlying_function() {
 #[test]
 fn reflect_apply_over_a_plain_function() {
     // `Reflect.apply(fn, thisArg, argsArray)` reuses the `functionApply` path
-    // (`thisArg` binds to the function's first parameter, per Zun's model).
+    // (a function with no `this` ignores `thisArg`, as in ECMAScript).
     let out = run_source(
         r#"function greet(base: number, x: number): number { return base + x; }
         function main() {
-            let a = [5.0];
-            print((Reflect.apply(greet, 10.0, a)) as number);
+            let a = [10.0, 5.0];
+            print((Reflect.apply(greet, null, a)) as number);
         }"#,
     );
     assert_eq!(out, ["15"]);

@@ -19,10 +19,10 @@ fn run_source(src: &str) -> Vec<String> {
 
 #[test]
 fn bound_function_receives_all_three_call_arguments() {
-    // `thisArg` is the leading parameter slot (Zun threads `this` positionally),
-    // so `bind(null)` fixes `t` and the three call arguments reach `a`, `b`, `c`.
+    // `thisArg` binds the declared receiver only; the three call arguments
+    // reach `a`, `b`, `c`.
     let out = run_source(
-        "function f(t: any, a: number, b: number, c: number): number { return a + b + c; }\n\
+        "function f(this: any, a: number, b: number, c: number): number { return a + b + c; }\n\
          function main() {\n\
             let g = f.bind(null);\n\
             print((g(1.0, 2.0, 3.0)) as number);\n\
@@ -36,7 +36,7 @@ fn bound_call_with_prepended_and_multiple_call_arguments() {
     let out = run_source(
         "function f(a: number, b: number, c: number, d: number): number { return a * 1000.0 + b * 100.0 + c * 10.0 + d; }\n\
          function main() {\n\
-            let g = f.bind(1.0, 2.0);\n\
+            let g = f.bind(null, 1.0, 2.0);\n\
             print((g(3.0, 4.0)) as number);\n\
          }",
     );
@@ -48,7 +48,7 @@ fn single_argument_bound_call_still_works() {
     let out = run_source(
         "function f(a: number, b: number): number { return a + b; }\n\
          function main() {\n\
-            let g = f.bind(1.0);\n\
+            let g = f.bind(null, 1.0);\n\
             print((g(2.0)) as number);\n\
          }",
     );

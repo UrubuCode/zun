@@ -134,9 +134,17 @@ impl Interp<'_> {
     /// Bind `this` as the leading argument of `target` (a bound-function record
     /// identical to the one `functionBind` builds).
     fn bind_this(target: FunctionHandle, this: Obj) -> FunctionHandle {
+        Self::bind_args(target, &[zun_core::Any::object(this.addr() as usize)])
+    }
+
+    /// A bound-function record over `target` whose bound list is `bound`
+    /// (`[thisArg, ...partial]`).
+    fn bind_args(target: FunctionHandle, bound: &[zun_core::Any]) -> FunctionHandle {
         let record = zun_gc::with_current_heap_mut(|heap| {
-            let array = heap.alloc_array(1);
-            heap.array_set(array, 0, zun_core::Any::object(this.addr() as usize));
+            let array = heap.alloc_array(bound.len());
+            for (index, value) in bound.iter().enumerate() {
+                heap.array_set(array, index, *value);
+            }
             let record = heap.alloc_dynamic();
             heap.dynamic_set_function(record, "__target", target);
             heap.dynamic_set(
@@ -248,7 +256,51 @@ impl Interp<'_> {
         let target = self
             .method_entry(receiver.typedef_rid(), decl, &name)
             .ok_or(RunError::BadToken)?;
-        Ok(Value::Function(Self::bind_this(target, receiver)))
+        // A replacement with no `this` slot that declares one parameter more
+        // than the method it replaces is the `(self, ...args) => ..` form: the
+        // instance is its first argument. Any other takes the method's own
+        // arguments, with the instance as `this`.
+        let self_first = !self.handle_takes_this(target)
+            && self
+                .declared_method_params(decl, &name)
+                .zip(self.user_param_count(target))
+                .is_some_and(|(with_receiver, replacement)| replacement >= with_receiver);
+        let this = zun_core::Any::object(receiver.addr() as usize);
+        Ok(Value::Function(if self_first {
+            Self::bind_args(target, &[zun_core::Any::void(), this])
+        } else {
+            Self::bind_this(target, receiver)
+        }))
+    }
+
+    /// The parameter count, receiver included, of the instance method `name`
+    /// declared by the class `decl`.
+    fn declared_method_params(&self, decl: u32, name: &str) -> Option<usize> {
+        let def = self.module.tables.type_defs.get((decl as usize).checked_sub(1)?)?;
+        let rid = (def.method_start..def.method_end).find(|rid| {
+            self.module
+                .tables
+                .method_defs
+                .get((*rid as usize).wrapping_sub(1))
+                .is_some_and(|method| {
+                    !method.is_static && self.module.strings.get(method.name) == name
+                })
+        })?;
+        self.user_param_count(FunctionHandle::new(rid, None))
+    }
+
+    /// How many parameters `target` declares, without its closure environment.
+    fn user_param_count(&self, target: FunctionHandle) -> Option<usize> {
+        if target.is_bound() || target.builtin_method().is_some() {
+            return None;
+        }
+        let method = self
+            .module
+            .tables
+            .method_defs
+            .get((target.method_rid() as usize).checked_sub(1)?)?;
+        let body = zun_module::read_body(&self.module.code, method.body_offset).ok()?;
+        (body.param_count as usize).checked_sub(usize::from(target.environment().is_some()))
     }
 
     fn native_class_method_box(&mut self, args: &[Value]) -> Result<Value, RunError> {

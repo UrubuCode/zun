@@ -14,8 +14,7 @@
 // `Array` (GC-root precision), so each function listener is wrapped by the
 // `functionBox` native into a GC-traced record carrying the callable; that
 // record is an ordinary object and is kept in the entry list. Dispatch calls
-// it with `Reflect.apply(box, event, [])` (the receiver slot becomes the
-// listener's first parameter, i.e. the event). Entries match by
+// it with `Reflect.apply(box, this, [event])`. Entries match by
 // `functionBoxIs` (function identity).
 //
 // Simplifications (documented, not defects):
@@ -216,7 +215,7 @@ class EventTarget {
             if (entry.isObject) {
                 entry.obj.handleEvent(event);
             } else {
-                Reflect.apply(entry.box, event, []);
+                Reflect.apply(entry.box, this, [event]);
             }
         }
         event.currentTarget = null;
