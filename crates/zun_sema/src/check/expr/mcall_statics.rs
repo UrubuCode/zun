@@ -9,8 +9,8 @@
 use crate::check::*;
 
 impl Checker<'_> {
-    /// `recv.method(...spread)` on a dynamic receiver: dispatch at run time
-    /// through `methodCallSpread`.
+    /// `recv.method(...spread)`, or a call with more than six arguments, on a
+    /// dynamic receiver: dispatch at run time through `methodCallSpread`.
     pub(in crate::check) fn try_mcall_spread_dynamic(
         &mut self,
         cx: &mut FunctionCx,
@@ -19,8 +19,11 @@ impl Checker<'_> {
         args: &[ast::Expr],
         span: Span,
     ) -> Option<hir::Expr> {
-        if args.iter().any(|a| matches!(a, ast::Expr::Spread { .. }))
-            && !matches!(self.text(method), "call" | "apply" | "bind")
+        // `dynamicCall0..6` carry up to six arguments; a longer list travels as
+        // an array, like a spread.
+        let spread = args.iter().any(|a| matches!(a, ast::Expr::Spread { .. }));
+        if (args.len() > 6 || spread)
+            && !(spread && matches!(self.text(method), "call" | "apply" | "bind"))
             && !matches!(receiver, ast::Expr::Ident(_) | ast::Expr::Field { .. } | ast::Expr::StaticField { .. } if false)
         {
             let is_namespace =
