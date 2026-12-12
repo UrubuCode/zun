@@ -1988,3 +1988,237 @@ fn a_specialized_function_reaches_a_module_static_field() {
         assert!(stores >= 1, "{binding}: no store reaches the static field");
     }
 }
+
+// ------------------------------------------------- class fields typed from a literal
+//
+// `class P { x = 1 }` used to leave `x` at `Ty::Any`, whose slot kind byte is
+// the one `zun_codegen`'s `field_jit_ok` refuses. `literal_field_ty` gives it
+// the type the literal implies; these pin what it admits and, one per refusal,
+// what it must leave dynamic. Behaviour-level proof (both tiers, and against
+// node) lives in `zun_vm/tests/equivalence_inferred_class_fields.rs`.
+
+/// The declared type of field `field` of the first class named `class_name`.
+fn field_ty(src: &str, class_name: &str, field: &str) -> Ty {
+    let hir = check_ok(src);
+    let class = hir
+        .classes
+        .iter()
+        .find(|class| class.name == class_name)
+        .unwrap_or_else(|| panic!("no class `{class_name}` in {src}"));
+    class
+        .fields
+        .iter()
+        .find(|candidate| candidate.name.ends_with(field) && !candidate.is_static)
+        .map(|candidate| candidate.ty)
+        .unwrap_or_else(|| panic!("no field `{field}` on `{class_name}`"))
+}
+
+#[test]
+fn an_unannotated_number_literal_field_is_a_number() {
+    for init in ["1", "1.5", "0", "1023"] {
+        let src = format!("class P {{ x = {init}; }}\nconst o = new P();\no.x;");
+        assert_eq!(field_ty(&src, "P", "x"), Ty::F64, "{src}");
+        // The annotated spelling, which already had this type.
+        let annotated = src.replace("x = ", "x: number = ");
+        assert_eq!(field_ty(&annotated, "P", "x"), Ty::F64, "{annotated}");
+    }
+}
+
+#[test]
+fn an_unannotated_field_of_another_initializer_stays_dynamic() {
+    // A string or boolean literal would be a second representation question
+    // (`encode_field` collapses a non-string to the handle 0 and a non-boolean
+    // to `false`); `-1` is a unary expression, not a literal.
+    for init in ["\"s\"", "true", "-1", "1 + 1", "[]", "null", "{}"] {
+        let src = format!("class P {{ x = {init}; }}\nconst o = new P();\no.x;");
+        assert_eq!(field_ty(&src, "P", "x"), Ty::Any, "{src}");
+    }
+}
+
+#[test]
+fn an_explicitly_dynamic_field_stays_dynamic() {
+    // `x: any = 1` resolves to the same `Ty::Any` an absent annotation does, so
+    // the inference reads the annotation's span rather than its type.
+    for annotation in ["any", "unknown", "object"] {
+        let src = format!("class P {{ x: {annotation} = 1; }}\nconst o = new P();\no.x;");
+        assert_eq!(field_ty(&src, "P", "x"), Ty::Any, "{src}");
+    }
+}
+
+#[test]
+fn a_static_or_private_field_stays_dynamic() {
+    let statics = check_ok("class P { static x = 1; }\nP.x;");
+    let class = statics.classes.iter().find(|c| c.name == "P").unwrap();
+    let field = class.fields.iter().find(|f| f.is_static).unwrap();
+    assert_eq!(field.ty, Ty::Any, "a static keeps the `Any` statics slot");
+
+    let src = "class P { #x = 1; read(): any { return this.#x; } }\nnew P().read();";
+    assert_eq!(field_ty(src, "P", "#x"), Ty::Any);
+}
+
+#[test]
+fn an_inferred_field_a_write_contradicts_is_refused() {
+    // Each of these makes `check_impl`'s fixpoint run again with the field
+    // widened, which is the same mechanism an unannotated `let` uses.
+    for write in [
+        "o.x = \"text\";",
+        "o.x = null;",
+        "o.x = undefined;",
+        "o.x = [1];",
+    ] {
+        let src = format!("class P {{ x = 1; }}\nconst o = new P();\n{write}");
+        assert_eq!(field_ty(&src, "P", "x"), Ty::Any, "{src}");
+    }
+    // A write inside the constructor is the same question.
+    let in_ctor = "class P { x = 1; constructor(s: string) { this.x = s; } }\nnew P(\"q\");";
+    assert_eq!(field_ty(in_ctor, "P", "x"), Ty::Any);
+    // A write of a number is not a contradiction.
+    let numeric = "class P { x = 1; constructor(v: number) { this.x = v; } }\nnew P(2);";
+    assert_eq!(field_ty(numeric, "P", "x"), Ty::F64);
+}
+
+#[test]
+fn a_field_name_the_chain_declares_twice_is_refused() {
+    // `full_fields` gives a redeclared field the inherited slot while each
+    // class keeps its own kind byte, so one slot would have two kinds. Both
+    // declarations are refused, in either direction.
+    let src = "class A { p = 1; }\nclass B extends A { p = \"two\"; }\nnew B().p;";
+    assert_eq!(field_ty(src, "A", "p"), Ty::Any, "{src}");
+
+    // An accessor or method of the name is a second member of it.
+    let accessor =
+        "class A { p = 1; }\nclass B extends A { get p(): any { return 1; } }\nnew A().p;";
+    assert_eq!(field_ty(accessor, "A", "p"), Ty::Any, "{accessor}");
+
+    // A subclass that redeclares nothing shares the slot and keeps the type.
+    let clean = "class A { p = 1; }\nclass B extends A { tag(): number { return 1; } }\nnew B().p;";
+    assert_eq!(field_ty(clean, "A", "p"), Ty::F64, "{clean}");
+}
+
+#[test]
+fn a_class_whose_methods_can_be_borrowed_is_refused() {
+    // `C.prototype.m` and a method read as a value both put a method on a
+    // receiver that is not a `C`, where `this.<field>` is the receiver's
+    // property of that name rather than a slot.
+    let prototype = "class P { x = 1; m(): number { return this.x; } }\n\
+                     const borrowed: any = P.prototype.m;\nnew P().x;";
+    assert_eq!(field_ty(prototype, "P", "x"), Ty::Any, "{prototype}");
+
+    let extracted = "class P { x = 1; m(): number { return this.x; } }\n\
+                     const o = new P();\nconst borrowed: any = o.m;\no.x;";
+    assert_eq!(field_ty(extracted, "P", "x"), Ty::Any, "{extracted}");
+
+    // Calling the method is not borrowing it.
+    let called = "class P { x = 1; m(): number { return this.x; } }\n\
+                  const o = new P();\no.m();\no.x;";
+    assert_eq!(field_ty(called, "P", "x"), Ty::F64, "{called}");
+}
+
+#[test]
+fn a_program_that_generates_code_refuses_every_inferred_field() {
+    let src = "class P { x = 1; }\nconst o = new P();\nconst code = \"1\";\neval(code);";
+    assert_eq!(field_ty(src, "P", "x"), Ty::Any, "{src}");
+}
+
+// ------------------------------------------- a visible write refuses the inference
+//
+// The rules below are the reason an inferred field can be trusted at all: the
+// type is kept only while nothing the program contains could put another value
+// in the slot. Each one leaves the declaration at today's `Ty::Any`.
+
+#[test]
+fn a_write_of_a_dynamic_value_at_a_typed_site_is_refused() {
+    // The regression these rules exist for. No cast anywhere: an untyped
+    // parameter is ordinary code, and taking its value for a number answered
+    // `NaN` where node answers the string.
+    let ctor = "class P { x = 1; constructor(v: any) { this.x = v; } }\nnew P(2);";
+    assert_eq!(field_ty(ctor, "P", "x"), Ty::Any, "{ctor}");
+
+    // The same write spelled outside the class, and through a dynamic local
+    // whose value happens to be a number: the *type* is what is unknown.
+    let outside = "class P { x = 1; }\nconst o = new P();\nconst v: any = 1;\no.x = v;";
+    assert_eq!(field_ty(outside, "P", "x"), Ty::Any, "{outside}");
+
+    // A parameter the checker can type is not a contradiction.
+    let typed = "class P { x = 1; constructor(v: number) { this.x = v; } }\nnew P(2);";
+    assert_eq!(field_ty(typed, "P", "x"), Ty::F64, "{typed}");
+}
+
+#[test]
+fn a_dynamic_store_by_name_is_refused_unless_the_value_is_a_number() {
+    let program = |store: &str| {
+        format!("class P {{ x = 1; }}\nconst o = new P();\nconst alias: any = o;\n{store}")
+    };
+    for store in [
+        "alias.x = \"text\";",
+        "alias.x = null;",
+        "alias.x = undefined;",
+        "alias.x = [1];",
+        "alias[\"x\"] = \"text\";",
+    ] {
+        let src = program(store);
+        assert_eq!(field_ty(&src, "P", "x"), Ty::Any, "{src}");
+    }
+    // A number has a representation in the slot, so it is not a refusal.
+    for store in ["alias.x = 2;", "alias[\"x\"] = 2;"] {
+        let src = program(store);
+        assert_eq!(field_ty(&src, "P", "x"), Ty::F64, "{src}");
+    }
+    // A store under a key the pass cannot read could reach any field, so it
+    // refuses every inferred field of the program -- including one of another
+    // name, which is what "no receiver to narrow by" means.
+    let computed = "class P { x = 1; }\nclass Q { y = 1; }\nconst o = new P();\n\
+                    const alias: any = o;\nconst k: string = \"x\";\nalias[k] = \"text\";\n\
+                    new Q().y;";
+    assert_eq!(field_ty(computed, "P", "x"), Ty::Any, "{computed}");
+    assert_eq!(field_ty(computed, "Q", "y"), Ty::Any, "{computed}");
+    // The same computed store of a number keeps both.
+    let numeric = computed.replace("= \"text\"", "= 2");
+    assert_eq!(field_ty(&numeric, "P", "x"), Ty::F64, "{numeric}");
+}
+
+#[test]
+fn a_delete_by_the_field_name_is_refused() {
+    let src = "class P { x = 1; }\nconst o = new P();\nconst alias: any = o;\ndelete alias.x;";
+    assert_eq!(field_ty(src, "P", "x"), Ty::Any, "{src}");
+
+    // A delete of another name leaves the field alone.
+    let other = src.replace("delete alias.x", "delete alias.other");
+    assert_eq!(field_ty(&other, "P", "x"), Ty::F64, "{other}");
+
+    // A delete under a key the pass cannot read refuses every inferred field.
+    let computed = "class P { x = 1; }\nconst o = new P();\nconst alias: any = o;\n\
+                    const k: string = \"x\";\ndelete alias[k];";
+    assert_eq!(field_ty(computed, "P", "x"), Ty::Any, "{computed}");
+}
+
+#[test]
+fn a_reflective_write_is_refused_unless_the_target_is_a_fresh_literal() {
+    let refused = [
+        "Object.assign(alias, { x: \"text\" });",
+        "Object.assign(alias, other);",
+        "Object.defineProperty(alias, \"x\", { value: \"text\" });",
+        "Object.defineProperties(alias, other);",
+        "Reflect.set(alias, \"x\", \"text\");",
+        "Reflect.defineProperty(alias, \"x\", { value: 1 });",
+        "Reflect.deleteProperty(alias, \"x\");",
+    ];
+    for write in refused {
+        let src = format!(
+            "class P {{ x = 1; }}\nconst o = new P();\nconst alias: any = o;\n\
+             const other: any = {{ x: 1 }};\n{write}"
+        );
+        assert_eq!(field_ty(&src, "P", "x"), Ty::Any, "{src}");
+    }
+    // `Object.assign({}, o)` -- the idiomatic copy -- writes a fresh object
+    // that cannot be an instance of a user class, so it refuses nothing.
+    let copy = "class P { x = 1; }\nconst o = new P();\nconst alias: any = o;\n\
+                const copied: any = Object.assign({}, alias);\ncopied.x;";
+    assert_eq!(field_ty(copy, "P", "x"), Ty::F64, "{copy}");
+
+    // A source whose keys name another field refuses that one and not this one.
+    let by_name = "class P { x = 1; }\nclass Q { y = 1; }\nconst o = new P();\n\
+                   const alias: any = o;\nObject.assign(alias, { y: \"text\" });\nnew Q().y;";
+    assert_eq!(field_ty(by_name, "P", "x"), Ty::F64, "{by_name}");
+    assert_eq!(field_ty(by_name, "Q", "y"), Ty::Any, "{by_name}");
+}
