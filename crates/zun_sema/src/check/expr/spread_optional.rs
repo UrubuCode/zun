@@ -1,6 +1,90 @@
 use crate::check::*;
 
+/// Whether an argument list spreads an iterable.
+pub(super) fn has_spread(args: &[ast::Expr]) -> bool {
+    args.iter().any(|arg| matches!(arg, ast::Expr::Spread { .. }))
+}
+
 impl Checker<'_> {
+    /// A call or construction with a spread argument. The typed lowering is
+    /// tried first. Many builtin shapes have none for an argument count known
+    /// only at run time (`Math.max(...xs, y)`, `f.call(o, ...xs)`,
+    /// `String.fromCharCode(...codes)`): its diagnostics are then dropped and
+    /// the callee is invoked as a value with the flattened list.
+    pub(in crate::check) fn check_spread_shape(
+        &mut self,
+        cx: &mut FunctionCx,
+        expr: &ast::Expr,
+    ) -> hir::Expr {
+        let before = self.diagnostics.len();
+        let typed = match expr {
+            ast::Expr::Call { .. } => self.check_call(cx, expr),
+            ast::Expr::MethodCall { .. } => self.check_method_call(cx, expr),
+            _ => self.check_new(cx, expr),
+        };
+        if self.diagnostics.len() == before {
+            return typed;
+        }
+        let rejected = self.diagnostics.split_off(before);
+        match self.spread_by_value(cx, expr) {
+            Some(call) if self.diagnostics.len() == before => call,
+            _ => {
+                self.diagnostics.truncate(before);
+                self.diagnostics.extend(rejected);
+                typed
+            }
+        }
+    }
+
+    /// The dynamic form of a spread call: `(callee, [...args])`.
+    fn spread_by_value(&mut self, cx: &mut FunctionCx, expr: &ast::Expr) -> Option<hir::Expr> {
+        let span = expr.span();
+        let (args, module, native) = match expr {
+            ast::Expr::Call { args, .. } => (args, "collections", "functionCallSpread"),
+            ast::Expr::MethodCall { args, .. } => (args, "array", "methodCallSpread"),
+            ast::Expr::New { args, .. } => (args, "collections", "proxyConstruct"),
+            _ => return None,
+        };
+        let mut operands = match expr {
+            ast::Expr::Call { callee: name, .. } | ast::Expr::New { class: name, .. } => {
+                vec![self.check_expr(cx, &ast::Expr::Ident(*name))]
+            }
+            ast::Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                let method_name = self.text(method).to_string();
+                if method_name.starts_with('#') {
+                    return None;
+                }
+                let receiver = self.check_expr(cx, receiver);
+                vec![receiver, Self::string_literal(method_name, span)]
+            }
+            _ => return None,
+        };
+        let elements = args
+            .iter()
+            .map(|arg| match arg {
+                ast::Expr::Spread { expr, .. } => ast::ArrayElement::Spread((**expr).clone()),
+                other => ast::ArrayElement::Expr(other.clone()),
+            })
+            .collect();
+        let mut list = self.check_expr(cx, &ast::Expr::ArrayLiteral { elements, span });
+        self.box_function_array_elements(&mut list);
+        for operand in &mut operands {
+            if operand.ty != Ty::Any {
+                let value = std::mem::replace(operand, self.poison(span));
+                *operand = Self::box_to_any(value);
+            }
+        }
+        operands.push(list);
+        let (id, _) = zun_natives::resolve(module, native)?;
+        Some(hir::Expr {
+            kind: hir::ExprKind::CallBuiltin { id, args: operands },
+            ty: Ty::Any,
+            span,
+        })
+    }
+
     /// `f(a, ...xs, b)` on a function value: collect the arguments into one
     /// array literal (spreads flattened) and invoke through `functionCallSpread`.
     pub(in crate::check) fn check_spread_call(

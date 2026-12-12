@@ -250,12 +250,14 @@ impl<'a> Interp<'a> {
             "arrayUnshift" => {
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let value =
-                    any(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let length = zun_gc::with_current_heap_mut(|heap| {
-                    heap.array_insert(source, 0, value);
-                    heap.array_len(source).unwrap_or(0)
-                });
+                // `unshift(a, b)` puts every argument first, in order.
+                let length = zun_gc::with_current_heap_mut(|heap| -> Result<usize, RunError> {
+                    for value in args[1..].iter().rev() {
+                        let boxed = value.box_any_cell(heap).ok_or(RunError::BadToken)?;
+                        heap.array_insert(source, 0, boxed);
+                    }
+                    Ok(heap.array_len(source).unwrap_or(0))
+                })?;
                 Ok(Value::Int(length as i64, zun_il::NumKind::U64))
             }
             "arraySplice" => {

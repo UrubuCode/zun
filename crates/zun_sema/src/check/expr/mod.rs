@@ -2,6 +2,7 @@
 //! submodules (`check_expr` is a single `match` over `ast::Expr`).
 
 use crate::check::*;
+use spread_optional::has_spread;
 
 mod assign;
 mod call;
@@ -79,6 +80,11 @@ impl Checker<'_> {
             ast::Expr::Binary { .. } => self.check_binary_expr(cx, expr),
             ast::Expr::Conditional { .. } => self.check_conditional(cx, expr),
             ast::Expr::Unary { .. } => self.check_unary(cx, expr),
+            ast::Expr::Call { args, .. } if has_spread(args) => self.check_spread_shape(cx, expr),
+            ast::Expr::MethodCall { args, .. } if has_spread(args) => {
+                self.check_spread_shape(cx, expr)
+            }
+            ast::Expr::New { args, .. } if has_spread(args) => self.check_spread_shape(cx, expr),
             ast::Expr::Call { .. } => self.check_call(cx, expr),
             ast::Expr::MethodCall { .. } => self.check_method_call(cx, expr),
             ast::Expr::StaticMethodCall { .. } => self.check_static_method_call(cx, expr),

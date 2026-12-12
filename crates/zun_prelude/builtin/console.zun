@@ -7,32 +7,34 @@
 // strings print raw at the top level and quoted ('...') when nested, numbers
 // and booleans print as-is, `null`/`undefined` by name, arrays as `[ 1, 2 ]`,
 // objects as `{ a: 1, b: 'x' }`. Nesting deeper than `maxDepth` prints
-// `[Object]` / `[Array]`. Variadic arguments and format specifiers are deferred.
+// `[Object]` / `[Array]`.
 //
 // This file is self-contained over the `zun:core` native surface (it does not
 // call String/Number/Array methods nor `JSON`), so it compiles as a prelude class.
 
-import { string as coreString, eprintln,number as coreNumber, object as coreObject, array as coreArray } from "zun:core";
+import { string as coreString, eprintln, number as coreNumber, object as coreObject, array as coreArray } from "zun:core";
 
+// The checker formats a direct `console.log(a, b)` itself; these are reached
+// through the `console` object held as a value.
 class console {
-    static log(v: any): void {
-        print(ConsoleFormat.top(v));
+    static log(...args: any[]): void {
+        ConsoleFormat2.log(args);
     }
 
-    static info(v: any): void {
-        print(ConsoleFormat.top(v));
+    static info(...args: any[]): void {
+        ConsoleFormat2.log(args);
     }
 
-    static debug(v: any): void {
-        print(ConsoleFormat.top(v));
+    static debug(...args: any[]): void {
+        ConsoleFormat2.log(args);
     }
 
-    static error(v: any): void {
-        eprintln(ConsoleFormat.top(v));
+    static error(...args: any[]): void {
+        ConsoleFormat2.err(args);
     }
 
-    static warn(v: any): void {
-        eprintln(ConsoleFormat.top(v));
+    static warn(...args: any[]): void {
+        ConsoleFormat2.err(args);
     }
 }
 

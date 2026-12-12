@@ -301,12 +301,8 @@ fn a_parameter_may_follow_a_default_parameter() {
 }
 
 #[test]
-fn spread_arguments_are_rejected_until_lowering_exists() {
-    let msg = first_error("function main() { print(...values); }");
-    assert!(
-        msg.contains("spread arguments are not lowered yet"),
-        "{msg}"
-    );
+fn a_spread_the_typed_lowering_rejects_is_called_by_value() {
+    check_ok("function main() { let xs: any[] = [1, 2]; Math.max(...xs, 3); }");
 }
 
 #[test]

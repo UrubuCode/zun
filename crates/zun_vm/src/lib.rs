@@ -379,7 +379,12 @@ pub fn execute_with_extensions<L: ExtensionLookup>(
         jit,
         external: extensions,
     };
-    run_with(&module, output, Some(&hook)).map_err(VmError::Run)
+    // `new Function` and indirect `eval` work here as in a plain run.
+    #[cfg(feature = "eval")]
+    let host: Option<&dyn EvalHost> = Some(&CompilerEvalHost);
+    #[cfg(not(feature = "eval"))]
+    let host: Option<&dyn EvalHost> = None;
+    zun_interp::run_with_eval_host(&module, output, Some(&hook), host).map_err(VmError::Run)
 }
 
 /// As [`execute_with_extensions`], writing program output to stdout — the CLI's
