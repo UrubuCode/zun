@@ -280,7 +280,7 @@ pub(super) fn convert_top_level_function(
         is_async: function.r#async,
         is_generator: function.generator,
         body: Block {
-            statements,
+            statements: generator_body(source, function.generator, statements, span(body.span)),
             span: span(body.span),
         },
         span: function_span,

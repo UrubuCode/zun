@@ -244,7 +244,7 @@ impl Interp<'_> {
         let token = self
             .wrapper_class_token(ctor)
             .ok_or_else(|| RunError::Native("TypeError: value is not a constructor".into()))?;
-        let wrapper = self.construct_class_from_descriptor(token, vec![primitive])?;
+        let wrapper = self.instantiate_with_fields(token, vec![primitive])?;
         Ok(object(&wrapper))
     }
 }

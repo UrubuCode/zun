@@ -1,10 +1,11 @@
 //! Instance field initializers that observe construction order.
 //!
-//! `new C()` evaluates plain field defaults up front, but an initializer that
-//! reads `this` or has a side effect (a comma sequence, a `.push(...)`) must run
-//! in the constructor: base-class fields first, then the base constructor body,
-//! then the derived fields right after `super(...)` returns. This pass moves
-//! such initializers into `this.field = <init>;` statements at the correct
+//! `new C()` stores literal field defaults up front, and construction through a
+//! dynamic value finds them in a table. Any other initializer (`[]`, `null`, a
+//! call, a read of `this`) must run in the constructor, the one place every way
+//! of constructing goes through: base-class fields first, then the base
+//! constructor body, then the derived fields right after `super(...)` returns.
+//! This pass moves such initializers into `this.field = <init>;` statements at the correct
 //! point of each class's constructor (synthesizing an empty constructor when the
 //! class has none), leaving the field with its `undefined` default.
 
@@ -44,7 +45,8 @@ fn is_computed_field_slot(field: &ast::ClassField) -> bool {
     ast::synthetic_ident_text(field.name).is_some_and(|text| text.starts_with("__cf"))
 }
 
-fn needs_hoist(source: &str, init: &ast::Expr) -> bool {
+/// Whether an initializer reads `this` or has an effect of its own.
+fn observes_construction(source: &str, init: &ast::Expr) -> bool {
     let span = init.span();
     let Some(text) = source.get(span.start as usize..span.end as usize) else {
         return false;
@@ -58,6 +60,30 @@ fn needs_hoist(source: &str, init: &ast::Expr) -> bool {
     is_word(text, "this")
         || text.contains(".push(")
         || (text.starts_with('(') && text.contains(','))
+}
+
+/// Whether a field's initializer has to run in the constructor. For a class of
+/// the program that is anything but a literal the default table records. The
+/// prelude's classes are constructed by the runtime itself (an `Error` by the
+/// lowering of `throw`), which fills their slots without a constructor, so
+/// theirs move only when they observe the construction.
+fn moves_to_constructor(source: &str, of_prelude: bool, field: &ast::ClassField) -> bool {
+    let Some(init) = field.initializer.as_deref() else {
+        return false;
+    };
+    if field.is_static || !field.decorators.is_empty() || is_void_default(init) {
+        return false;
+    }
+    if is_computed_field_slot(field) {
+        return true;
+    }
+    if of_prelude {
+        return !field.is_private && observes_construction(source, init);
+    }
+    !matches!(
+        init,
+        ast::Expr::Number { .. } | ast::Expr::String { .. } | ast::Expr::Bool { .. }
+    )
 }
 
 fn is_void_default(init: &ast::Expr) -> bool {
@@ -111,6 +137,8 @@ fn inherited_ctor_params(
 /// Rewrite `program` so order-sensitive instance field initializers run inside
 /// constructors. Returns `None` when nothing needs rewriting.
 pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program> {
+    let prelude_start = source.rfind(super::PRELUDE_MARK).unwrap_or(usize::MAX);
+    let of_prelude = |class: &ast::Class| class.span.start as usize >= prelude_start;
     let hoistable = |class: &ast::Class| {
         class.decorators.is_empty()
             && (class.base.is_none()
@@ -119,15 +147,10 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
                     .methods
                     .iter()
                     .any(|m| !m.is_static && name_is(source, &m.name, "constructor")))
-            && class.fields.iter().any(|f| {
-                !f.is_static
-                    && f.decorators.is_empty()
-                    && f.initializer.as_deref().is_some_and(|init| {
-                        !is_void_default(init)
-                            && (is_computed_field_slot(f)
-                                || (!f.is_private && needs_hoist(source, init)))
-                    })
-            })
+            && class
+                .fields
+                .iter()
+                .any(|f| moves_to_constructor(source, of_prelude(class), f))
     };
     if !program.classes.iter().any(hoistable) {
         return None;
@@ -142,20 +165,12 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
         }
         // Collect and neutralize the order-sensitive initializers.
         let mut statements: Vec<ast::Stmt> = Vec::new();
+        let of_prelude = of_prelude(class);
         for field in &mut class.fields {
+            if !moves_to_constructor(source, of_prelude, field) {
+                continue;
+            }
             let computed_slot = is_computed_field_slot(field);
-            if field.is_static
-                || (field.is_private && !computed_slot)
-                || !field.decorators.is_empty()
-            {
-                continue;
-            }
-            let Some(init) = field.initializer.as_deref() else {
-                continue;
-            };
-            if is_void_default(init) || !(computed_slot || needs_hoist(source, init)) {
-                continue;
-            }
             let value = *field.initializer.take().expect("checked above");
             let span = value.span();
             field.initializer = Some(Box::new(ast::Expr::Unary {
@@ -171,8 +186,18 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
                 // hidden slot itself is never read.
                 statements.push(ast::Stmt::Expr(value));
             } else {
+                let this = Box::new(ast::Expr::Ident(this_name));
                 statements.push(ast::Stmt::Expr(ast::Expr::FieldAssign {
-                    object: Box::new(ast::Expr::Ident(this_name)),
+                    // A private store is spelled over a `PrivateField` target.
+                    object: if field.is_private {
+                        Box::new(ast::Expr::PrivateField {
+                            object: this,
+                            field: field.name,
+                            span,
+                        })
+                    } else {
+                        this
+                    },
                     field: field.name,
                     value: Box::new(value),
                     span,

@@ -157,3 +157,36 @@ pub(super) fn peel_parens<'a, 'b>(expression: &'a Expression<'b>) -> &'a Express
     }
     current
 }
+
+/// The statements of a generator's body, with a `yield` that never runs in
+/// front. The runtime tells a generator by the `Yield` instruction in its code,
+/// so one that only returns (`*[Symbol.iterator]() {}`) needs it too. A body
+/// with a `yield` of its own is left alone; where a nested generator might own
+/// it (any `*` in the text) one more is harmless.
+pub(super) fn generator_body(
+    source: &str,
+    is_generator: bool,
+    mut statements: Vec<Stmt>,
+    at: Span,
+) -> Vec<Stmt> {
+    let text = source.get(at.start as usize..at.end as usize).unwrap_or_default();
+    if is_generator && (!text.contains("yield") || text.contains('*')) {
+        let span = Span::new(at.start, at.start);
+        statements.insert(
+            0,
+            Stmt::If {
+                cond: Expr::Bool { value: false, span },
+                then_block: Block {
+                    statements: vec![Stmt::Expr(Expr::Yield {
+                        value: Box::new(Expr::Null { span }),
+                        span,
+                    })],
+                    span,
+                },
+                else_block: None,
+                span,
+            },
+        );
+    }
+    statements
+}

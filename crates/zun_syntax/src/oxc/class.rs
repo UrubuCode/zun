@@ -895,7 +895,12 @@ fn build_method_function(
         is_async: method.value.r#async,
         is_generator: method.value.generator,
         body: Block {
-            statements: method_statements,
+            statements: generator_body(
+                source,
+                method.value.generator,
+                method_statements,
+                Span::new(body.span.start, body.span.end),
+            ),
             span: Span::new(body.span.start, body.span.end),
         },
         span: Span::new(method.span.start, method.span.end),

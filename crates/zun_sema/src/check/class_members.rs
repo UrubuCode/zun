@@ -415,6 +415,19 @@ impl Checker<'_> {
                         (ast::Expr::Bool { value, .. }, Ty::Boolean | Ty::Any) => {
                             (hir::ExprKind::Boolean(*value), Ty::Boolean)
                         }
+                        (ast::Expr::Unary { op: ast::UnaryOp::Void, .. }, Ty::Any) => {
+                            (
+                                hir::ExprKind::Unary {
+                                    op: hir::UnaryOp::Void,
+                                    operand: Box::new(hir::Expr {
+                                        kind: hir::ExprKind::Number(0.0),
+                                        ty: Ty::F64,
+                                        span,
+                                    }),
+                                },
+                                Ty::Void,
+                            )
+                        }
                         _ => continue,
                     };
                     body.push(hir::Stmt::Expr(hir::Expr {

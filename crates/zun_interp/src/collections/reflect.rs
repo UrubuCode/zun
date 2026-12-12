@@ -883,7 +883,7 @@ impl<'a> Interp<'a> {
             Ok(value) => value,
             Err(_) => primitive,
         };
-        self.construct_class_from_descriptor(token, vec![primitive])
+        self.instantiate_with_fields(token, vec![primitive])
     }
 }
 

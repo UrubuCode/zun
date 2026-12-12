@@ -182,7 +182,7 @@ pub(super) fn convert_oxc_function(
         params,
         return_type: convert_type_annotation(source, function.return_type.as_deref())?,
         body: Block {
-            statements,
+            statements: generator_body(source, function.generator, statements, span(body.span)),
             span: span(body.span),
         },
         is_arrow: false,

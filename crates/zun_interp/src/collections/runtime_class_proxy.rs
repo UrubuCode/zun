@@ -22,7 +22,26 @@ impl<'a> Interp<'a> {
     pub(crate) fn construct_class_from_descriptor(
         &mut self,
         token: u32,
+        values: Vec<Value>,
+    ) -> Result<Value, RunError> {
+        self.construct_class(token, values, false)
+    }
+
+    /// An instance of one of the runtime's own wrapper classes with its fields
+    /// set to `fields`, in order.
+    pub(crate) fn instantiate_with_fields(
+        &mut self,
+        token: u32,
+        fields: Vec<Value>,
+    ) -> Result<Value, RunError> {
+        self.construct_class(token, fields, true)
+    }
+
+    fn construct_class(
+        &mut self,
+        token: u32,
         mut values: Vec<Value>,
+        values_are_fields: bool,
     ) -> Result<Value, RunError> {
         // A realm `Error`-family constructor is backed by its prelude class.
         let token = match self.error_family_rid(token) {
@@ -113,19 +132,16 @@ impl<'a> Interp<'a> {
                 .unwrap_or_else(zun_core::Any::null);
             return Ok(Value::Any(boxed));
         }
-        if values.len() > field_count {
-            return Err(RunError::BadToken);
-        }
-        // Trailing absent args take the class's literal field-initializer
-        // default (registered by `classSetFieldDefault`); an absent arg with no
-        // recorded default is an error.
-        for slot in values.len()..field_count {
-            let default = self
-                .class_field_defaults
-                .get(&(token.rid(), slot as u32))
-                .cloned()
-                .ok_or(RunError::BadToken)?;
-            values.push(default);
+        // Without a constructor the arguments mean nothing to the program, as
+        // in JS, except for a slot with no default: those take them in order.
+        values.truncate(field_count);
+        for slot in 0..field_count {
+            let default = self.class_field_defaults.get(&(token.rid(), slot as u32)).cloned();
+            match (values.get_mut(slot), default) {
+                (Some(value), Some(default)) if !values_are_fields => *value = default,
+                (Some(_), _) => {}
+                (None, default) => values.push(default.unwrap_or(Value::Void)),
+            }
         }
         let kinds: Vec<u8> = (0..field_count as u32)
             .map(|i| self.field_kind_at(field_start + i))
@@ -133,7 +149,10 @@ impl<'a> Interp<'a> {
         let obj = zun_gc::with_current_heap_mut(|h| {
             let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
             for (i, value) in values.iter().enumerate() {
-                crate::value::store_field(kinds[i], obj, i, value, h);
+                // A typed slot without a value stays zeroed.
+                if !matches!(value, Value::Void) || kinds[i] == crate::value::FIELD_ANY {
+                    crate::value::store_field(kinds[i], obj, i, value, h);
+                }
             }
             obj
         });
