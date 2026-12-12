@@ -410,12 +410,14 @@ impl<'a> JitHook<'a> {
             .get(method_rid as usize - 1)
             .map(|m| self.module.strings.get(m.name).to_string())
             .unwrap_or_default();
+        let mut further: Vec<String> = Vec::new();
         let reason = if !self.is_osr_patchpoint_allowed(method_rid, header_pc) {
             "patchpoint not allowed here".to_string()
-        } else if let Some(why) =
-            zun_codegen::loop_region_rejection(self.module, method_rid, header_pc)
+        } else if let Some((first, rest)) =
+            zun_codegen::loop_region_rejections(self.module, method_rid, header_pc).split_first()
         {
-            why
+            further = rest.to_vec();
+            first.clone()
         } else if zun_codegen::loop_region(self.module, method_rid, header_pc)
             .is_some_and(|(start, end)| self.region_allocates(method_rid, start, end))
         {
@@ -427,6 +429,9 @@ impl<'a> JitHook<'a> {
             "rejected by the OSR build for an unreported reason".to_string()
         };
         eprintln!("[jit] loop {name}@{header_pc:#06x} stays interpreted: {reason}");
+        for also in further {
+            eprintln!("[jit] loop-also {name}@{header_pc:#06x}: {also}");
+        }
     }
 
     /// `ZUN_JIT_TRACE=1`: say on stderr why an **already built** OSR entry was

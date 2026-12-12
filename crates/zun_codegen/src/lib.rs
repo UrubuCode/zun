@@ -26,7 +26,7 @@ pub use any_abi::{
 };
 pub use eligible::{
     eligible_methods, eligible_methods_for_aot, eligible_methods_for_aot_excluding, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
-    loop_region_eligible, loop_region_rejection, region_local_use, RegionLocalUse,
+    loop_region_eligible, loop_region_rejection, loop_region_rejections, region_local_use, RegionLocalUse,
 };
 pub use zun_il::{JitKind, NumKind};
 

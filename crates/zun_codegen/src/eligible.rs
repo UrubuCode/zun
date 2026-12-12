@@ -905,18 +905,30 @@ pub fn loop_region_eligible(module: &Module, method_rid: u32, target_pc: usize) 
 /// what `ZUN_JIT_TRACE` prints: a loop that stays interpreted is the single
 /// largest performance cliff, and the cause is otherwise invisible.
 pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize) -> Option<String> {
+    loop_region_rejections(module, method_rid, target_pc)
+        .into_iter()
+        .next()
+}
+
+/// Every reason the loop region headed at `target_pc` cannot be compiled, empty
+/// when it can. The first element is exactly what `loop_region_rejection`
+/// answers: the category checks run in the same order, then the instruction
+/// scan in increasing offset. The three category checks can name the same
+/// instruction, so one instruction may appear under more than one reason.
+pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize) -> Vec<String> {
     let Some((start, end)) = loop_region(module, method_rid, target_pc) else {
-        return Some("no loop region".into());
+        return vec!["no loop region".into()];
     };
     let Some(method) = module.tables.method_defs.get(method_rid as usize - 1) else {
-        return Some("no method".into());
+        return vec!["no method".into()];
     };
     let Ok(body) = zun_module::read_body(&module.code, method.body_offset) else {
-        return Some("unreadable body".into());
+        return vec!["unreadable body".into()];
     };
     let Ok(instrs) = decode_all(body.code) else {
-        return Some("undecodable body".into());
+        return vec!["undecodable body".into()];
     };
+    let mut reasons = Vec::new();
     let string_method_rids: HashSet<u32> = module
         .tables
         .type_defs
@@ -924,15 +936,9 @@ pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize)
         .filter(|ty| module.strings.get(ty.name) == "String")
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
-    if let Some(why) = unbox_any_use_rejection(&instrs, start..end, true) {
-        return Some(why);
-    }
-    if let Some(why) = typed_element_get_rejection(&instrs, start..end) {
-        return Some(why);
-    }
-    if let Some(why) = any_operand_forms_rejection(module, &body, &instrs, start..end) {
-        return Some(why);
-    }
+    unbox_any_use_rejections(&instrs, start..end, true, false, &mut reasons);
+    typed_element_get_rejections(&instrs, start..end, false, &mut reasons);
+    any_operand_forms_rejections(module, &body, &instrs, start..end, false, &mut reasons);
     let mut offset = 0usize;
     for instr in &instrs {
         let next = offset + instr.encoded_len();
@@ -957,12 +963,12 @@ pub fn loop_region_rejection(module: &Module, method_rid: u32, target_pc: usize)
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                return Some(format!("{why}: {:?}{detail} at {offset:#06x}", instr.opcode));
+                reasons.push(format!("{why}: {:?}{detail} at {offset:#06x}", instr.opcode));
             }
         }
         offset = next;
     }
-    None
+    reasons
 }
 
 pub fn eligible_methods(module: &Module) -> HashSet<u32> {
@@ -1259,6 +1265,20 @@ fn typed_element_get_rejection(
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
 ) -> Option<String> {
+    let mut all = Vec::new();
+    typed_element_get_rejections(instrs, within, true, &mut all);
+    all.into_iter().next()
+}
+
+/// Every offender `typed_element_get_rejection` knows, in increasing offset.
+/// `first_only` stops at the first: whole-method eligibility runs this per
+/// method in the module and must not pay for a full scan it discards.
+fn typed_element_get_rejections(
+    instrs: &[zun_il::Instruction],
+    within: std::ops::Range<usize>,
+    first_only: bool,
+    out: &mut Vec<String>,
+) {
     let mut targets: HashSet<usize> = HashSet::new();
     let mut offset = 0usize;
     for instr in instrs {
@@ -1276,6 +1296,9 @@ fn typed_element_get_rejection(
         let here = offset;
         let next = offset + instr.encoded_len();
         offset = next;
+        if first_only && !out.is_empty() {
+            return;
+        }
         let (Opcode::CallBuiltin, Operand::Imm32(id)) = (instr.opcode, instr.operand) else {
             continue;
         };
@@ -1294,13 +1317,12 @@ fn typed_element_get_rejection(
                     if zun_il::NumKind::from_imm(imm) == Some(zun_il::NumKind::F64))
         }) && !targets.contains(&next);
         if !widened {
-            return Some(format!(
+            out.push(format!(
                 "{} is only lowered as a number read: no conv f64 consumes it at {here:#06x}",
                 native.name
             ));
         }
     }
-    None
 }
 
 /// The `unbox.any` kind byte states what sema proved; whether Tier 1 can use it is decided
@@ -1315,16 +1337,37 @@ fn unbox_any_use_rejection(
     within: std::ops::Range<usize>,
     string_deopt: bool,
 ) -> Option<String> {
+    let mut all = Vec::new();
+    unbox_any_use_rejections(instrs, within, string_deopt, true, &mut all);
+    all.into_iter().next()
+}
+
+/// Every offender `unbox_any_use_rejection` knows, in increasing offset.
+/// `first_only` stops at the first: whole-method eligibility runs this per
+/// method in the module and must not pay for a full scan it discards.
+fn unbox_any_use_rejections(
+    instrs: &[zun_il::Instruction],
+    within: std::ops::Range<usize>,
+    string_deopt: bool,
+    first_only: bool,
+    out: &mut Vec<String>,
+) {
     let mut offset = 0usize;
     for (i, instr) in instrs.iter().enumerate() {
         let here = offset;
         offset += instr.encoded_len();
+        if first_only && !out.is_empty() {
+            return;
+        }
         if instr.opcode != Opcode::UnboxAny || !within.contains(&here) {
             continue;
         }
         let kind = match unbox_any_kind(instr) {
             Some(kind) => kind,
-            None => return Some(format!("unbox.any without a kind operand at {here:#06x}")),
+            None => {
+                out.push(format!("unbox.any without a kind operand at {here:#06x}"));
+                continue;
+            }
         };
         match kind {
             // `Num` is lowered unconditionally. A loop-region translation also lowers `String`
@@ -1343,14 +1386,13 @@ fn unbox_any_use_rejection(
                     let consumer = instrs
                         .get(i + 1)
                         .map_or("nothing".to_string(), |next| format!("{:?}", next.opcode));
-                    return Some(format!(
+                    out.push(format!(
                         "unbox.any of an unknown kind consumed by {consumer}, not a branch at {here:#06x}"
                     ));
                 }
             }
         }
     }
-    None
 }
 
 /// Whether instruction `index` pushes a number or a bool (a scalar the translator
@@ -1479,12 +1521,32 @@ fn any_operand_forms_rejection(
     instrs: &[zun_il::Instruction],
     within: std::ops::Range<usize>,
 ) -> Option<String> {
+    let mut all = Vec::new();
+    any_operand_forms_rejections(module, body, instrs, within, true, &mut all);
+    all.into_iter().next()
+}
+
+/// Every offender `any_operand_forms_rejection` knows, in increasing offset;
+/// one reason per instruction, the first that instruction trips. `first_only`
+/// stops at the first: whole-method eligibility runs this per method in the
+/// module and must not pay for a full scan it discards.
+fn any_operand_forms_rejections(
+    module: &Module,
+    body: &zun_module::MethodBody<'_>,
+    instrs: &[zun_il::Instruction],
+    within: std::ops::Range<usize>,
+    first_only: bool,
+    out: &mut Vec<String>,
+) {
     let mut offset = 0usize;
     for (i, instr) in instrs.iter().enumerate() {
         let here = offset;
         offset += instr.encoded_len();
         if !within.contains(&here) {
             continue;
+        }
+        if first_only && !out.is_empty() {
+            return;
         }
         match instr.opcode {
             Opcode::BoxAny => {
@@ -1496,7 +1558,7 @@ fn any_operand_forms_rejection(
                         || pushes_nullish_any(&instrs[p])
                 });
                 if !ok {
-                    return Some(format!(
+                    out.push(format!(
                         "box.any of a value that is not a number, bool, class reference or any at {here:#06x}"
                     ));
                 }
@@ -1529,7 +1591,7 @@ fn any_operand_forms_rejection(
                 let ok = !relational
                     && ((is_any(top) && decidable(below)) || (is_any(below) && decidable(top)));
                 if !ok {
-                    return Some(format!(
+                    out.push(format!(
                         "comparison of an any with an operand that is not a literal null/undefined, number or bool at {here:#06x}"
                     ));
                 }
@@ -1543,9 +1605,10 @@ fn any_operand_forms_rejection(
                         pushes_any(module, body, instrs, p) || pushes_nullish_any(&instrs[p])
                     })
                 {
-                    return Some(format!(
+                    out.push(format!(
                         "stdyn of a value that is not an any at {here:#06x}"
                     ));
+                    continue;
                 }
                 let receiver_ok = producer_of(module, instrs, i, usize::from(store)).is_some_and(|p| {
                     // A literal `null` receiver is declined whichever kind it is:
@@ -1556,7 +1619,7 @@ fn any_operand_forms_rejection(
                             || pushes_object(module, body, &instrs[p]))
                 });
                 if !receiver_ok {
-                    return Some(format!(
+                    out.push(format!(
                         "{:?} on a receiver that is not an any or a class reference at {here:#06x}",
                         instr.opcode
                     ));
@@ -1580,9 +1643,10 @@ fn any_operand_forms_rejection(
                         .is_some_and(|p| pushes_any(module, body, instrs, p));
                     let want = callee.local_kinds.get(arg).map(|&k| JitKind::from_byte(k));
                     if any_arg && want != Some(JitKind::Other) {
-                        return Some(format!(
+                        out.push(format!(
                             "an any value passed to a typed parameter at {here:#06x}"
                         ));
+                        break;
                     }
                 }
             }
@@ -1597,7 +1661,7 @@ fn any_operand_forms_rejection(
                 let value_is_any = producer_of(module, instrs, i, 0)
                     .is_some_and(|p| pushes_any(module, body, instrs, p));
                 if value_is_any && !local_is_any {
-                    return Some(format!("an any value stored into a typed local at {here:#06x}"));
+                    out.push(format!("an any value stored into a typed local at {here:#06x}"));
                 }
             }
             Opcode::Ret => {
@@ -1606,7 +1670,7 @@ fn any_operand_forms_rejection(
                 let returns_any = body.returns_value
                     && JitKind::from_byte(body.return_kind) == JitKind::Other;
                 if value_is_any && !returns_any {
-                    return Some(format!("an any value returned as a typed value at {here:#06x}"));
+                    out.push(format!("an any value returned as a typed value at {here:#06x}"));
                 }
             }
             // An element access takes an array and an index, never an `any`.
@@ -1621,9 +1685,10 @@ fn any_operand_forms_rejection(
                     if producer_of(module, instrs, i, depth)
                         .is_some_and(|p| pushes_any(module, body, instrs, p))
                     {
-                        return Some(format!(
+                        out.push(format!(
                             "an any used as an array or index operand at {here:#06x}"
                         ));
+                        break;
                     }
                 }
             }
@@ -1640,7 +1705,7 @@ fn any_operand_forms_rejection(
                     if !producer_of(module, instrs, i, 0)
                         .is_some_and(|p| is_array_iterator_local(body, instrs, &instrs[p]))
                     {
-                        return Some(format!(
+                        out.push(format!(
                             "an array iterator operand that is not a local written only by arrayIteratorNew at {here:#06x}"
                         ));
                     }
@@ -1693,10 +1758,11 @@ fn any_operand_forms_rejection(
                         )
                     });
                     if !consumer_ok && !assigned_then_dropped {
-                        return Some(format!(
+                        out.push(format!(
                             "a bridged builtin result without a lowered consumer ({:?}) at {here:#06x}",
                             instrs.get(i + 1).map(|next| next.opcode)
                         ));
+                        continue;
                     }
                     // The generic bridge boxes every operand, so an `any` is fine;
                     // a function value has no `Any` representation (it is refused
@@ -1705,9 +1771,10 @@ fn any_operand_forms_rejection(
                         if producer_of(module, instrs, i, depth)
                             .is_some_and(|p| pushes_function(module, body, &instrs[p]))
                         {
-                            return Some(format!(
+                            out.push(format!(
                                 "a function value passed to a bridged builtin at {here:#06x}"
                             ));
+                            break;
                         }
                     }
                     continue;
@@ -1721,7 +1788,8 @@ fn any_operand_forms_rejection(
                     if producer_of(module, instrs, i, depth)
                         .is_some_and(|p| pushes_any(module, body, instrs, p))
                     {
-                        return Some(format!("a builtin takes an any operand at {here:#06x}"));
+                        out.push(format!("a builtin takes an any operand at {here:#06x}"));
+                        break;
                     }
                 }
             }
@@ -1732,7 +1800,8 @@ fn any_operand_forms_rejection(
                         if producer_of(module, instrs, i, depth)
                             .is_some_and(|p| pushes_any(module, body, instrs, p))
                         {
-                            return Some(format!("{op:?} on an any operand at {here:#06x}"));
+                            out.push(format!("{op:?} on an any operand at {here:#06x}"));
+                            break;
                         }
                     }
                 }
@@ -1740,7 +1809,6 @@ fn any_operand_forms_rejection(
             _ => {}
         }
     }
-    None
 }
 
 fn kind_name(byte: u8) -> String {
