@@ -421,6 +421,60 @@ fn check_impl(
                 }
             }
         }
+        // The two mechanisms above, without the annotation.
+        //
+        // The annotation was never part of either proof: `check_expr` types
+        // every number literal `f64` and every boolean literal `boolean`, and
+        // `check_let_stmt` gives an unannotated binding exactly its
+        // initializer's type, so the literal states the type as plainly as
+        // `: number` would.
+        //
+        // What the two need instead is the program's assignments to the
+        // binding, and `assigned` / `top_assigned` are not a complete record of
+        // those -- they visit statement lists, so a write inside a parameter
+        // default or a class field initializer is invisible to them. That is
+        // harmless for the conservative decision they exist for (keep a realm
+        // mirror) and not harmless here, so the unannotated forms read
+        // `all_assignment_markers`, which walks the program's declarations.
+        // Collected once, lazily, since it is a third walk.
+        let literal_bindings: Vec<(String, Literal)> = program
+            .top_level
+            .iter()
+            .filter_map(|statement| match statement {
+                ast::Stmt::Let {
+                    name,
+                    ty: None,
+                    init,
+                    ..
+                } => {
+                    let value = match init {
+                        ast::Expr::Number { value, .. } => Literal::Num(*value),
+                        ast::Expr::Bool { value, .. } => Literal::Bool(*value),
+                        _ => return None,
+                    };
+                    let text = checker.text(name).to_string();
+                    checker.module_globals.contains(&text).then_some((text, value))
+                }
+                _ => None,
+            })
+            .collect();
+        let literal_markers = (!literal_bindings.is_empty())
+            .then(|| all_assignment_markers(&checker, program))
+            .unwrap_or_default();
+        // A binding nothing assigns to IS its literal, so every read folds to
+        // it. A name declared twice at module scope (two `var`s share one
+        // binding) has no single initializer to fold to, so it is refused.
+        for (text, value) in &literal_bindings {
+            if literal_markers.contains(text)
+                || literal_markers.contains(&format!("{}{text}", capture_analysis::REDECLARED))
+                || checker.module_global_consts.contains_key(text)
+            {
+                continue;
+            }
+            checker
+                .module_global_consts
+                .insert(text.clone(), *value);
+        }
         // A top-level binding with a declared value type that does not fold to
         // a literal gets a static field of a synthetic module type -- the CLR's
         // `<Module>`. Its read is `ldsfld` at a fixed slot and its write
@@ -458,6 +512,37 @@ fn check_impl(
                 is_private: false,
             });
             checker.module_global_fields.insert(text, slot);
+        }
+        // The same static field without the annotation, for a binding the
+        // program does assign to. The initializer states the type (a number
+        // literal is `f64`), and the assignments have to be proved: every one
+        // of them, anywhere in the program, must store a number, or a read
+        // would take a non-number out of an `f64` slot. `numeric_source`
+        // already decides that question for typed-array element locals, and
+        // records its answer as the markers collected here, so this reuses that
+        // judgement instead of forming a second one. The induction closes
+        // because the initializer is a number and `numeric_source` admits the
+        // binding's own name as a numeric operand.
+        //
+        // Boolean bindings get no unannotated field: `numeric_source` proves
+        // numbers, so any assignment at all refuses them, and a boolean binding
+        // nothing assigns to has already folded above.
+        for (text, value) in &literal_bindings {
+            if !matches!(value, Literal::Num(_))
+                || checker.module_global_consts.contains_key(text)
+                || checker.module_global_fields.contains_key(text)
+                || !every_assignment_is_numeric(text, &literal_markers)
+            {
+                continue;
+            }
+            let slot = checker.module_field_layout.len() as u16;
+            checker.module_field_layout.push(hir::ClassField {
+                name: text.clone(),
+                ty: Ty::F64,
+                is_static: true,
+                is_private: false,
+            });
+            checker.module_global_fields.insert(text.clone(), slot);
         }
         checker.fn_mutated_globals = assigned
             .into_iter()
@@ -927,6 +1012,94 @@ impl Checker<'_> {
 
 #[cfg(test)]
 mod tests;
+
+/// Every assignment marker the program's expressions can produce, collected
+/// from every declaration that holds one.
+///
+/// The `assigned` / `top_assigned` sets built in [`check_impl`] are deliberate
+/// over-approximations feeding a conservative decision (keep a realm mirror),
+/// so a site they miss only costs speed. [`every_assignment_is_numeric`] is the
+/// opposite: a write it does not see would store a non-number into an `f64`
+/// static field, and a later read would take it back out as a number. So it
+/// needs *every* site, which is why this walks the program's declarations
+/// rather than reusing those two sets.
+///
+/// Completeness rests on two things already enforced elsewhere:
+/// `collect_mutated_expr` matches [`ast::Expr`] and [`ast::Stmt`] exhaustively
+/// (no wildcard arm, so a new node breaks the build), and it recurses into
+/// nested function expressions, so a body covers every closure inside it.
+/// What remains is the list of declarations below.
+fn all_assignment_markers(checker: &Checker<'_>, program: &ast::Program) -> HashSet<String> {
+    use capture_analysis::collect_mutated_expr;
+    let mut markers: HashSet<String> = HashSet::new();
+    checker.collect_mutated_names(&program.top_level, &mut markers);
+    let mut functions: Vec<&ast::Function> = program.functions.iter().collect();
+    for class in &program.classes {
+        functions.extend(class.methods.iter());
+        for symbol_method in &class.symbol_methods {
+            functions.push(&symbol_method.function);
+            collect_mutated_expr(checker, &symbol_method.key, &mut markers);
+        }
+        for field in &class.fields {
+            if let Some(initializer) = &field.initializer {
+                collect_mutated_expr(checker, initializer, &mut markers);
+            }
+            for decorator in &field.decorators {
+                collect_decorator_markers(checker, decorator, &mut markers);
+            }
+        }
+        for decorator in &class.decorators {
+            collect_decorator_markers(checker, decorator, &mut markers);
+        }
+    }
+    for function in functions {
+        checker.collect_mutated_names(&function.body.statements, &mut markers);
+        for param in &function.params {
+            if let Some(default) = &param.default_value {
+                collect_mutated_expr(checker, default, &mut markers);
+            }
+        }
+        for decorator in &function.decorators {
+            collect_decorator_markers(checker, decorator, &mut markers);
+        }
+    }
+    markers
+}
+
+/// A decorator's callee and arguments, for [`all_assignment_markers`].
+fn collect_decorator_markers(
+    checker: &Checker<'_>,
+    decorator: &ast::Decorator,
+    markers: &mut HashSet<String>,
+) {
+    capture_analysis::collect_mutated_expr(checker, &decorator.callee, markers);
+    for argument in decorator.args.iter().flatten() {
+        capture_analysis::collect_mutated_expr(checker, argument, markers);
+    }
+}
+
+/// Whether every assignment to the module binding `name` provably stores a
+/// number, given that its initializer is a number literal.
+///
+/// Reads the markers [`capture_analysis::note_assignment`] already records for
+/// [`Checker::reassigned_numeric_only`]: an assignment whose value is not
+/// syntactically a numeric source leaves `UNSAFE_ASSIGNMENT`, and one that
+/// reads an array element leaves `ASSIGNED_FROM_READ`, which is a number only
+/// if that array is a numeric typed-array view -- knowable for a local at its
+/// declaration, not for a module binding written from an arbitrary function, so
+/// it is refused here rather than assumed. A name declared twice at module
+/// scope (`REDECLARED`) is refused too: the markers do not say which binding an
+/// assignment reached.
+fn every_assignment_is_numeric(name: &str, markers: &HashSet<String>) -> bool {
+    use capture_analysis::{ASSIGNED_FROM_READ, REDECLARED, UNSAFE_ASSIGNMENT};
+    if markers.contains(&format!("{UNSAFE_ASSIGNMENT}{name}"))
+        || markers.contains(&format!("{REDECLARED}{name}"))
+    {
+        return false;
+    }
+    let prefix = format!("{ASSIGNED_FROM_READ}{name}{ASSIGNED_FROM_READ}");
+    !markers.iter().any(|marker| marker.starts_with(&prefix))
+}
 
 /// The full source span of a top-level statement (start..end), for the mirror
 /// elision scan. Mirrors [`Checker::stmt_start`]'s variant coverage.

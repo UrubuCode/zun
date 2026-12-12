@@ -1633,3 +1633,153 @@ fn a_conditional_over_element_reads_narrows_only_at_a_numeric_consumer() {
     );
     assert!(mixed.contains(&any), "{mixed}");
 }
+
+// ---------------------------------------------------------------- module bindings
+//
+// A module-scope `let`/`const` read inside a function lowers to `globalGet`, a
+// lookup by string name on the realm global object. Two mechanisms replace it
+// with something the typed translator can lower -- a constant fold and a static
+// field of the synthetic `<Module>` type -- and these pin which bindings each
+// one admits, and which it must refuse.
+
+/// The lowered body of the first declared function in `src`.
+fn first_function_body(src: &str) -> String {
+    format!("{:?}", check_ok(src).functions[0].body)
+}
+
+#[test]
+fn unannotated_literal_module_binding_folds_at_every_read() {
+    // Step 1: the fold no longer asks for an annotation. A number literal is
+    // `f64` and a boolean literal `boolean`, which is the whole of what the
+    // annotation was proving.
+    for (init, folded) in [("1023", "Number(1023.0)"), ("true", "Boolean(true)")] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = {init};\nread();");
+        let body = first_function_body(&src);
+        assert!(body.contains(folded), "`let K = {init}` must fold: {body}");
+        assert!(
+            !body.contains("CallBuiltin"),
+            "a folded read leaves no lookup: {body}"
+        );
+        // The annotated spelling, which already folded, lowers identically.
+        let annotated = format!(
+            "function read(): any {{ return K; }}\nlet K: {} = {init};\nread();",
+            if init == "true" { "boolean" } else { "number" }
+        );
+        assert_eq!(body, first_function_body(&annotated), "{init}");
+    }
+}
+
+#[test]
+fn a_module_binding_with_a_non_literal_initializer_does_not_fold() {
+    for init in ["1 + 1", "\"text\"", "[1]", "{}", "null"] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = {init};\nread();");
+        let body = first_function_body(&src);
+        assert!(
+            body.contains("CallBuiltin"),
+            "`let K = {init}` must keep its lookup: {body}"
+        );
+    }
+}
+
+#[test]
+fn an_assigned_module_binding_does_not_fold() {
+    // The fold is only sound for a binding nothing writes, and the write may
+    // sit in a function body, a top-level statement or a closure.
+    for setter in [
+        "function bump(): void { K = 2; }",
+        "K = 2;",
+        "const bump = (): void => { K = 2; };",
+    ] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = 1;\n{setter}");
+        let body = first_function_body(&src);
+        assert!(
+            !body.contains("Number(1.0)"),
+            "`{setter}` must stop the fold: {body}"
+        );
+    }
+}
+
+#[test]
+fn a_numerically_assigned_module_binding_gets_a_static_field() {
+    // Step 2: every assignment is syntactically a number, so the binding lives
+    // in an `f64` static of `<Module>`: `ldsfld` to read, `stsfld` to write.
+    let hir = check_ok(
+        "function read(): number { return K; }\n\
+         function bump(): void { K = K * 2; }\n\
+         let K = 1;\nbump();",
+    );
+    let read = format!("{:?}", hir.functions[0].body);
+    let bump = format!("{:?}", hir.functions[1].body);
+    assert!(read.contains("StaticFieldGet"), "{read}");
+    assert!(bump.contains("StaticFieldSet"), "{bump}");
+    let module_type = hir.classes.last().expect("the <Module> type");
+    assert_eq!(module_type.name, "<Module>");
+    assert_eq!(module_type.fields[0].name, "K");
+    assert_eq!(module_type.fields[0].ty, Ty::F64);
+    assert!(module_type.fields[0].is_static);
+}
+
+#[test]
+fn a_module_binding_an_unproven_assignment_reaches_keeps_its_realm_lookup() {
+    // Each of these writes something that is not provably a number, so the
+    // binding keeps the dynamic realm store rather than an `f64` slot.
+    for setter in [
+        // A string, which `+` would concatenate rather than add.
+        "function set(s: string): void { K = s; }",
+        "function set(): void { K = \"text\"; }",
+        "function set(s: string): void { K = K + s; }",
+        // An `any`, which may be anything at all.
+        "function set(v: any): void { K = v; }",
+        // An array element: a number only if the array is a numeric view, and
+        // nothing here says which array a module binding is written from.
+        "function set(xs: any): void { K = xs[0]; }",
+        // A write inside a nested closure of a function body.
+        "function set(s: string): void { const inner = (): void => { K = s; }; inner(); }",
+        // A write inside a parameter default -- a site the mirror scan does not
+        // visit, which is why the step-2 proof walks the program itself.
+        "function set(a: any = (K = \"text\")): void {}",
+    ] {
+        let src = format!("function read(): any {{ return K; }}\nlet K = 1;\n{setter}");
+        let body = first_function_body(&src);
+        assert!(
+            !body.contains("StaticFieldGet") && !body.contains("Number(1.0)"),
+            "`{setter}` must keep the realm lookup: {body}"
+        );
+        assert!(body.contains("CallBuiltin"), "`{setter}`: {body}");
+    }
+}
+
+#[test]
+fn a_write_in_a_class_method_parameter_default_stops_the_static_field() {
+    // A method's parameter default is an expression that neither `assigned`
+    // nor `top_assigned` visits -- they walk statement lists.
+    // `all_assignment_markers` walks the declarations, so it sees this one.
+    //
+    // A class *field* initializer is not in this test because it cannot create
+    // the hole: it is checked in module scope, so `K` there resolves to the
+    // entry's typed local and `K = "text"` is rejected outright
+    // ("cannot assign String to Float(F64)"), with or without a static field.
+    let body = first_function_body(
+        "function read(): any { return K; }\n\
+         class C { tag(a: any = (K = \"text\")): void {} }\n\
+         let K = 1;\nnew C().tag();",
+    );
+    assert!(
+        !body.contains("StaticFieldGet") && !body.contains("Number(1.0)"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_boolean_module_binding_gets_no_unannotated_static_field() {
+    // `numeric_source` proves numbers, so it cannot carry a boolean. An
+    // assigned unannotated boolean binding therefore keeps its realm store;
+    // one nothing assigns to has already folded.
+    let body = first_function_body(
+        "function read(): any { return K; }\n\
+         function flip(): void { K = false; }\n\
+         let K = true;\nflip();",
+    );
+    assert!(!body.contains("StaticFieldGet"), "{body}");
+    assert!(body.contains("CallBuiltin"), "{body}");
+}
