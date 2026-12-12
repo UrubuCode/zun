@@ -503,9 +503,13 @@ impl Checker<'_> {
         uses: &mut CaptureUse,
     ) {
         match statement {
-            ast::Stmt::Let { init, .. }
-            | ast::Stmt::Destructure { init, .. }
-            | ast::Stmt::Expr(init) => self.collect_capture_expr(cx, parameters, init, uses),
+            ast::Stmt::Let { init, .. } | ast::Stmt::Expr(init) => {
+                self.collect_capture_expr(cx, parameters, init, uses)
+            }
+            ast::Stmt::Destructure { pattern, init, .. } => {
+                self.collect_capture_expr(cx, parameters, init, uses);
+                self.collect_capture_pattern(cx, parameters, pattern, uses);
+            }
             ast::Stmt::If {
                 cond,
                 then_block,
@@ -558,14 +562,16 @@ impl Checker<'_> {
                     self.collect_capture_stmt(cx, parameters, statement, uses);
                 }
             }
-            ast::Stmt::ForOf { iterable, body, .. } => {
+            ast::Stmt::ForOf { pattern, iterable, body, .. } => {
                 self.collect_capture_expr(cx, parameters, iterable, uses);
+                self.collect_capture_pattern(cx, parameters, pattern, uses);
                 for statement in &body.statements {
                     self.collect_capture_stmt(cx, parameters, statement, uses);
                 }
             }
-            ast::Stmt::ForIn { object, body, .. } => {
+            ast::Stmt::ForIn { pattern, object, body, .. } => {
                 self.collect_capture_expr(cx, parameters, object, uses);
+                self.collect_capture_pattern(cx, parameters, pattern, uses);
                 for statement in &body.statements {
                     self.collect_capture_stmt(cx, parameters, statement, uses);
                 }
@@ -617,6 +623,44 @@ impl Checker<'_> {
                 self.collect_capture_stmt(cx, parameters, statement, uses);
             }
             ast::Stmt::Break { .. } | ast::Stmt::Continue { .. } => {}
+        }
+    }
+
+    /// The expressions a binding pattern evaluates: its defaults and its
+    /// computed keys.
+    fn collect_capture_pattern(
+        &self,
+        cx: &FunctionCx,
+        parameters: &HashSet<String>,
+        pattern: &ast::Pattern,
+        uses: &mut CaptureUse,
+    ) {
+        let rest = match pattern {
+            ast::Pattern::Ident { .. } => return,
+            ast::Pattern::Array { elements, rest, .. } => {
+                for element in elements.iter().flatten() {
+                    self.collect_capture_pattern(cx, parameters, &element.pattern, uses);
+                    if let Some(default) = &element.default {
+                        self.collect_capture_expr(cx, parameters, default, uses);
+                    }
+                }
+                rest
+            }
+            ast::Pattern::Object { properties, rest, .. } => {
+                for property in properties {
+                    if let ast::PropertyKey::Computed(key) = &property.key {
+                        self.collect_capture_expr(cx, parameters, key, uses);
+                    }
+                    self.collect_capture_pattern(cx, parameters, &property.value, uses);
+                    if let Some(default) = &property.default {
+                        self.collect_capture_expr(cx, parameters, default, uses);
+                    }
+                }
+                rest
+            }
+        };
+        if let Some(rest) = rest {
+            self.collect_capture_pattern(cx, parameters, rest, uses);
         }
     }
 
@@ -809,6 +853,9 @@ impl Checker<'_> {
                     self.declared_names(&function.body.statements, &mut nested_parameters);
                 }
                 uses.depth += 1;
+                for default in function.params.iter().filter_map(|param| param.default_value.as_deref()) {
+                    self.collect_capture_expr(cx, &nested_parameters, default, uses);
+                }
                 for statement in &function.body.statements {
                     self.collect_capture_stmt(cx, &nested_parameters, statement, uses);
                 }
