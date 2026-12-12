@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::{Heap, Obj};
 
 impl Heap {
@@ -282,8 +284,9 @@ impl Heap {
         &mut self,
         object: Obj,
         input: &str,
-    ) -> Option<Result<Option<(zun_core::MatchFull, Vec<Option<String>>)>, zun_core::RegexError>>
-    {
+    ) -> Option<
+        Result<Option<(zun_core::MatchFull, Rc<[Option<String>]>)>, zun_core::RegexError>,
+    > {
         let (stateful, sticky) = {
             let flags = self.regexes.get(&(object.addr() as usize))?.flags();
             (
@@ -365,7 +368,7 @@ impl Heap {
     }
 
     /// Capture-group names by group number (index 0 unused), `None` if not a regex.
-    pub fn regex_group_names(&self, object: Obj) -> Option<Vec<Option<String>>> {
+    pub fn regex_group_names(&self, object: Obj) -> Option<Rc<[Option<String>]>> {
         self.regexes
             .get(&(object.addr() as usize))
             .map(zun_core::RegexValue::group_names)

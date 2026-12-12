@@ -65,12 +65,12 @@ impl<'a> Interp<'a> {
                             .unwrap_or_else(zun_core::Any::null),
                     )
                 };
-                let group_names: Vec<Option<String>> = match &search {
+                let group_names: std::rc::Rc<[Option<String>]> = match &search {
                     Value::Object(regex) => {
                         zun_gc::with_current_heap(|heap| heap.regex_group_names(*regex))
                             .unwrap_or_default()
                     }
-                    _ => Vec::new(),
+                    _ => Default::default(),
                 };
                 let has_named = group_names.iter().any(|name| name.is_some());
                 let units: Vec<u16> = zun_core::wtf16::encode(&input).collect();

@@ -17,20 +17,104 @@
 //! B is used as a fallback. If neither accepts it, the compile error is
 //! returned.
 //!
+//! # One compile per spelling
+//!
+//! Selection and compilation are a pure function of `(source, flags)`, so the
+//! result is kept in a bounded per-thread cache and a [`RegexValue`] holds it
+//! by `Rc`. A regex literal lowers to the same construction as `new RegExp`, so
+//! without this a literal in a loop recompiled on every iteration. Only
+//! `lastIndex` is per object, and it stays in [`RegexValue`] — two regexes with
+//! the same spelling share an engine and nothing else. A match borrows the
+//! engine rather than cloning it: cloning a `regex::Regex` gives the copy a
+//! fresh, empty cache pool, which cost a whole cache build per match.
+//!
 //! # Observable units
 //!
 //! Engine B works in char indices. Every public method here converts so that
 //! results are identical to Engine A: [`RegexValue::find`] returns UTF-8 byte
 //! offsets and [`RegexValue::search`] a UTF-16 code-unit index.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Engine {
     /// Engine A: RE2-style linear-time matcher.
     Re2(regex::Regex),
     /// Engine B: backtracking matcher with backrefs and lookaround.
     Backtrack(Arc<zun_regex::Regex>),
+}
+
+/// The engine one match call runs on, borrowed for that call.
+///
+/// A match may run either the regex's own engine or the lazily built
+/// backtracking twin. Naming both as references is what keeps a match from
+/// cloning the engine: `regex::Regex::clone` hands the copy a fresh, empty
+/// cache pool, so cloning per match meant building and dropping a whole
+/// `meta::Cache` per `test` / `exec` / `replace`.
+enum EngineRef<'a> {
+    /// Engine A, borrowed.
+    Re2(&'a regex::Regex),
+    /// Engine B, borrowed.
+    Backtrack(&'a zun_regex::Regex),
+}
+
+/// Everything about a pattern that is a pure function of `(source, flags)`.
+///
+/// Shared between every regex object with the same spelling, so a literal in a
+/// loop or a repeated `new RegExp` compiles once. Nothing a program can observe
+/// per object lives here: `lastIndex` stays in [`RegexValue`].
+#[derive(Debug)]
+struct Compiled {
+    source: String,
+    flags: String,
+    engine: Engine,
+    /// Lazily built backtracking twin of an RE2-engine regex, used when a
+    /// non-unicode pattern meets input with astral characters (whose halves
+    /// the RE2 engine cannot address individually).
+    fallback: OnceCell<Option<Arc<zun_regex::Regex>>>,
+    /// Capture-group names, scanned from `source` on first use.
+    names: OnceCell<Rc<[Option<String>]>>,
+}
+
+/// How many compiled patterns one thread keeps.
+///
+/// A cap and not a growing map, because the key is text the program supplies:
+/// `new RegExp(line)` over distinct lines would otherwise keep every compiled
+/// program alive for the run. When it fills, the whole map is dropped rather
+/// than one entry evicted — a program cycling through more than this many
+/// patterns then pays compilation again, which is exactly what it paid before
+/// this cache existed, and an LRU's bookkeeping buys nothing against a cost
+/// this lopsided. Entries still in use stay alive through their `Rc`.
+const COMPILED_KEPT: usize = 64;
+
+thread_local! {
+    /// Compiled engines by `(source, flags)`.
+    ///
+    /// Thread-local rather than a shared `Mutex`: a [`Compiled`] holds `Rc` and
+    /// `OnceCell`, so it is not `Sync` and must not travel between threads, and
+    /// nothing wants it to — each runtime thread compiles the patterns it runs.
+    /// Compiling the same pattern once per thread is the whole cost of that.
+    static COMPILED: RefCell<HashMap<(String, String), Rc<Compiled>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// This thread's compiled engine for `key`, if it has one.
+fn cached(key: &(String, String)) -> Option<Rc<Compiled>> {
+    COMPILED.with(|cache| cache.borrow().get(key).cloned())
+}
+
+/// Keep `compiled` under `key`, emptying the cache first when it is full.
+fn remember(key: (String, String), compiled: &Rc<Compiled>) {
+    COMPILED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= COMPILED_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, Rc::clone(compiled));
+    });
 }
 
 /// Which engine a [`RegexValue`] selected.
@@ -45,18 +129,13 @@ pub enum EngineKind {
 /// A compiled regular expression kept in the Rust intrinsic floor.
 #[derive(Debug, Clone)]
 pub struct RegexValue {
-    source: String,
-    flags: String,
-    engine: Engine,
+    /// The pattern, shared with every other object of the same spelling.
+    compiled: Rc<Compiled>,
     /// The `lastIndex` own data property (a JS number; clamped on read).
     last_index: f64,
     /// Whether `lastIndex` has moved into the object's dynamic property table
     /// (so it can carry attributes and any value); `last_index` is then stale.
     materialized: bool,
-    /// Lazily built backtracking twin of an RE2-engine regex, used when a
-    /// non-unicode pattern meets input with astral characters (whose halves
-    /// the RE2 engine cannot address individually).
-    fallback: std::rc::Rc<std::cell::OnceCell<Option<Arc<zun_regex::Regex>>>>,
 }
 
 /// The chars of `input` with every astral character replaced by its two
@@ -307,6 +386,43 @@ pub fn expand_substitution(
     }
 }
 
+/// Capture-group names of `source` by group number, the body of
+/// [`RegexValue::group_names`] (index 0 is the whole match, an unnamed group is
+/// `None`).
+fn scan_group_names(source: &str) -> Rc<[Option<String>]> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut names: Vec<Option<String>> = vec![None];
+    let mut index = 0;
+    let mut in_class = false;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => index += 1,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '(' if !in_class => {
+                if chars.get(index + 1) == Some(&'?') {
+                    if chars.get(index + 2) == Some(&'<')
+                        && !matches!(chars.get(index + 3), Some('=') | Some('!'))
+                    {
+                        let mut name = String::new();
+                        let mut at = index + 3;
+                        while at < chars.len() && chars[at] != '>' {
+                            name.push(chars[at]);
+                            at += 1;
+                        }
+                        names.push(Some(name));
+                    }
+                } else {
+                    names.push(None);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    names.into()
+}
+
 fn chars_to_string(chars: &[char], start: usize, end: usize) -> String {
     // Re-pair adjacent lone-surrogate halves split out of an astral character.
     crate::wtf16::normalize(chars[start..end].iter().collect())
@@ -342,16 +458,27 @@ impl RegexValue {
     /// operation acts on the first match (`lastIndex` iteration is deferred).
     /// `y`, `u`, `d`, unknown and duplicated flags are rejected with an error
     /// rather than silently ignored.
+    ///
+    /// A pattern this thread has already compiled is taken from the cache (the
+    /// `COMPILED` map), with a fresh `lastIndex`. Only successes are cached: an
+    /// invalid pattern still runs the whole validation path, so it throws at
+    /// construction with exactly the message it produced the first time, and no
+    /// bookkeeping can confuse a rejection with a compiled engine. Programs that
+    /// build a bad pattern in a loop are not a shape worth optimizing for.
     pub fn with_flags(
         source: impl Into<String>,
         flags: impl Into<String>,
     ) -> Result<Self, RegexError> {
-        let source = source.into();
-        let flags = flags.into();
+        let key = (source.into(), flags.into());
+        if let Some(compiled) = cached(&key) {
+            return Ok(Self::sharing(compiled));
+        }
+        let source: &str = &key.0;
+        let flags: &str = &key.1;
         if flags.contains('u') || flags.contains('v') {
             // Unicode mode rejects identity escapes of ordinary letters (`q`).
             let bytes = source.as_bytes();
-            let group_count = zun_regex::parse(&source)
+            let group_count = zun_regex::parse(source)
                 .map(|p| p.group_count)
                 .unwrap_or(0);
             let mut i = 0;
@@ -429,7 +556,7 @@ impl RegexValue {
                 }
             }
         }
-        let mut builder = regex::RegexBuilder::new(&source);
+        let mut builder = regex::RegexBuilder::new(source);
         let mut seen = String::new();
         for flag in flags.chars() {
             if seen.contains(flag) {
@@ -480,12 +607,12 @@ impl RegexValue {
             };
             zun_regex::Regex::new(source, &engine_flags).map(|re| Engine::Backtrack(Arc::new(re)))
         };
-        let parsed = zun_regex::parse(&source);
+        let parsed = zun_regex::parse(source);
         let engine = match &parsed {
             // Non-unicode `i` canonicalizes through toUpperCase (U+212A stays
             // distinct from "k"), which only the backtracking engine models.
             Ok(_) if flags.contains('i') && !flags.contains('u') && !flags.contains('v') => {
-                backtrack(&source, &flags).map_err(|error| RegexError {
+                backtrack(source, flags).map_err(|error| RegexError {
                     message: error.to_string(),
                 })?
             }
@@ -497,7 +624,7 @@ impl RegexValue {
                     flags.contains('u') || flags.contains('v'),
                 ) =>
             {
-                backtrack(&source, &flags).map_err(|error| RegexError {
+                backtrack(source, flags).map_err(|error| RegexError {
                     message: error.to_string(),
                 })?
             }
@@ -506,7 +633,7 @@ impl RegexValue {
                 Err(re2_error) => {
                     if parsed.is_ok() {
                         // JS-valid pattern that RE2 rejects: fall back to Engine B.
-                        backtrack(&source, &flags).map_err(|_| RegexError {
+                        backtrack(source, flags).map_err(|_| RegexError {
                             message: re2_error.to_string(),
                         })?
                     } else {
@@ -517,28 +644,47 @@ impl RegexValue {
                 }
             },
         };
-        Ok(Self {
-            source,
-            flags,
+        let compiled = Rc::new(Compiled {
+            source: key.0.clone(),
+            flags: key.1.clone(),
             engine,
+            fallback: OnceCell::new(),
+            names: OnceCell::new(),
+        });
+        remember(key, &compiled);
+        Ok(Self::sharing(compiled))
+    }
+
+    /// A new regex object on an already compiled pattern, `lastIndex` at zero.
+    ///
+    /// The only per-object state is `lastIndex`, so sharing `compiled` is not
+    /// observable: `/a/g` evaluated twice is still two objects that iterate
+    /// independently.
+    fn sharing(compiled: Rc<Compiled>) -> Self {
+        Self {
+            compiled,
             last_index: 0.0,
             materialized: false,
-            fallback: Default::default(),
-        })
+        }
+    }
+
+    /// The engine this pattern selected.
+    fn engine(&self) -> &Engine {
+        &self.compiled.engine
     }
 
     /// The chars the backtracking engine runs over. Without the `u` flag a
     /// pattern sees UTF-16 code units, so an astral character becomes its two
     /// lone-surrogate stand-ins.
     fn chars_of(&self, input: &str) -> Vec<char> {
-        if self.flags.contains('u') || self.flags.contains('v') || input.is_ascii() {
+        if self.u_mode() || input.is_ascii() {
             return input.chars().collect();
         }
         split_astral(input)
     }
 
     pub fn flags(&self) -> &str {
-        &self.flags
+        &self.compiled.flags
     }
 
     /// The raw `lastIndex` slot.
@@ -563,14 +709,14 @@ impl RegexValue {
 
     /// The engine selected for this pattern.
     pub fn engine_kind(&self) -> EngineKind {
-        match self.engine {
+        match self.engine() {
             Engine::Re2(_) => EngineKind::Re2,
             Engine::Backtrack(_) => EngineKind::Backtracking,
         }
     }
 
     fn u_mode(&self) -> bool {
-        self.flags.contains('u') || self.flags.contains('v')
+        self.flags().contains('u') || self.flags().contains('v')
     }
 
     /// First match at or after the UTF-16 index `start16` (exactly at it when
@@ -584,24 +730,27 @@ impl RegexValue {
         start16: usize,
         sticky: bool,
     ) -> Result<Option<MatchFull>, RegexError> {
-        let twin: Option<Arc<zun_regex::Regex>> = match &self.engine {
+        // Held in a binding so the borrow below outlives the match.
+        let twin: Option<Arc<zun_regex::Regex>> = match self.engine() {
             Engine::Re2(_) if !self.u_mode() && input.chars().any(|c| c.len_utf8() == 4) => self
+                .compiled
                 .fallback
                 .get_or_init(|| {
-                    let unit_source: String = split_astral(&self.source).into_iter().collect();
-                    zun_regex::Regex::new(&unit_source, &self.flags)
+                    let unit_source: String = split_astral(self.source()).into_iter().collect();
+                    zun_regex::Regex::new(&unit_source, self.flags())
                         .ok()
                         .map(Arc::new)
                 })
                 .clone(),
             _ => None,
         };
-        let engine = match (&self.engine, &twin) {
-            (Engine::Re2(_), Some(re)) => Engine::Backtrack(re.clone()),
-            (other, _) => other.clone(),
+        let engine = match (self.engine(), &twin) {
+            (Engine::Re2(_), Some(re)) => EngineRef::Backtrack(re),
+            (Engine::Re2(re), None) => EngineRef::Re2(re),
+            (Engine::Backtrack(re), _) => EngineRef::Backtrack(re),
         };
-        match &engine {
-            Engine::Re2(re) => {
+        match engine {
+            EngineRef::Re2(re) => {
                 let mut units = 0usize;
                 let mut start_byte = None;
                 for (byte, c) in input.char_indices() {
@@ -649,7 +798,7 @@ impl RegexValue {
                         .collect(),
                 }))
             }
-            Engine::Backtrack(re) => {
+            EngineRef::Backtrack(re) => {
                 let chars = self.chars_of(input);
                 let unit_len = |c: char| {
                     if crate::wtf16::lone_unit(c).is_some() {
@@ -725,7 +874,7 @@ impl RegexValue {
     /// code point in unicode mode); a match may begin where the last one ended.
     pub fn match_all_full(&self, input: &str, global: bool) -> Result<Vec<MatchFull>, RegexError> {
         let total = crate::wtf16::len16(input);
-        let sticky = self.flags.contains('y');
+        let sticky = self.flags().contains('y');
         let mut out = Vec::new();
         let mut pos = 0usize;
         while pos <= total {
@@ -758,10 +907,10 @@ impl RegexValue {
     /// UTF-16 code-unit index of the first match (JS `String.prototype.search`).
     pub fn search(&self, input: &str) -> Result<Option<usize>, RegexError> {
         // A sticky regexp matches only at index 0.
-        if self.flags.contains('y') {
+        if self.flags().contains('y') {
             return Ok(self.match_full(input, 0, true)?.map(|found| found.start16));
         }
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => Ok(re
                 .find(input)
                 .map(|m| crate::wtf16::len16(&input[..m.start()]))),
@@ -796,13 +945,13 @@ impl RegexValue {
         }
         // Without `u`, an empty pattern splits by UTF-16 code unit (an astral
         // character yields two lone-surrogate pieces).
-        if !self.flags.contains('u') && matches!(self.source.as_str(), "" | "(?:)") {
+        if !self.flags().contains('u') && matches!(self.source(), "" | "(?:)") {
             return Ok(crate::wtf16::encode(input)
                 .map(|unit| Some(crate::wtf16::from_units(&[unit])))
                 .collect());
         }
         let mut pieces = Vec::new();
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => {
                 let mut last = 0;
                 for captures in re.captures_iter(input) {
@@ -852,7 +1001,7 @@ impl RegexValue {
     /// (empty if non-participating; a literal `$n` if the group does not
     /// exist) and `$$` is a literal `$`.
     pub fn replace_first(&self, input: &str, replacement: &str) -> Result<String, RegexError> {
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => {
                 let Some(captures) = re.captures(input) else {
                     return Ok(input.to_owned());
@@ -885,7 +1034,7 @@ impl RegexValue {
     /// Run the first-match search and return the full match followed by each
     /// capture group (`None` for a group that did not participate).
     pub fn captures(&self, input: &str) -> Result<Option<Vec<Option<String>>>, RegexError> {
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => Ok(re.captures(input).map(|captures| {
                 captures
                     .iter()
@@ -908,7 +1057,7 @@ impl RegexValue {
     /// iteration terminates.
     pub fn captures_all(&self, input: &str) -> Result<Vec<Vec<Option<String>>>, RegexError> {
         let mut matches = Vec::new();
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => {
                 for captures in re.captures_iter(input) {
                     matches.push(
@@ -973,7 +1122,7 @@ impl RegexValue {
     /// Replace the first match, or every match when the regex carries the `g`
     /// flag, expanding `$&`, `$1`..`$9` and `$$` in `replacement`.
     pub fn replace_template(&self, input: &str, replacement: &str) -> Result<String, RegexError> {
-        let global = self.flags.contains('g');
+        let global = self.flags().contains('g');
         let matches = self
             .match_spans16(input, global)?
             .into_iter()
@@ -1018,48 +1167,23 @@ impl RegexValue {
     }
 
     pub fn source(&self) -> &str {
-        &self.source
+        &self.compiled.source
     }
 
     /// Capture-group names by group number (index 0 is the whole match and is
     /// always `None`; an unnamed group is `None`). Scanned from the source so it
-    /// is independent of the selected engine.
-    pub fn group_names(&self) -> Vec<Option<String>> {
-        let chars: Vec<char> = self.source.chars().collect();
-        let mut names: Vec<Option<String>> = vec![None];
-        let mut index = 0;
-        let mut in_class = false;
-        while index < chars.len() {
-            match chars[index] {
-                '\\' => index += 1,
-                '[' if !in_class => in_class = true,
-                ']' if in_class => in_class = false,
-                '(' if !in_class => {
-                    if chars.get(index + 1) == Some(&'?') {
-                        if chars.get(index + 2) == Some(&'<')
-                            && !matches!(chars.get(index + 3), Some('=') | Some('!'))
-                        {
-                            let mut name = String::new();
-                            let mut at = index + 3;
-                            while at < chars.len() && chars[at] != '>' {
-                                name.push(chars[at]);
-                                at += 1;
-                            }
-                            names.push(Some(name));
-                        }
-                    } else {
-                        names.push(None);
-                    }
-                }
-                _ => {}
-            }
-            index += 1;
-        }
-        names
+    /// is independent of the selected engine, and only once: every `exec` asks
+    /// for it, and the answer depends on nothing but the source.
+    pub fn group_names(&self) -> Rc<[Option<String>]> {
+        Rc::clone(
+            self.compiled
+                .names
+                .get_or_init(|| scan_group_names(self.source())),
+        )
     }
 
     pub fn is_match(&self, input: &str) -> Result<bool, RegexError> {
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => Ok(re.is_match(input)),
             Engine::Backtrack(re) => Ok(re.is_match(input)?),
         }
@@ -1067,7 +1191,7 @@ impl RegexValue {
 
     /// First match as UTF-8 byte offsets `(start, end)`.
     pub fn find(&self, input: &str) -> Result<Option<(usize, usize)>, RegexError> {
-        match &self.engine {
+        match self.engine() {
             Engine::Re2(re) => Ok(re.find(input).map(|m| (m.start(), m.end()))),
             Engine::Backtrack(re) => {
                 let chars = self.chars_of(input);
@@ -1081,7 +1205,59 @@ impl RegexValue {
 
 #[cfg(test)]
 mod tests {
-    use super::{ordered_flags, EngineKind, RegexValue};
+    use super::{ordered_flags, EngineKind, RegexValue, COMPILED, COMPILED_KEPT};
+
+    #[test]
+    fn one_spelling_is_compiled_once_but_lastindex_stays_per_object() {
+        let mut first = RegexValue::with_flags("a(b)", "g").unwrap();
+        let second = RegexValue::with_flags("a(b)", "g").unwrap();
+        assert!(
+            std::rc::Rc::ptr_eq(&first.compiled, &second.compiled),
+            "the second construction reuses the compiled pattern"
+        );
+        // Two objects, two independent `lastIndex` slots.
+        first.set_last_index(3.0);
+        assert_eq!(first.last_index(), 3.0);
+        assert_eq!(second.last_index(), 0.0);
+        // The flags are part of the key, so they still pick their own engine.
+        let insensitive = RegexValue::with_flags("a(b)", "gi").unwrap();
+        assert!(!std::rc::Rc::ptr_eq(&first.compiled, &insensitive.compiled));
+        assert_eq!(first.engine_kind(), EngineKind::Re2);
+        assert_eq!(insensitive.engine_kind(), EngineKind::Backtracking);
+    }
+
+    #[test]
+    fn group_names_are_scanned_once_and_report_the_same_thing() {
+        let named = RegexValue::new(r"(?<x>a)(b)(?:c)[(]").unwrap();
+        assert_eq!(
+            named.group_names().to_vec(),
+            vec![None, Some("x".to_owned()), None]
+        );
+        assert_eq!(named.group_names(), named.group_names());
+    }
+
+    #[test]
+    fn a_rejected_pattern_is_rejected_the_same_way_every_time() {
+        // Only successes are cached, so an invalid pattern throws at every
+        // construction with the message the first attempt produced.
+        let first = RegexValue::new("[").expect_err("invalid pattern");
+        let second = RegexValue::new("[").expect_err("invalid pattern");
+        assert_eq!(first, second);
+        // A rejection under one flag set says nothing about another: `\q` is an
+        // identity escape, which only unicode mode refuses.
+        assert!(RegexValue::with_flags(r"\q", "u").is_err());
+        assert!(RegexValue::with_flags(r"\q", "").is_ok());
+        assert!(RegexValue::with_flags(r"\q", "u").is_err());
+    }
+
+    #[test]
+    fn the_compiled_cache_stays_bounded() {
+        for i in 0..COMPILED_KEPT * 2 + 1 {
+            RegexValue::new(format!("bounded{i}")).expect("valid pattern");
+        }
+        let held = COMPILED.with(|cache| cache.borrow().len());
+        assert!(held <= COMPILED_KEPT, "the cache kept {held} patterns");
+    }
 
     #[test]
     fn flags_are_reported_in_canonical_order() {
