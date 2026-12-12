@@ -391,10 +391,12 @@ impl Checker<'_> {
                 };
                 let func_index = self.signatures.len() as u32;
                 self.signatures.push(Signature {
+                    // The function's own index keeps two symbol members of one
+                    // class apart: a module exports each name once.
                     name: if takes_this {
-                        format!("[symbol]@{class_idx}@this")
+                        format!("[symbol]@{class_idx}.{func_index}@this")
                     } else {
-                        format!("[symbol]@{class_idx}")
+                        format!("[symbol]@{class_idx}.{func_index}")
                     },
                     params,
                     return_ty,

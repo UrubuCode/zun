@@ -650,6 +650,8 @@ impl Checker<'_> {
                 "isConcatSpreadable" => Some(10.0),
                 "unscopables" => Some(11.0),
                 "matchAll" => Some(12.0),
+                "dispose" => Some(13.0),
+                "asyncDispose" => Some(14.0),
                 _ => None,
             };
             if let Some(well_known_id) = well_known_id {

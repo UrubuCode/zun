@@ -464,6 +464,11 @@ impl Heap {
         object
     }
 
+    /// The realm singleton if it was allocated already.
+    pub fn existing_global_object(&self) -> Option<Obj> {
+        self.global_object
+    }
+
     /// Return the per-heap class-statics object, allocating it lazily. It is a
     /// dynamic object whose string keys are static-field slots; both tiers read
     /// and write it so static state is shared between interpreter and JIT.

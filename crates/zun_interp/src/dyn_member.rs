@@ -546,13 +546,9 @@ impl Interp<'_> {
                 } else if name == "prototype" {
                     let proto = self.builtin_prototype_object(token);
                     Value::Any(zun_core::Any::object(proto.addr() as usize))
-                } else if self.callable_ctor_handle(&Value::Any(*descriptor)).is_some() {
-                    // A constructor that is callable without `new` (`Symbol`)
-                    // reads `call` / `apply` / `bind` exactly where calling
-                    // them works.
-                    self.function_prototype_member(&name).unwrap_or(Value::Void)
                 } else {
-                    Value::Void
+                    // Every constructor inherits `Function.prototype`.
+                    self.function_prototype_member(&name).unwrap_or(Value::Void)
                 });
                 return Ok(ArmFlow::Continue);
             }
@@ -1083,6 +1079,8 @@ impl Interp<'_> {
             "isConcatSpreadable" => 10,
             "unscopables" => 11,
             "matchAll" => 12,
+            "dispose" => 13,
+            "asyncDispose" => 14,
             _ => return None,
         })
     }

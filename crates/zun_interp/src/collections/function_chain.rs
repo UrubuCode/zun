@@ -141,6 +141,9 @@ impl<'a> Interp<'a> {
             {
                 return None;
             }
+            // An object never linked is left out: a literal's properties are
+            // written by the same instruction as assignments, and defining
+            // `{ x: 1 }` must not run an `x` setter of `Object.prototype`.
             let mut holder = heap.dynamic_prototype(object)?.as_object()?;
             for _ in 0..256 {
                 let current = unsafe { zun_gc::Obj::from_addr(holder as *mut u64) };
@@ -150,7 +153,10 @@ impl<'a> Interp<'a> {
                 if heap.dynamic_has(current, name) {
                     return None;
                 }
-                holder = heap.dynamic_prototype(current)?.as_object()?;
+                let Some(link) = heap.dynamic_prototype(current) else {
+                    return Self::object_prototype_setter(heap, name);
+                };
+                holder = link.as_object()?;
             }
             None
         })

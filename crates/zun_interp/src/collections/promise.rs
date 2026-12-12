@@ -210,18 +210,18 @@ impl<'a> Interp<'a> {
                 // The callback must be a function value; anything else is a
                 // TypeError, as in Node.
                 let callback = timer_callback(args.first())?;
-                // `setImmediate` is a 0-delay macrotask; the others read the
-                // (checker-defaulted) delay argument.
+                // `setImmediate` is a 0-delay macrotask, ahead of any timer
+                // armed beside it; the others read the (checker-defaulted)
+                // delay argument.
                 let delay = if name == "setImmediate" {
                     0
                 } else {
-                    match args.get(1) {
+                    self.timer_delay(match args.get(1) {
                         Some(Value::Float(ms, _)) => *ms as i64,
                         Some(Value::Int(ms, _)) => *ms,
                         _ => 0,
-                    }
+                    })
                 };
-                let delay = self.timer_delay(delay);
                 let period = if name == "setInterval" {
                     Some(delay.max(0))
                 } else {

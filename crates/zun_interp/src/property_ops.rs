@@ -229,6 +229,25 @@ impl Interp<'_> {
     /// The realm's shared `Object.prototype` object: created on first use and
     /// anchored on the realm global object (so it is rooted and relocated with
     /// it).
+    /// The accessor `name` a program installed on `Object.prototype`, for the
+    /// end of a prototype chain (an object with no explicit link inherits it).
+    /// `__proto__` is handled where it is written.
+    pub(crate) fn object_prototype_setter(
+        heap: &zun_gc::Heap,
+        name: &str,
+    ) -> Option<Option<zun_core::FunctionHandle>> {
+        if name == "__proto__" {
+            return None;
+        }
+        let root = heap
+            .existing_global_object()
+            .and_then(|global| heap.dynamic_get(global, OBJECT_PROTOTYPE_KEY))
+            .and_then(|any| any.as_object())?;
+        let root = unsafe { zun_gc::Obj::from_addr(root as *mut u64) };
+        heap.dynamic_is_accessor(root, name)
+            .then(|| heap.dynamic_accessor_setter(root, name))
+    }
+
     pub(crate) fn object_prototype_singleton() -> zun_gc::Obj {
         zun_gc::with_current_heap_mut(|heap| {
             let global = heap.global_object();
@@ -1558,9 +1577,11 @@ impl Interp<'_> {
                 if heap.dynamic_has(current, name) {
                     return Err(None);
                 }
-                Ok(heap
-                    .dynamic_prototype(current)
-                    .and_then(|any| any.as_object())
+                let Some(link) = heap.dynamic_prototype(current) else {
+                    return Err(Self::object_prototype_setter(heap, name));
+                };
+                Ok(link
+                    .as_object()
                     .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) }))
             });
             match step {

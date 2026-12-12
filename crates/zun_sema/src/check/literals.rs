@@ -241,12 +241,13 @@ impl Checker<'_> {
                 }
             }
             ast::PropertyKind::Get | ast::PropertyKind::Set => {
-                let Some(name) = named_key else {
-                    self.error(
-                        span,
-                        "computed getter/setter keys in object literals are not supported yet",
-                    );
-                    return;
+                let key = match (&property.key, named_key) {
+                    (ast::PropertyKey::Computed(key), _) => {
+                        let key = self.check_expr(cx, key);
+                        Self::box_to_any(key)
+                    }
+                    (_, Some(name)) => Self::string_literal(name, span),
+                    (_, None) => return,
                 };
                 if let ast::Expr::Function(function) = &property.value {
                     let body =
@@ -301,7 +302,7 @@ impl Checker<'_> {
                 };
                 entries.push(hir::ObjectEntry::Install {
                     builtin: define,
-                    args: vec![Self::string_literal(name, span), descriptor],
+                    args: vec![key, descriptor],
                 });
             }
         }

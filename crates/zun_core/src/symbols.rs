@@ -48,11 +48,13 @@ pub enum WellKnownSymbol {
     /// does not have.
     Unscopables = 11,
     MatchAll = 12,
+    Dispose = 13,
+    AsyncDispose = 14,
 }
 
 impl WellKnownSymbol {
     /// All well-known symbols in id order; the seed order for the registry.
-    pub const ALL: [WellKnownSymbol; 13] = [
+    pub const ALL: [WellKnownSymbol; 15] = [
         WellKnownSymbol::Iterator,
         WellKnownSymbol::AsyncIterator,
         WellKnownSymbol::HasInstance,
@@ -66,6 +68,8 @@ impl WellKnownSymbol {
         WellKnownSymbol::IsConcatSpreadable,
         WellKnownSymbol::Unscopables,
         WellKnownSymbol::MatchAll,
+        WellKnownSymbol::Dispose,
+        WellKnownSymbol::AsyncDispose,
     ];
 
     pub const fn id(self) -> SymbolId {
@@ -89,6 +93,8 @@ impl WellKnownSymbol {
             WellKnownSymbol::IsConcatSpreadable => "Symbol.isConcatSpreadable",
             WellKnownSymbol::Unscopables => "Symbol.unscopables",
             WellKnownSymbol::MatchAll => "Symbol.matchAll",
+            WellKnownSymbol::Dispose => "Symbol.dispose",
+            WellKnownSymbol::AsyncDispose => "Symbol.asyncDispose",
         }
     }
 
@@ -109,6 +115,8 @@ impl WellKnownSymbol {
             "isConcatSpreadable" => WellKnownSymbol::IsConcatSpreadable,
             "unscopables" => WellKnownSymbol::Unscopables,
             "matchAll" => WellKnownSymbol::MatchAll,
+            "dispose" => WellKnownSymbol::Dispose,
+            "asyncDispose" => WellKnownSymbol::AsyncDispose,
             _ => return None,
         })
     }
