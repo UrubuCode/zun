@@ -49,16 +49,26 @@ fn a_dynamic_access_needs_the_bridge() {
 }
 
 #[test]
-fn a_dynamic_result_still_needs_a_lowered_consumer() {
-    // `acc + o.s` on an `any` accumulator is an `addAny` builtin, which has no Tier 1
-    // lowering: the access is admitted, the method is declined for the consumer.
+fn a_bridged_result_with_an_any_consumer_is_eligible() {
+    // `acc + o.s` on an `any` accumulator is an `addAny` builtin. It is declared
+    // `[Opaque, Opaque] -> Opaque`, so the generic bridge lowers it, and its result
+    // meets an `any` local -- a consumer that takes one. Both the access and the
+    // consumer are admitted.
+    //
+    // This test asserted the opposite until the generic bridge landed: it was
+    // written while `addAny` had no Tier 1 form at all, and nothing updated it, so
+    // it sat red. The bridge made the method legitimately eligible.
+    //
+    // The refusal it used to pin is deliberately not re-pinned here. The obvious
+    // replacement, a bridged result meeting a typed operator, is admitted by
+    // whole-method eligibility and refused by the loop-region check -- an asymmetry
+    // recorded in `known-drift.md` rather than frozen into a fixture.
     let module = compile(
         "function sum(o: any): number { let acc: any = 0; acc = acc + o.s; return acc as number; }\nfunction main(): number { return 0; }",
     );
     let sum = rid(&module, "sum");
-    assert!(!bridged(&module).contains(&sum));
-    let why = zun_codegen::method_rejections(&module, true, true)
-        .remove(&sum)
-        .expect("sum is rejected");
-    assert!(why.contains("addAny"), "declined for the consumer, not the access: {why}");
+    assert!(
+        bridged(&module).contains(&sum),
+        "the bridge lowers addAny and an any local consumes its result"
+    );
 }

@@ -3273,31 +3273,48 @@ Census: unchanged, by design — the `osr-skip` line is still reported once per
 loop, on the first refusal, and now states the policy rather than the outcome so
 that one deduplicated line stays true whether or not the limit is reached.
 
-## A red test on `main`: a bridged `addAny` is admitted
+## A bridged result: the method gate is looser than the region gate
 
-`zun_codegen/tests/dynamic_access_eligibility.rs::a_dynamic_result_still_needs_a_lowered_consumer`
-fails at `893a07b5` and has been failing before it. The fixture is
+`Math.random() + 1` in a plain function is **admitted** by
+`eligible_methods_bridged`, while the same `a += Math.random()` inside a loop is
+**refused** by `loop_region_rejections` with
 
-```ts
-function sum(o: any): number { let acc: any = 0; acc = acc + o.s; return acc as number; }
+```
+a bridged builtin result without a lowered consumer (Some(AddF64))
+AddF64 on an any operand
 ```
 
-and it asserts that `sum` is **not** in `eligible_methods_bridged`: the `any`
-accumulator makes `acc + o.s` an `addAny` builtin with no Tier 1 lowering, so
-the method should be declined for the consumer even though the dynamic access
-itself is bridgeable. Today `bridged()` contains `sum`, and the assertion that
-fails is the first one (`!bridged(&module).contains(&sum)`), so the test never
-reaches the part that checks the reason names `addAny`.
+Both verified at `a49f44d8`: the method form is in the eligible set
+(`crates/zun_codegen/tests/dynamic_access_eligibility.rs` exercises the API), the
+loop form prints those two lines under `ZUN_JIT_TRACE`. Not explained. The two
+paths run the same `any_operand_forms_rejection` body, differing only in the
+`within` range and `relational_deopt`, neither of which should matter for a
+`CallBuiltin` consumer check -- so one of the two is wrong and I do not yet know
+which.
 
-Found while gating the full-census change (`0b3eca31`): the census refactor was
-suspected of changing an eligibility decision, and a worktree at `893a07b5`
-produced the identical panic, byte for byte. So the refactor is decision-neutral
-and this is older drift, not a regression.
+The cost of the looser one is a wasted compile, not a wrong answer: the
+translator keeps real kinds on its own stack and refuses independently
+(`refuse_any_operands`, the `stloc`/`ret`/join arms). For a whole method that
+refusal is cached against the failing member **and** the requesting entry rid, so
+a mis-admitted callee also takes its caller off Tier 1.
 
-**Not yet diagnosed.** Either `addAny` acquired a lowering and the test is
-stale, or the bridged relaxation admits a consumer it should not. The two have
-opposite fixes — one deletes the test, the other restores a refusal — so it must
-not be "fixed" by editing the assertion until which one is true is established.
+Found while retiring the stale `a_dynamic_result_still_needs_a_lowered_consumer`
+fixture (below). Deliberately not frozen into a test: asserting today's
+whole-method answer would cement whichever side is the bug.
+
+## The stale test that said a bridged `addAny` is refused
+
+`a_dynamic_result_still_needs_a_lowered_consumer` sat red on `main` and is now
+retired. Its premise was that `acc + o.s` on an `any` accumulator is an `addAny`
+builtin with no Tier 1 lowering. `addAny` is declared `[Opaque, Opaque] ->
+Opaque` (`crates/zun_natives/src/collections.rs:1493-1499`), so the generic
+bridge lowers it, and its result meets an `any` local -- a legitimate consumer.
+
+The dates settle it: the fixture was last touched on 2026-12-01 (`aa7406ca`),
+the generic bridge landed on 2026-12-09 (`cf070391`) without updating it. So the
+method became legitimately eligible and the assertion was simply left behind.
+Rewritten to assert that, with the history in the comment so it is not read as a
+regression later.
 
 ## `seal_all_blocks` at the end, against the stated invariant
 
