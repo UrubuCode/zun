@@ -970,6 +970,16 @@ impl<'a> Interp<'a> {
                 // A user class value: its prototype is the base class value.
                 if let Ok(Value::Any(descriptor)) = unbox_arg(args.first().ok_or(RunError::BadToken)?)
                 {
+                    // The namespaces the prelude models as classes are plain
+                    // objects.
+                    let namespace = descriptor
+                        .as_class_descriptor()
+                        .and_then(|_| self.class_value_name(&Value::Any(descriptor)))
+                        .is_some_and(|name| matches!(name.as_str(), "JSON" | "Atomics"));
+                    if namespace {
+                        let proto = Self::object_prototype_singleton();
+                        return Ok(Value::Any(zun_core::Any::object(proto.addr() as usize)));
+                    }
                     if let Some(rid) = descriptor
                         .as_class_descriptor()
                         .and_then(|t| self.user_class_rid(t))

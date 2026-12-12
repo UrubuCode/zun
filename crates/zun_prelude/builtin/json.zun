@@ -209,25 +209,111 @@ class JSON {
         if (typeof text === "symbol") {
             throw new TypeError("Cannot convert a Symbol value to a string");
         }
-        let parser = new JsonParser(String(text));
+        const source = String(text);
+        let parser = new JsonParser(source);
         const result: any = parser.parseDocument();
         if (typeof reviver !== "function") {
             return result;
         }
-        return __zunJsonRevive({ "": result }, "", reviver);
+        return __zunJsonRevive({ "": result }, "", reviver, new __ZunJsonSources(source).value());
     }
+}
+
+// What `text` (already parsed once, so valid) says at each place: `source` for a
+// primitive, `members` for an object or an array.
+class __ZunJsonSources {
+    text: string;
+    at: number = 0;
+
+    constructor(text: string) {
+        this.text = text;
+    }
+
+    skipSpace(): void {
+        while (this.at < this.text.length) {
+            const code = this.text.charCodeAt(this.at);
+            if (code !== 32 && code !== 9 && code !== 10 && code !== 13) {
+                return;
+            }
+            this.at = this.at + 1;
+        }
+    }
+
+    // The raw text of the string literal at the cursor.
+    literal(): string {
+        const start = this.at;
+        this.at = this.at + 1;
+        while (this.text.charCodeAt(this.at) !== 34) {
+            this.at = this.at + (this.text.charCodeAt(this.at) === 92 ? 2 : 1);
+        }
+        this.at = this.at + 1;
+        return this.text.slice(start, this.at);
+    }
+
+    value(): any {
+        this.skipSpace();
+        const code = this.text.charCodeAt(this.at);
+        if (code === 123 || code === 91) {
+            return this.container(code === 123);
+        }
+        let source = "";
+        if (code === 34) {
+            source = this.literal();
+        } else {
+            const start = this.at;
+            while (this.at < this.text.length && !",]} \t\n\r".includes(this.text.charAt(this.at))) {
+                this.at = this.at + 1;
+            }
+            source = this.text.slice(start, this.at);
+        }
+        this.skipSpace();
+        return { source };
+    }
+
+    container(isObject: boolean): any {
+        const members: any = Object.create(null);
+        let index = 0;
+        this.at = this.at + 1;
+        this.skipSpace();
+        while (this.text.charCodeAt(this.at) !== (isObject ? 125 : 93)) {
+            let name = String(index);
+            if (isObject) {
+                name = JSON.parse(this.literal());
+                this.skipSpace();
+                this.at = this.at + 1;
+            }
+            members[name] = this.value();
+            index = index + 1;
+            if (this.text.charCodeAt(this.at) === 44) {
+                this.at = this.at + 1;
+                this.skipSpace();
+            }
+        }
+        this.at = this.at + 1;
+        this.skipSpace();
+        return { members, isArray: !isObject };
+    }
+}
+
+// The entry of `name` in what was parsed for `value`, unless a reviver put
+// another kind of value there since.
+function __zunJsonSourceOf(parsed: any, value: any, name: string): any {
+    if (parsed === undefined || parsed.members === undefined || parsed.isArray !== Array.isArray(value)) {
+        return undefined;
+    }
+    return parsed.members[name];
 }
 
 // InternalizeJSONProperty: revive the members of `holder[key]` depth first,
 // then hand the value to `reviver` with the holder as `this`. A member the
 // reviver answers `undefined` for is deleted.
-function __zunJsonRevive(holder: any, key: string, reviver: any): any {
+function __zunJsonRevive(holder: any, key: string, reviver: any, parsed: any): any {
     const value: any = holder[key];
     if (value !== null && typeof value === "object") {
         const names: any = Object.keys(value);
         for (let i = 0; i < names.length; i++) {
             const name: any = names[i];
-            const revived: any = __zunJsonRevive(value, name, reviver);
+            const revived: any = __zunJsonRevive(value, name, reviver, __zunJsonSourceOf(parsed, value, name));
             if (revived === undefined) {
                 delete value[name];
             } else {
@@ -235,7 +321,12 @@ function __zunJsonRevive(holder: any, key: string, reviver: any): any {
             }
         }
     }
-    return reviver.call(holder, key, value, {});
+    // A primitive still as it was parsed carries its source text.
+    const context: any = {};
+    if (parsed !== undefined && parsed.source !== undefined && Object.is(value, JSON.parse(parsed.source))) {
+        context.source = parsed.source;
+    }
+    return reviver.call(holder, key, value, context);
 }
 
 // Recursive-descent parser state. `pos` is a UTF-16 code unit index.

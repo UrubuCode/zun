@@ -92,6 +92,25 @@ impl Interp<'_> {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, RunError>> {
+        // The integrity of a function or a class is that of the object holding
+        // its properties.
+        if matches!(
+            name,
+            "objectFreeze"
+                | "objectSeal"
+                | "objectPreventExtensions"
+                | "objectIsFrozen"
+                | "objectIsSealed"
+                | "objectIsExtensible"
+        ) {
+            let target = args.first().filter(|arg| Self::keeps_properties_in_a_bag(arg))?;
+            let bag = super::property_holder(target)?;
+            let answer = self.call_managed_collection(name, &[Value::Object(bag)]);
+            return Some(match (name.starts_with("objectIs"), answer) {
+                (false, Ok(_)) => Ok(target.clone()),
+                (_, answer) => answer,
+            });
+        }
         if !matches!(
             name,
             "objectKeys"
