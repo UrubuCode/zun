@@ -303,6 +303,24 @@ impl Checker<'_> {
                 }));
             }
         }
+        if let Some((replaced, _)) = zun_natives::resolve("hostHooks", "replacedMethod") {
+            let mut names: Vec<&String> = self.replaced_methods.iter().collect();
+            names.sort();
+            for name in names {
+                body.push(hir::Stmt::Expr(hir::Expr {
+                    kind: hir::ExprKind::CallBuiltin {
+                        id: replaced,
+                        args: vec![hir::Expr {
+                            kind: hir::ExprKind::String(name.clone()),
+                            ty: Ty::String,
+                            span,
+                        }],
+                    },
+                    ty: Ty::Void,
+                    span,
+                }));
+            }
+        }
         if let Some((null_proto, _)) = zun_natives::resolve("classShape", "nullPrototype") {
             for class_idx in 0..self.classes.len() {
                 if !self.classes[class_idx].null_heritage {

@@ -912,8 +912,11 @@ impl<'a> Interp<'a> {
                 // An own non-callable data property on an array (`arr.join = "x"`)
                 // shadows the built-in method of that name: calling it is a
                 // TypeError, not a call of the built-in.
+                // So does one on an instance whose method the program replaces.
+                let replaced = !self.replaced_methods.is_empty()
+                    && self.replaced_methods.contains(member.as_ref());
                 if zun_gc::with_current_heap(|heap| {
-                    heap.array_len(namespace).is_some()
+                    (heap.array_len(namespace).is_some() || replaced)
                         && heap.dynamic_has(namespace, &member)
                         && !heap.dynamic_is_accessor(namespace, &member)
                 }) {
@@ -1380,6 +1383,29 @@ impl<'a> Interp<'a> {
                         heap.is_dynamic_object(namespace) && !heap.is_instance_bag(namespace)
                     })
                 {
+                    if let Some(replacement) = self.replaced_method(namespace, &member) {
+                        let Some(handle) = super::callback_handle(&replacement) else {
+                            let message = format!("{member} is not a function");
+                            return Err(match self.new_error_object("TypeError", &message) {
+                                Some(object) => RunError::Thrown(Value::Object(object)),
+                                None => RunError::BadToken,
+                            });
+                        };
+                        let call_args = if self.method_rid_is_instance_method(handle.method_rid())
+                            && !handle.is_bound()
+                            && handle.builtin_method().is_none()
+                        {
+                            let mut with_receiver = vec![Value::Object(namespace)];
+                            with_receiver.extend(call_args);
+                            with_receiver
+                        } else {
+                            self.with_this_arg(handle, namespace, call_args)
+                        };
+                        let result = self.invoke_function_value(handle, call_args)?;
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
+                            .unwrap_or_else(zun_core::Any::void);
+                        return Ok(Value::Any(boxed));
+                    }
                     if let Some(rid) = self.instance_method_rid(namespace, &member) {
                         let mut method_args = Vec::with_capacity(call_args.len() + 1);
                         method_args.push(Value::Object(namespace));

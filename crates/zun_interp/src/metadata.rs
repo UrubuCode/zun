@@ -349,6 +349,32 @@ impl<'a> Interp<'a> {
         zun_gc::with_current_heap(|heap| heap.field_count(object)) == Some(declared)
     }
 
+    /// What a script put on the prototype chain of a typed instance in place of
+    /// the method `name` its class declares.
+    pub(crate) fn replaced_method(&self, object: zun_gc::Obj, name: &str) -> Option<Value> {
+        if self.replaced_methods.is_empty() || !self.replaced_methods.contains(name) {
+            return None;
+        }
+        let declared = self.instance_method_rid(object, name);
+        let mut holder = self.instance_class_prototype(object)?;
+        for _ in 0..256 {
+            let found = zun_gc::with_current_heap(|heap| {
+                heap.dynamic_get_function(holder, name).map(Value::Function).or_else(|| {
+                    heap.dynamic_get(holder, name).and_then(|any| Value::unbox_any(any, heap))
+                })
+            });
+            if let Some(found) = found {
+                let own = crate::collections::callback_handle(&found)
+                    .is_some_and(|handle| Some(handle.method_rid()) == declared);
+                return (!own).then_some(found);
+            }
+            holder = zun_gc::with_current_heap(|heap| heap.dynamic_prototype(holder))
+                .and_then(|link| link.as_object())
+                .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })?;
+        }
+        None
+    }
+
     /// Read member `name` of a typed class instance reached through `any`: an
     /// instance field, else a `get_<name>` accessor. `Ok(None)` when the object
     /// is not a typed instance or has no such member.

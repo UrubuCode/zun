@@ -52,6 +52,28 @@ impl Checker<'_> {
         name == "__proto__"
             || self.method_of(class, &format!("get_{name}")).is_some()
             || self.method_of(class, &format!("set_{name}")).is_some()
+            || self.is_replaced_method(class, name)
+    }
+
+    /// Lower a member expression with its receiver `object` as `any`.
+    fn check_member_dynamically(
+        &mut self,
+        cx: &mut FunctionCx,
+        expr: &ast::Expr,
+        object: &ast::Expr,
+    ) -> hir::Expr {
+        let mut dynamic = expr.clone();
+        if let ast::Expr::MethodCall { receiver: target, .. }
+        | ast::Expr::Field { object: target, .. }
+        | ast::Expr::FieldAssign { object: target, .. } = &mut dynamic
+        {
+            **target = as_any(object);
+        }
+        match &dynamic {
+            ast::Expr::MethodCall { .. } => self.check_method_call(cx, &dynamic),
+            ast::Expr::Field { .. } => self.check_field(cx, &dynamic),
+            _ => self.check_field_assign(cx, &dynamic),
+        }
     }
 
     /// A member call, read or write. The typed lowering knows the members and
@@ -68,6 +90,24 @@ impl Checker<'_> {
         expr: &ast::Expr,
         object: &ast::Expr,
     ) -> hir::Expr {
+        if !self.replaced_methods.is_empty() {
+            let name = match expr {
+                ast::Expr::MethodCall { method, .. } => method,
+                ast::Expr::FieldAssign { field, .. } | ast::Expr::Field { field, .. } => field,
+                _ => unreachable!("a member expression"),
+            };
+            let is_super = matches!(object, ast::Expr::Ident(name) if self.text(name) == "super");
+            if !is_super && self.replaced_methods.contains(self.text(name)) {
+                let before = self.diagnostics.len();
+                let receiver = self.check_expr(cx, object).ty;
+                self.diagnostics.truncate(before);
+                let name = self.text(name).to_string();
+                if matches!(receiver, Ty::Instance(class) if self.is_replaced_method(class, &name))
+                {
+                    return self.check_member_dynamically(cx, expr, object);
+                }
+            }
+        }
         let before = self.diagnostics.len();
         let typed = match expr {
             ast::Expr::MethodCall { .. } => self.check_method_call(cx, expr),
@@ -89,18 +129,7 @@ impl Checker<'_> {
         ) || self.uses_accessor(receiver, expr)
             || self.calls_inherited_static(object, expr);
         if self.diagnostics.len() == before && built_in {
-            let mut dynamic = expr.clone();
-            if let ast::Expr::MethodCall { receiver: target, .. }
-            | ast::Expr::Field { object: target, .. }
-            | ast::Expr::FieldAssign { object: target, .. } = &mut dynamic
-            {
-                **target = as_any(object);
-            }
-            let call = match &dynamic {
-                ast::Expr::MethodCall { .. } => self.check_method_call(cx, &dynamic),
-                ast::Expr::Field { .. } => self.check_field(cx, &dynamic),
-                _ => self.check_field_assign(cx, &dynamic),
-            };
+            let call = self.check_member_dynamically(cx, expr, object);
             if self.diagnostics.len() == before {
                 return call;
             }

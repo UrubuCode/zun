@@ -32,5 +32,15 @@ pub const MODULE: crate::Module = crate::Module {
         // each promise still rejected without a handler once the microtasks
         // have drained; `true` means handled.
         hook("onUnhandledRejection"),
+        // `replacedMethod(name)`: emitted by the compiler for each method name
+        // the program assigns over, so a call by name looks for a replacement
+        // on the prototype chain before it takes the class's own method.
+        NativeFn {
+            name: "replacedMethod",
+            params: &[Str],
+            ret: Void,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
     ],
 };

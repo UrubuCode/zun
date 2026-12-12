@@ -37,6 +37,8 @@ mod field_init_hoist;
 mod inferred_fields;
 #[path = "../source_map.rs"]
 mod source_map;
+#[path = "../replaced_methods.rs"]
+mod replaced_methods;
 #[path = "../function_context.rs"]
 mod function_context;
 #[path = "../function_reflect.rs"]
@@ -277,6 +279,7 @@ fn check_once(
     let mut checker = Checker {
         codegen_sites: Vec::new(),
         closure_spans: Vec::new(),
+        replaced_methods: HashSet::new(),
         widened_lets: widened_lets.clone(),
         prelude_start: source.rfind(PRELUDE_MARK).map_or(u32::MAX, |at| at as u32),
         hidden_prelude_functions: HashMap::new(),
@@ -345,6 +348,7 @@ fn check_once(
     checker.collect_classes(program);
     checker.collect_type_aliases(program);
     checker.collect_enums(program);
+    checker.collect_replaced_methods(program);
     let mut classes = checker.check_classes(program);
     checker.collect_signatures(program);
     checker.collect_decorator_routing(program);
@@ -917,6 +921,8 @@ struct Checker<'a> {
     /// declared, and as what.
     inferred_globals: HashMap<String, (u32, Ty)>,
     codegen_sites: Vec<(u32, u32)>,
+    /// Methods the program replaces by assignment (see `replaced_methods`).
+    replaced_methods: HashSet<String>,
     /// Source span of each entry of `closures`.
     closure_spans: Vec<Span>,
     source: &'a str,

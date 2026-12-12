@@ -139,10 +139,16 @@ impl Checker<'_> {
             Some(m) => (self.text(m).to_string(), m.span),
             None => ("constructor".to_string(), span),
         };
-        let Some(func) = self.method_of(base, &mname) else {
+        let replaced_on = (method.is_some() && self.is_replaced_method(base, &mname))
+            .then(|| self.classes[this_class as usize].base_name.clone())
+            .flatten();
+        let declared = self.method_of(base, &mname);
+        let Some(func) = declared.filter(|_| replaced_on.is_none()) else {
             // `super.m(...)` in a native-backed class reaches the prototype
-            // method of the built-in itself, called on the native `this`.
-            if let (Some(_), Some(native)) = (method, self.native_base_of(this_class)) {
+            // method of the built-in itself, called on the native `this`; a
+            // method the program replaces is read off the base's prototype too.
+            let native = self.native_base_of(this_class).map(str::to_string);
+            if let (Some(_), Some(native)) = (method, replaced_on.or(native)) {
                 // `apply` with one argument array, so spread arguments flatten.
                 let elements = args
                     .iter()
@@ -157,7 +163,7 @@ impl Checker<'_> {
                 ];
                 let builtin_method = ast::Expr::Field {
                     object: Box::new(ast::Expr::Field {
-                        object: Box::new(ast::Expr::Ident(ast::synthetic_ident(native))),
+                        object: Box::new(ast::Expr::Ident(ast::synthetic_ident(&native))),
                         field: ast::synthetic_ident("prototype"),
                         span,
                     }),

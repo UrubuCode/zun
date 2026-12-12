@@ -69,6 +69,8 @@ pub(super) struct Interp<'a> {
     /// so dynamic `instanceof` / managed-error construction resolve a class by
     /// name in O(1) instead of rescanning every `type_def`.
     pub(super) type_rid_by_name: std::cell::OnceCell<HashMap<String, u32>>,
+    /// Method names the program assigns over (`hostHooks.replacedMethod`).
+    pub(super) replaced_methods: std::collections::HashSet<String>,
     /// The program's source text and where each of its functions and classes
     /// is in it, read from the module the first time one is printed.
     pub(super) source_spans: std::cell::OnceCell<(String, HashMap<u32, (u32, u32)>)>,

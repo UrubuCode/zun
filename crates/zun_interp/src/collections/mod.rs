@@ -828,6 +828,12 @@ impl<'a> Interp<'a> {
             "objectHasOwn" => self.col_object_descriptor(name, args),
             "objectProtoCall" => self.object_proto_call(args),
             "indirectEval" => self.indirect_eval(args),
+            "replacedMethod" => {
+                if let Some(Value::Str(name)) = args.first() {
+                    self.replaced_methods.insert(name.to_string());
+                }
+                Ok(Value::Void)
+            }
             "onUncaughtException" | "onUnhandledRejection" => self.set_host_hook(name, args),
             "objectIsPrototypeOf" => self.col_object_descriptor(name, args),
             "objectDefineProperty" | "reflectDefineProperty" => {
