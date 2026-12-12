@@ -31,6 +31,9 @@ impl Checker<'_> {
             return None;
         };
         let class_name = self.text(class).to_string();
+        if self.is_bound_over_class(cx, class, &class_name) {
+            return None;
+        }
         // `Date.toString()`, `Object.toString()`, `Promise.valueOf()`: a
         // constructor has no static member of these names, so the call reads
         // the one it inherits from `Function.prototype` / `Object.prototype`.

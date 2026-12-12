@@ -157,6 +157,14 @@ impl Checker<'_> {
             unreachable!()
         };
         let name = self.text(class).to_string();
+        if self.is_bound_over_class(cx, class, &name) {
+            let dynamic = ast::Expr::NewDynamic {
+                callee: Box::new(ast::Expr::Ident(*class)),
+                args: args.clone(),
+                span,
+            };
+            return self.check_expr(cx, &dynamic);
+        }
         // A namespace object is not a constructor: `new Math()` and
         // `new JSON()` built an instance of the prelude class that models the
         // namespace, where node throws a TypeError. Neither `try_realm_ctor`

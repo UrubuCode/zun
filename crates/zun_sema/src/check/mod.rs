@@ -870,6 +870,10 @@ struct ClassInfo {
     span_start: u32,
     /// Byte offset just past the end of the class declaration.
     span_end: u32,
+    /// Written as an expression (`const C = class { ... }`).
+    is_expression: bool,
+    /// Such a class whose variable is annotated `any` (`const C: any = class ...`).
+    bound_as_any: bool,
     /// Declared in a nested block or function body: its static initializers run
     /// at the declaration-site marker rather than in the module body.
     local: bool,

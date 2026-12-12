@@ -737,8 +737,9 @@ impl Checker<'_> {
                 // local; a declared class or a realm global is resolved by
                 // name and captures nothing.
                 let callee = self.text(class);
-                if !self.classes_by_name.contains_key(callee)
-                    && !self.realm_globals.contains_key(callee)
+                if (!self.classes_by_name.contains_key(callee)
+                    && !self.realm_globals.contains_key(callee))
+                    || self.is_bound_over_class(cx, class, callee)
                 {
                     add_name(class, false);
                 }

@@ -382,6 +382,34 @@ impl Checker<'_> {
         self.poison(span)
     }
 
+    /// Whether `name`, read at `at`, is a variable here that
+    /// hides the class or the built-in of that name: `const Foo = registry.Foo`
+    /// in a function, a parameter, or a module's own `const Event = ...` over
+    /// the prelude's class.
+    pub(crate) fn is_bound_over_class(
+        &self,
+        cx: &FunctionCx,
+        at: &ast::Name,
+        name: &str,
+    ) -> bool {
+        let local = cx.lookup(name).is_some() || cx.captures.contains_key(name);
+        match self.classes_by_name.get(name) {
+            // `const C = class { ... }`: the variable is how the class is named,
+            // and says with `: any` that nothing is known of its instances.
+            Some(&class) if self.classes[class as usize].is_expression => {
+                self.classes[class as usize].bound_as_any
+            }
+            Some(&class) => {
+                let of_prelude = self.classes[class as usize].span_start >= self.prelude_start;
+                local
+                    || (of_prelude
+                        && at.span.start < self.prelude_start
+                        && self.module_globals.contains(name))
+            }
+            None => local && self.realm_globals.contains_key(name),
+        }
+    }
+
     /// Whether `base` (the receiver of a dotted `new base.member(...)`) is a
     /// module-level `any`/dynamic-object variable read from inside a function,
     /// where it is not a local of `cx`. Such a receiver constructs through

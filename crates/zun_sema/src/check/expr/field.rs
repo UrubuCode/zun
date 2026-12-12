@@ -318,8 +318,10 @@ impl Checker<'_> {
         if let Some(expr) = self.field_class_singletons(cx, class_name, fname, field, span) {
             return Some(expr);
         }
-        if let Some(expr) = self.field_class_static(class_name, fname, span) {
-            return Some(expr);
+        if !self.is_bound_over_class(cx, class_name, self.text(class_name)) {
+            if let Some(expr) = self.field_class_static(class_name, fname, span) {
+                return Some(expr);
+            }
         }
         self.field_number_symbol_const(class_name, fname, span)
     }

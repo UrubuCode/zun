@@ -110,9 +110,21 @@ impl<'a> Checker<'a> {
                 self.error(c.name.span, "duplicate class");
             }
             let base_name = c.base.as_ref().map(|b| self.text(b).to_string());
+            // An anonymous class expression is named by the variable before it; a
+            // named one is in scope only within itself.
+            let after_variable = c.name.span.start < c.span.start;
+            let is_expression = after_variable || c.scope == Some(c.span);
+            let bound_as_any = after_variable
+                && self
+                    .source
+                    .get(c.name.span.end as usize..c.span.start as usize)
+                    .and_then(|between| between.trim().strip_prefix(':')?.strip_suffix('='))
+                    .is_some_and(|annotation| annotation.trim() == "any");
             self.classes.push(ClassInfo {
                 span_start: c.span.start,
                 span_end: c.span.end,
+                is_expression,
+                bound_as_any,
                 local: c.local,
                 base: None,
                 base_name,
