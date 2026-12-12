@@ -5,6 +5,20 @@ pub(super) fn has_spread(args: &[ast::Expr]) -> bool {
     args.iter().any(|arg| matches!(arg, ast::Expr::Spread { .. }))
 }
 
+/// `(expr as any)`.
+fn as_any(expr: &ast::Expr) -> ast::Expr {
+    ast::Expr::Cast {
+        expr: Box::new(expr.clone()),
+        ty: ast::TypeAnnotation {
+            name: ast::synthetic_ident("any"),
+            is_array: false,
+            array_depth: 0,
+            nullable: false,
+        },
+        span: expr.span(),
+    }
+}
+
 impl Checker<'_> {
     /// A member call, read or write. The typed lowering knows the members and
     /// arities of each built-in type; a JavaScript value also takes expando
@@ -27,6 +41,9 @@ impl Checker<'_> {
         if self.diagnostics.len() == before {
             return typed;
         }
+        if self.failed_inside(before, object.span()) {
+            return typed;
+        }
         let rejected = self.diagnostics.split_off(before);
         let receiver = self.check_expr(cx, object).ty;
         let built_in = matches!(
@@ -35,22 +52,12 @@ impl Checker<'_> {
                 | Ty::Promise | Ty::Function(_)
         );
         if self.diagnostics.len() == before && built_in {
-            let span = object.span();
             let mut dynamic = expr.clone();
             if let ast::Expr::MethodCall { receiver: target, .. }
             | ast::Expr::Field { object: target, .. }
             | ast::Expr::FieldAssign { object: target, .. } = &mut dynamic
             {
-                **target = ast::Expr::Cast {
-                    expr: Box::new(object.clone()),
-                    ty: ast::TypeAnnotation {
-                        name: ast::synthetic_ident("any"),
-                        is_array: false,
-                        array_depth: 0,
-                        nullable: false,
-                    },
-                    span,
-                };
+                **target = as_any(object);
             }
             let call = match &dynamic {
                 ast::Expr::MethodCall { .. } => self.check_method_call(cx, &dynamic),
@@ -60,6 +67,58 @@ impl Checker<'_> {
             if self.diagnostics.len() == before {
                 return call;
             }
+        }
+        self.diagnostics.truncate(before);
+        self.diagnostics.extend(rejected);
+        typed
+    }
+
+    /// Whether one of the diagnostics from `first` on is about something
+    /// strictly inside `span`: then the part is wrong, and lowering the whole
+    /// another way would only report it again (and take twice as long at each
+    /// level of nesting).
+    fn failed_inside(&self, first: usize, span: Span) -> bool {
+        self.diagnostics[first..].iter().any(|diagnostic| {
+            diagnostic.span.is_some_and(|at| {
+                at != span && at.start >= span.start && at.end <= span.end
+            })
+        })
+    }
+
+    /// A binary operation. The typed lowering wants operands of one kind; a
+    /// pair it has no form for (`n < [7]`, a Map plus a string) is a JavaScript operation on two values all the same, and
+    /// is lowered with both as `any`.
+    pub(in crate::check) fn typed_or_dynamic_binary(
+        &mut self,
+        cx: &mut FunctionCx,
+        expr: &ast::Expr,
+    ) -> hir::Expr {
+        let before = self.diagnostics.len();
+        let typed = self.check_binary_expr(cx, expr);
+        let ast::Expr::Binary { lhs, rhs, op, span } = expr else {
+            unreachable!()
+        };
+        if self.diagnostics.len() == before || self.failed_inside(before, *span) {
+            return typed;
+        }
+        let rejected = self.diagnostics.split_off(before);
+        // Two sized numbers of different kinds only meet where the program
+        // declared them so, and then need an explicit conversion (PLAN.md 2.1).
+        let numeric = |ty| matches!(ty, Ty::Int(_) | Ty::Float(_));
+        if numeric(self.check_expr(cx, lhs).ty) && numeric(self.check_expr(cx, rhs).ty) {
+            self.diagnostics.truncate(before);
+            self.diagnostics.extend(rejected);
+            return typed;
+        }
+        let dynamic = ast::Expr::Binary {
+            lhs: Box::new(as_any(lhs)),
+            rhs: Box::new(as_any(rhs)),
+            op: *op,
+            span: *span,
+        };
+        let value = self.check_binary_expr(cx, &dynamic);
+        if self.diagnostics.len() == before {
+            return value;
         }
         self.diagnostics.truncate(before);
         self.diagnostics.extend(rejected);

@@ -235,7 +235,7 @@ function __zunJsonRevive(holder: any, key: string, reviver: any): any {
             }
         }
     }
-    return reviver.call(holder, key, value);
+    return reviver.call(holder, key, value, {});
 }
 
 // Recursive-descent parser state. `pos` is a UTF-16 code unit index.

@@ -77,7 +77,7 @@ impl Checker<'_> {
             }
             ast::Expr::Ident(_) => self.check_ident(cx, expr),
             ast::Expr::Assign { .. } => self.check_assign(cx, expr),
-            ast::Expr::Binary { .. } => self.check_binary_expr(cx, expr),
+            ast::Expr::Binary { .. } => self.typed_or_dynamic_binary(cx, expr),
             ast::Expr::Conditional { .. } => self.check_conditional(cx, expr),
             ast::Expr::Unary { .. } => self.check_unary(cx, expr),
             ast::Expr::Call { args, .. } if has_spread(args) => self.check_spread_shape(cx, expr),

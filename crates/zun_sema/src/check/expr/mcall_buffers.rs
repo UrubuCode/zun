@@ -128,7 +128,7 @@ impl Checker<'_> {
                 }
             };
             if intercept {
-                return Ok(self.check_buffer_method(cx, receiver, mname, args, span));
+                return Ok(widen_js_number(self.check_buffer_method(cx, receiver, mname, args, span)));
             }
         }
         // The second-generation typed-array surface (bulk `set`,
