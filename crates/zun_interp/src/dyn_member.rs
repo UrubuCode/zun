@@ -316,6 +316,10 @@ impl Interp<'_> {
         }
         if name == "constructor" {
             if let Value::Object(obj) = &concrete {
+                if let Some(found) = self.replaced_constructor(*obj) {
+                    push(stack, found);
+                    return Ok(ArmFlow::Continue);
+                }
                 // A function reaches here as its property bag, which has no
                 // link to `Function.prototype` until something sets one.
                 let record = if function_receiver {

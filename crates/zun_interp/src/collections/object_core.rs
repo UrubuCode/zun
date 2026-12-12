@@ -317,6 +317,15 @@ impl<'a> Interp<'a> {
                 // ToObject on a primitive target: it receives the properties on its
                 // wrapper object (`null` and `undefined` throw below).
                 let first = args.first().ok_or(RunError::BadToken)?;
+                // A function or class target receives the properties in the bag
+                // that stands for it, and is itself the answer.
+                if Self::keeps_properties_in_a_bag(first) {
+                    let bag = property_holder(first).ok_or(RunError::BadToken)?;
+                    let mut on_bag = args.to_vec();
+                    on_bag[0] = Value::Object(bag);
+                    self.col_object_core(name, &on_bag)?;
+                    return Ok(first.clone());
+                }
                 let wrapped = self.primitive_wrapper_object(first)?;
                 let Some(target) = wrapped.or_else(|| object(first)) else {
                     return Err(RunError::Native(

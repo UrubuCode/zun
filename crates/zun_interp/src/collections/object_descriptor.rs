@@ -51,6 +51,13 @@ impl<'a> Interp<'a> {
     }
 
     #[allow(clippy::redundant_guards)] // guard reads clearer than the equivalent pattern
+    /// Whether `value` is a function or a class value, whose own properties a
+    /// separate object holds (see `property_holder`).
+    pub(super) fn keeps_properties_in_a_bag(value: &Value) -> bool {
+        Self::class_token_of(value).is_some()
+            || matches!(unbox_arg(value), Ok(Value::Function(_)))
+    }
+
     pub(super) fn col_object_descriptor(
         &mut self,
         name: &str,
@@ -452,14 +459,21 @@ impl<'a> Interp<'a> {
                     ProxyRoute::Target(target) => target,
                     ProxyRoute::NotProxy => proxy,
                 };
-                self.define_property_native(
+                let defined = self.define_property_native(
                     &[Value::Object(obj), key_value, Value::Object(desc)],
                     strict,
-                )
+                )?;
+                // The answer is the value given, not the bag standing for a
+                // function or a class.
+                if strict && Self::keeps_properties_in_a_bag(&args[0]) {
+                    return Ok(args[0].clone());
+                }
+                Ok(defined)
             }
             "objectDefineProperties" => {
-                let obj =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let in_a_bag = args.first().is_some_and(Self::keeps_properties_in_a_bag);
+                let obj = property_holder(args.first().ok_or(RunError::BadToken)?)
+                    .ok_or(RunError::BadToken)?;
                 // `Object.create(proto, props)` marks itself with a third
                 // argument: there, an absent or `undefined` property map means
                 // "no properties", while `Object.defineProperties` throws for it
@@ -559,6 +573,9 @@ impl<'a> Interp<'a> {
                             "TypeError: Cannot redefine property".into(),
                         ));
                     }
+                }
+                if in_a_bag {
+                    return Ok(args[0].clone());
                 }
                 Ok(Value::Object(obj.get()))
             }
@@ -842,6 +859,52 @@ impl<'a> Interp<'a> {
                         return Ok(Value::Object(out));
                     }
                     _ => {}
+                }
+                // A function or a class answers key by key: some of its own
+                // properties (`name`, `length`, statics) live outside the bag.
+                if Self::keeps_properties_in_a_bag(&args[0]) {
+                    let target = &args[0];
+                    let out = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
+                    zun_gc::root!(out = out);
+                    let names = self.col_object_descriptor(
+                        "objectGetOwnPropertyNames",
+                        std::slice::from_ref(target),
+                    )?;
+                    let names: Vec<String> = object(&names)
+                        .map(|names| self.read_array_values(names))
+                        .transpose()?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|name| match name {
+                            Value::Str(text) => Some(text.to_string()),
+                            _ => None,
+                        })
+                        .collect();
+                    for name in names {
+                        let descriptor = self.col_object_descriptor(
+                            "objectGetOwnPropertyDescriptor",
+                            &[target.clone(), Value::Str(name.as_str().into())],
+                        )?;
+                        if let Some(descriptor) = object(&descriptor) {
+                            let boxed = zun_core::Any::object(descriptor.addr() as usize);
+                            zun_gc::with_current_heap_mut(|heap| {
+                                heap.dynamic_set(out.get(), name, boxed);
+                            });
+                        }
+                    }
+                    if let Some(bag) = property_holder(target) {
+                        let symbols =
+                            zun_gc::with_current_heap(|heap| heap.dynamic_symbol_keys(bag));
+                        for symbol in symbols {
+                            if let Some(descriptor) = self.build_symbol_descriptor(bag, symbol) {
+                                let boxed = zun_core::Any::object(descriptor.addr() as usize);
+                                zun_gc::with_current_heap_mut(|heap| {
+                                    heap.dynamic_set_symbol(out.get(), symbol, boxed);
+                                });
+                            }
+                        }
+                    }
+                    return Ok(Value::Object(out.get()));
                 }
                 let obj =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;

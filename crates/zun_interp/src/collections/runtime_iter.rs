@@ -861,6 +861,23 @@ impl<'a> Interp<'a> {
         })
     }
 
+    /// The `constructor` a script put on the prototype of `obj`'s class in place
+    /// of the class itself.
+    pub(crate) fn replaced_constructor(&self, obj: zun_gc::Obj) -> Option<Value> {
+        if !obj.has_typed_layout() {
+            return None;
+        }
+        let prototype = self.instance_class_prototype(obj)?;
+        zun_gc::with_current_heap(|heap| {
+            if let Some(function) = heap.dynamic_get_function(prototype, "constructor") {
+                return Some(Value::Function(function));
+            }
+            let found = heap.dynamic_get(prototype, "constructor")?;
+            let own_class = self.canonical_class_descriptor(obj.typedef_rid());
+            (found != own_class).then_some(Value::Any(found))
+        })
+    }
+
     pub(crate) fn constructor_record(&mut self, obj: zun_gc::Obj) -> Option<zun_gc::Obj> {
         let builtin_name = zun_gc::with_current_heap(|heap| builtin_constructor_name(heap, obj));
         if let Some(class_name) = builtin_name {
@@ -905,6 +922,9 @@ impl<'a> Interp<'a> {
                 return Ok(Value::Any(found));
             }
             if let Some(found) = self.explicit_constructor(object)? {
+                return Ok(found);
+            }
+            if let Some(found) = self.replaced_constructor(object) {
                 return Ok(found);
             }
             if let Some(record) = self.constructor_record(object) {

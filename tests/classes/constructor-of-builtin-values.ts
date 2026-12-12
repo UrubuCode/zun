@@ -6,3 +6,9 @@ const d: any = new Date(0); const mp: any = new Map(); const r: any = /a/; const
 console.log(d.constructor === Date, mp.constructor === Map, r.constructor === RegExp, a.constructor === Array, o.constructor === Object, p.constructor === Promise, f.constructor === Function, u.constructor === Uint8Array, (5 as any).constructor === Number, ("" as any).constructor === String);
 const c = new e.constructor("again"); console.log(c.message, c instanceof Error, Object.getPrototypeOf(e) === Error.prototype, Error.prototype.constructor === Error);
 class Plain {} console.log((Plain as any).constructor === Function, (Map as any).constructor === Function);
+class Base { x = 1; }
+class Derived extends Base {}
+Object.defineProperty(Derived.prototype, "constructor", { value: Base, writable: true, enumerable: false, configurable: true });
+const derived: any = new Derived();
+const base: any = new Base();
+console.log(derived.constructor === Base, base.constructor === Base, (new (class Other {})() as any).constructor.name);
