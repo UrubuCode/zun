@@ -304,14 +304,10 @@ impl<'a> Interp<'a> {
                 }
                 let found = match operand {
                     Value::Function(_) => ctor == "Function" || ctor == "Object",
-                    // `Buffer` is the `Uint8Array` byte view here.
-                    Value::Object(obj)
-                        if ctor == "Buffer"
-                            && zun_gc::with_current_heap(|heap| {
-                                heap.typed_array_element(obj) == Some(zun_core::TypedElement::U8)
-                            }) =>
-                    {
-                        true
+                    // A `Buffer` is a byte view with the Node brand; a plain
+                    // `Uint8Array` is not one.
+                    Value::Object(obj) if ctor == "Buffer" => {
+                        zun_gc::with_current_heap(|heap| heap.is_node_buffer(obj))
                     }
                     // A BigInt object is an instance of `BigInt`.
                     Value::Object(obj) if ctor == "BigInt" && self.is_bigint_wrapper(obj) => true,

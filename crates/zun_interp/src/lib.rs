@@ -1910,7 +1910,27 @@ impl Interp<'_> {
                             .public_field_name(token)
                             .and_then(|name| zun_gc::with_current_heap(|h| h.dynamic_get(obj, &name)))
                         {
-                            Some(any) => Value::Any(any),
+                            // Typed code works on the value, not its carrier.
+                            Some(any) => zun_gc::with_current_heap(|h| Value::unbox_any(any, h))
+                                .unwrap_or(Value::Void),
+                            // A method of the program's own class, called on
+                            // another object: a property it lacks.
+                            None if self.field_of_written_class(token) => {
+                                match self
+                                    .public_field_name(token)
+                                    .map(|name| self.dynamic_member_get(obj, &name))
+                                {
+                                    Some(Ok(value)) => value,
+                                    Some(Err(RunError::Thrown(exception))) => {
+                                        if self.route_exception(&body, stack, pc, next - size, &exception) {
+                                            continue;
+                                        }
+                                        return Err(RunError::Thrown(exception));
+                                    }
+                                    Some(Err(error)) => return Err(error),
+                                    None => Value::Void,
+                                }
+                            }
                             None => {
                                 // The stored name is class-qualified
                                 // (`#P##secret`); node names only the member.
@@ -1970,6 +1990,7 @@ impl Interp<'_> {
                         .filter(|_| dynamic_target)
                         .filter(|name| {
                             zun_gc::with_current_heap(|h| h.dynamic_get(obj, name).is_some())
+                                || self.field_of_written_class(token)
                         });
                     match by_name {
                         Some(name) => {
@@ -2032,9 +2053,35 @@ impl Interp<'_> {
                         token.rid()
                     } else {
                         let type_rid = args[0].as_object().typedef_rid();
-                        self.types
-                            .resolve_virtual(type_rid, token.rid())
-                            .ok_or(RunError::BadToken)?
+                        let Some(target) = self.types.resolve_virtual(type_rid, token.rid()) else {
+                            // The method runs on an object of another kind
+                            // (`C.prototype.m.call({})`): its own calls on `this`
+                            // are by name.
+                            let name = self.module.strings.get(static_method.name).to_string();
+                            let mut call = vec![args[0].clone(), Value::Str(name.into())];
+                            call.extend(args.into_iter().skip(1));
+                            match self.call_managed_collection("dynamicCall6", &call) {
+                                Ok(value) => {
+                                    let value = match value {
+                                        Value::Any(any) => zun_gc::with_current_heap(|h| {
+                                            Value::unbox_any(any, h)
+                                        })
+                                        .unwrap_or(Value::Void),
+                                        other => other,
+                                    };
+                                    push(stack, value);
+                                    continue;
+                                }
+                                Err(RunError::Thrown(exception)) => {
+                                    if self.route_exception(&body, stack, pc, next - size, &exception) {
+                                        continue;
+                                    }
+                                    return Err(RunError::Thrown(exception));
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        };
+                        target
                     };
                     let link = RootLink {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),

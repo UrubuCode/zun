@@ -279,6 +279,22 @@ impl Interp<'_> {
         (!class_member).then_some(found)
     }
 
+    /// Whether a public field belongs to a class the program wrote, as opposed
+    /// to one of the prelude, whose fields are internal slots.
+    pub(crate) fn field_of_written_class(&self, field: zun_metadata::Token) -> bool {
+        let rid = field.rid();
+        self.public_field_name(field).is_some()
+            && self
+                .module
+                .tables
+                .type_defs
+                .iter()
+                .position(|def| (def.field_start..def.field_end).contains(&rid))
+                .is_some_and(|index| {
+                    self.source_of((index as u32 + 1) | zun_module::CLASS_SPAN_FLAG).is_some()
+                })
+    }
+
     /// The source text of the function with this `MethodDef` rid (or of a class,
     /// with [`zun_module::CLASS_SPAN_FLAG`] set), when the program wrote it.
     fn source_of(&self, rid: u32) -> Option<String> {

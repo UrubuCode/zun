@@ -755,6 +755,16 @@ impl Checker<'_> {
         // `None` means "check at runtime": an upcast base-typed operand that may
         // hold a `target` subclass, or an `any`/dynamic operand with no static
         // class. (The old code folded these to an unsound constant `false`.)
+        // `this` is whatever the method was called on (`m.call({})`), so its
+        // class is not a fact either.
+        let is_this = match &value.kind {
+            hir::ExprKind::Local(slot) => cx.lookup("this") == Some(*slot),
+            hir::ExprKind::CaptureLoad { environment_slot, .. } => cx
+                .captures
+                .get("this")
+                .is_some_and(|capture| capture.environment_slot == *environment_slot),
+            _ => false,
+        };
         let folded = if self.classes_with_has_instance.contains(&target) {
             // A custom `[Symbol.hasInstance]` always decides membership, so the
             // answer can never be constant-folded — force the runtime path,
@@ -764,7 +774,7 @@ impl Checker<'_> {
             match value.ty {
                 Ty::Error => return self.poison(span),
                 // A statically-known instance provably in `target`'s hierarchy.
-                Ty::Instance(c) if self.class_is_a(c, target) => Some(true),
+                Ty::Instance(c) if self.class_is_a(c, target) && !is_this => Some(true),
                 Ty::Instance(_) | Ty::Any | Ty::DynamicObject => None,
                 // A primitive value is never an instance of a class.
                 _ => Some(false),

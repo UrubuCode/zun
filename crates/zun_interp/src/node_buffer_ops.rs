@@ -961,7 +961,14 @@ impl Interp<'_> {
                 let size = self.nb_size(&raw(args, 0))?;
                 self.nb_new_buffer(&vec![0u8; size])
             })(),
-            "FromAny" => self.nb_from(args),
+            "FromAny" => {
+                let made = self.nb_from(args);
+                // A view over a given ArrayBuffer is a `Buffer` like any other.
+                if let Ok(Value::Object(view)) = &made {
+                    zun_gc::with_current_heap_mut(|heap| heap.mark_node_buffer(*view));
+                }
+                made
+            }
             "Swap16" | "Swap32" | "Swap64" => match view() {
                 Some(v) => self.nb_swap(tail, v),
                 None => Err(RunError::BadToken),
