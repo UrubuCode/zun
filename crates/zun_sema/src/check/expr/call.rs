@@ -631,7 +631,7 @@ impl Checker<'_> {
             ..
         } = callee.as_ref()
         {
-            if args.len() <= 6 && !matches!(key_ast.as_ref(), ast::Expr::Spread { .. }) {
+            if !matches!(key_ast.as_ref(), ast::Expr::Spread { .. }) {
                 let recv_hir = self.check_expr(cx, recv_ast);
                 if matches!(
                     recv_hir.ty,
@@ -743,6 +743,30 @@ impl Checker<'_> {
                             || key_hir.ty.is_int())
                     {
                         let key_hir = self.to_string_for_parse(key_hir);
+                        // Past six arguments the list travels as an array.
+                        if args.len() > 6 {
+                            if let Some((id, _)) =
+                                zun_natives::resolve("array", "methodCallSpread")
+                            {
+                                let elements =
+                                    args.iter().cloned().map(ast::ArrayElement::Expr).collect();
+                                let literal = ast::Expr::ArrayLiteral { elements, span };
+                                let mut list = self.check_expr(cx, &literal);
+                                self.box_function_array_elements(&mut list);
+                                return hir::Expr {
+                                    kind: hir::ExprKind::CallBuiltin {
+                                        id,
+                                        args: vec![
+                                            Self::box_to_any(recv_hir),
+                                            Self::box_to_any(key_hir),
+                                            list,
+                                        ],
+                                    },
+                                    ty: Ty::Any,
+                                    span,
+                                };
+                            }
+                        }
                         let native_name = [
                             "dynamicCall0",
                             "dynamicCall1",

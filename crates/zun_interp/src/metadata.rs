@@ -70,6 +70,22 @@ impl<'a> Interp<'a> {
             .ok_or(RunError::BadToken)
     }
 
+    /// How many leading parameters of `rid` the program did not write: a
+    /// closure's environment and the receiver slot. `arguments` counts neither.
+    pub(crate) fn hidden_param_count(&self, rid: u32) -> usize {
+        let Some(method) = self
+            .module
+            .tables
+            .method_defs
+            .get((rid as usize).wrapping_sub(1))
+        else {
+            return 0;
+        };
+        let name = self.module.strings.get(method.name);
+        usize::from(name.starts_with("<closure"))
+            + usize::from(name.contains("@this") || self.method_rid_is_instance_method(rid))
+    }
+
     /// Arguments for a dynamic call of method `rid`: when the method ends in a
     /// rest parameter (its signature blob is the rest marker), the trailing
     /// arguments are packed into the array the callee expects; omitted fixed
@@ -93,7 +109,7 @@ impl<'a> Interp<'a> {
         // number of arguments the caller passed, and after the pack the callee
         // sees one array. Without this every dynamic call, `apply` and spread
         // of a function that reads `arguments` reported 1.
-        let passed = args.len();
+        let passed = args.len().saturating_sub(self.hidden_param_count(rid));
         crate::unwind::CALL_ARGC_MARK.with(|mark| mark.set(Some(passed)));
         let fixed = (body.param_count as usize).saturating_sub(1);
         while args.len() < fixed {

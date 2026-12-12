@@ -68,6 +68,12 @@ impl<'a> Interp<'a> {
                 let array =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let actual = crate::unwind::CALL_ARGC_CURRENT.with(|current| current.get());
+                let raw = crate::unwind::CALL_ARGC_RAW_RID.with(|raw| raw.get());
+                let actual = if raw == 0 {
+                    actual
+                } else {
+                    actual.saturating_sub(self.hidden_param_count(raw))
+                };
                 zun_gc::with_current_heap_mut(|heap| {
                     if let Some(len) = heap.array_len(array) {
                         if actual < len {

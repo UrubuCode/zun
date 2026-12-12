@@ -522,6 +522,8 @@ impl Interp<'_> {
             // site announces it; dynamic calls pass exactly what they carry).
             let announced = unwind::CALL_ARGC_MARK.with(|mark| mark.take());
             unwind::CALL_ARGC_CURRENT.with(|current| current.set(announced.unwrap_or(args.len())));
+            unwind::CALL_ARGC_RAW_RID
+                .with(|raw| raw.set(if announced.is_some() { 0 } else { method_rid }));
             // Dynamic-call argument adaptation (ECMAScript semantics): a
             // closure with a rest parameter (`<closure@..@rest>`) packs its
             // trailing arguments into an array; any other callee drops

@@ -13,3 +13,6 @@ const o: any = { n: null };
 console.log(o.n?.f(1, 2, 3, 4, 5, 6, 7), c?.f(1, 2, 3, 4, 5, 6, 7), c.g?.(1, 2, 3, 4, 5, 6, 7));
 let n = 0; const next = () => { n++; return c; };
 console.log(next().f(1, 2, 3, 4, 5, 6, 7), n);
+const key: any = ["f"][0]; const text: string = "f"; const sym: any = Symbol("q");
+c[sym] = c.f;
+console.log(c[key](1, 2, 3, 4, 5, 6), c[key](1, 2, 3, 4, 5, 6, 7), c[text](1, 2, 3, 4, 5, 6, 7, 8), c[sym](1, 2, 3, 4, 5, 6, 7));

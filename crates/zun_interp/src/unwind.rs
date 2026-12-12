@@ -85,6 +85,10 @@ thread_local! {
     pub(crate) static CALL_ARGC_MARK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Real argument count of the call that created the running frame.
     pub(crate) static CALL_ARGC_CURRENT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    /// The method whose hidden parameters `CALL_ARGC_CURRENT` still counts, or 0
+    /// when the call site announced the real count. Resolved only by a callee
+    /// that reads `arguments`, so an ordinary call pays one store.
+    pub(crate) static CALL_ARGC_RAW_RID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 thread_local! {
