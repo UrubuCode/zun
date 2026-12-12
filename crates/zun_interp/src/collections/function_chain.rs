@@ -137,7 +137,7 @@ impl<'a> Interp<'a> {
             if !heap.is_dynamic_object(object)
                 || heap.is_instance_bag(object)
                 || heap.proxy_target(object).is_some()
-                || heap.dynamic_has(object, name)
+                || heap.dynamic_has_own(object, name)
             {
                 return None;
             }
@@ -150,7 +150,7 @@ impl<'a> Interp<'a> {
                 if heap.dynamic_is_accessor(current, name) {
                     return Some(heap.dynamic_accessor_setter(current, name));
                 }
-                if heap.dynamic_has(current, name) {
+                if heap.dynamic_has_own(current, name) {
                     return None;
                 }
                 let Some(link) = heap.dynamic_prototype(current) else {

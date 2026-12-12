@@ -857,13 +857,34 @@ impl Interp<'_> {
             // Function values do not box to `Any`, so they ride the
             // object's function slot (a closure environment is a
             // DynamicObject); `LoadDynamic`'s function-slot fallback
-            // reads them back as `Value::Function`. Capture names are
-            // never accessors, so no accessor lookup happens here.
+            // reads them back as `Value::Function`.
             let Some(object) = store_receiver(pop(stack)?) else {
                 // A primitive receiver keeps no own property.
                 push(stack, Value::Function(handle));
                 return Ok(ArmFlow::Next);
             };
+            // A frozen, sealed or non-extensible object refuses a function
+            // value exactly as it refuses a data value.
+            if let Some(message) = self.member_store_refusal(object, &name) {
+                throw_native_arm!(self, body, stack, pc, next - size, message);
+            }
+            match self.store_beyond_own_table(object, &name, &value) {
+                Ok(StoreTaken::Yes) => {
+                    push(stack, value);
+                    return Ok(ArmFlow::Next);
+                }
+                Ok(StoreTaken::GetterOnly) => {
+                    throw_native_arm!(self, body, stack, pc, next - size, getter_only(&name));
+                }
+                Ok(StoreTaken::No) => {}
+                Err(RunError::Thrown(exception)) => {
+                    if self.route_exception(body, stack, pc, next - size, &exception) {
+                        return Ok(ArmFlow::Continue);
+                    }
+                    return Err(RunError::Thrown(exception));
+                }
+                Err(error) => return Err(error),
+            }
             // A receiver with no property table yet gets one on its first
             // named store: an array, a typed class instance (its declared
             // fields stay in the fixed layout), a Map, Set, RegExp ...
@@ -877,13 +898,6 @@ impl Interp<'_> {
                     heap.ensure_dynamic_entry(object);
                 }
             });
-            // A frozen, sealed or non-extensible object refuses a function
-            // value exactly as it refuses a data value.
-            let refusal =
-                zun_gc::with_current_heap(|heap| integrity::named_store_refusal(heap, object, &name));
-            if let Some(message) = refusal {
-                throw_native_arm!(self, body, stack, pc, next - size, message);
-            }
             zun_gc::with_current_heap_mut(|heap| {
                 if heap.dynamic_get_function(object, &name).is_none() {
                     heap.dynamic_remove(object, &name);
@@ -986,105 +1000,30 @@ impl Interp<'_> {
             }
             // An accessor property invokes its setter; a data property
             // writes the value slot (rejected silently if non-writable).
-            let setter = zun_gc::with_current_heap(|heap| {
-                if heap.dynamic_is_accessor(object, &name) {
-                    heap.dynamic_accessor_setter(object, &name)
-                } else {
-                    None
+            match self.store_beyond_own_table(object, &name, &value) {
+                Ok(StoreTaken::Yes) => {}
+                Ok(StoreTaken::GetterOnly) => {
+                    throw_native_arm!(self, body, stack, pc, next - size, getter_only(&name));
                 }
-            });
-            let is_accessor =
-                zun_gc::with_current_heap(|heap| heap.dynamic_is_accessor(object, &name));
-            if is_accessor {
-                if let Some(setter) = setter {
-                    match self.invoke_function_value(
-                        setter,
-                        self.with_this_arg(setter, object, vec![Value::Any(any)]),
-                    ) {
-                        Ok(_) => {}
-                        Err(RunError::Thrown(exception)) => {
-                            if self.route_exception(body, stack, pc, next - size, &exception) {
-                                return Ok(ArmFlow::Continue);
-                            }
-                            return Err(RunError::Thrown(exception));
-                        }
-                        Err(error) => return Err(error),
+                Ok(StoreTaken::No) => zun_gc::with_current_heap_mut(|heap| {
+                    if heap.array_len(object).is_some() {
+                        heap.ensure_dynamic_entry(object);
+                    } else if Self::is_typed_instance(heap, object) {
+                        heap.ensure_instance_bag(object);
+                    } else if !heap.is_dynamic_object(object) {
+                        // A Map, Set, RegExp, typed array ...: the write
+                        // becomes an own expando property.
+                        heap.ensure_dynamic_entry(object);
                     }
-                }
-            } else {
-                // A typed class instance: a declared field takes the
-                // value in place; any other name becomes an expando.
-                let typed_instance = zun_gc::with_current_heap(|heap| {
-                    (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
-                        && heap.array_len(object).is_none()
-                        && object.has_typed_layout()
-                });
-                let handled = typed_instance && self.instance_member_set(object, &name, &value);
-                // A declared `set <name>` accessor takes the write, as the read
-                // path resolves `get <name>`; it must never be shadowed by an expando.
-                let handled = if typed_instance && !handled {
-                    match self.instance_member_setter_call(object, &name, &value) {
-                        Ok(ran) => ran,
-                        Err(RunError::Thrown(exception)) => {
-                            if self.route_exception(body, stack, pc, next - size, &exception) {
-                                return Ok(ArmFlow::Continue);
-                            }
-                            return Err(RunError::Thrown(exception));
-                        }
-                        Err(error) => return Err(error),
+                    heap.dynamic_assign(object, name, any);
+                }),
+                Err(RunError::Thrown(exception)) => {
+                    if self.route_exception(body, stack, pc, next - size, &exception) {
+                        return Ok(ArmFlow::Continue);
                     }
-                } else {
-                    handled
-                };
-                // An accessor defined on the class prototype chain
-                // (`Object.defineProperty(C.prototype, ...)`) takes the write.
-                let proto_accessor = if typed_instance && !handled {
-                    self.proto_chain_accessor_setter(object, &name)
-                } else if !handled {
-                    // A native-backed subclass instance inherits the setters
-                    // its class declares, and an ordinary object the setters
-                    // on its prototype chain (an instance of a run-time class).
-                    Self::native_chain_accessor_setter(object, &name)
-                        .or_else(|| Self::dynamic_chain_accessor_setter(object, &name))
-                } else {
-                    None
-                };
-                if let Some(None) = proto_accessor {
-                    let message = format!(
-                        "TypeError: Cannot set property {name} of #<Object> which has only a getter"
-                    );
-                    throw_native_arm!(self, body, stack, pc, next - size, message);
+                    return Err(RunError::Thrown(exception));
                 }
-                if let Some(setter) = proto_accessor {
-                    if let Some(setter) = setter {
-                        match self.invoke_function_value(
-                            setter,
-                            self.with_this_arg(setter, object, vec![Value::Any(any)]),
-                        ) {
-                            Ok(_) => {}
-                            Err(RunError::Thrown(exception)) => {
-                                if self.route_exception(body, stack, pc, next - size, &exception) {
-                                    return Ok(ArmFlow::Continue);
-                                }
-                                return Err(RunError::Thrown(exception));
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                } else if !handled {
-                    zun_gc::with_current_heap_mut(|heap| {
-                        if heap.array_len(object).is_some() {
-                            heap.ensure_dynamic_entry(object);
-                        } else if typed_instance {
-                            heap.ensure_instance_bag(object);
-                        } else if !heap.is_dynamic_object(object) {
-                            // A Map, Set, RegExp, typed array ...: the write
-                            // becomes an own expando property.
-                            heap.ensure_dynamic_entry(object);
-                        }
-                        heap.dynamic_assign(object, name, any);
-                    });
-                }
+                Err(error) => return Err(error),
             }
             push(stack, value);
         }
@@ -2020,6 +1959,25 @@ impl Interp<'_> {
                 throw_native_arm!(self, body, stack, pc, next - size, message);
             }
         }
+        if let Value::Str(name) = &key {
+            match self.store_beyond_own_table(object, name, &value) {
+                Ok(StoreTaken::Yes) => {
+                    push(stack, value);
+                    return Ok(ArmFlow::Next);
+                }
+                Ok(StoreTaken::GetterOnly) => {
+                    throw_native_arm!(self, body, stack, pc, next - size, getter_only(name));
+                }
+                Ok(StoreTaken::No) => {}
+                Err(RunError::Thrown(exception)) => {
+                    if self.route_exception(body, stack, pc, next - size, &exception) {
+                        return Ok(ArmFlow::Continue);
+                    }
+                    return Err(RunError::Thrown(exception));
+                }
+                Err(error) => return Err(error),
+            }
+        }
         // A symbol-keyed accessor with a setter runs it instead of storing.
         if let Value::Any(key_any) = &key {
             if let Some(setter) = key_any
@@ -2102,28 +2060,12 @@ impl Interp<'_> {
                         && object.has_typed_layout()
                 }) =>
             {
-                // A typed class instance: a declared field takes the
-                // value in place; any other name becomes an expando.
-                let setter_ran = if self.instance_member_set(object, key, &value) {
-                    true
-                } else {
-                    match self.instance_member_setter_call(object, key, &value) {
-                        Ok(ran) => ran,
-                        Err(RunError::Thrown(exception)) => {
-                            if self.route_exception(body, stack, pc, next - size, &exception) {
-                                return Ok(ArmFlow::Continue);
-                            }
-                            return Err(RunError::Thrown(exception));
-                        }
-                        Err(error) => return Err(error),
-                    }
-                };
-                if !setter_ran {
-                    zun_gc::with_current_heap_mut(|heap| {
-                        heap.ensure_instance_bag(object);
-                        heap.dynamic_set(object, key.as_ref().to_owned(), any);
-                    });
-                }
+                // A typed class instance: any name it does not declare
+                // becomes an expando.
+                zun_gc::with_current_heap_mut(|heap| {
+                    heap.ensure_instance_bag(object);
+                    heap.dynamic_set(object, key.as_ref().to_owned(), any);
+                });
             }
             Value::Str(key) => {
                 zun_gc::with_current_heap_mut(|heap| {
@@ -2188,6 +2130,87 @@ impl Interp<'_> {
         }
         push(stack, value);
         Ok(ArmFlow::Next)
+    }
+}
+
+/// Where an assignment went, short of an own data property.
+pub(crate) enum StoreTaken {
+    /// A declared field took the value, or a setter ran.
+    Yes,
+    /// The property is an inherited accessor with no setter.
+    GetterOnly,
+    /// Nothing claims the name: it becomes an own property.
+    No,
+}
+
+fn getter_only(name: &str) -> String {
+    format!("TypeError: Cannot set property {name} of #<Object> which has only a getter")
+}
+
+impl Interp<'_> {
+    /// Whether `object` keeps declared fields in the fixed layout of its class.
+    fn is_typed_instance(heap: &zun_gc::Heap, object: zun_gc::Obj) -> bool {
+        (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))
+            && heap.array_len(object).is_none()
+            && object.has_typed_layout()
+    }
+
+    /// The part of `object[name] = value` that comes before an own data
+    /// property: an own accessor, a declared field, a declared setter, or an
+    /// accessor found on the prototype chain.
+    pub(crate) fn store_beyond_own_table(
+        &mut self,
+        object: zun_gc::Obj,
+        name: &str,
+        value: &Value,
+    ) -> Result<StoreTaken, RunError> {
+        let (own_accessor, typed_instance) = zun_gc::with_current_heap(|heap| {
+            (
+                heap.dynamic_is_accessor(object, name)
+                    .then(|| heap.dynamic_accessor_setter(object, name)),
+                Self::is_typed_instance(heap, object),
+            )
+        });
+        let setter = match own_accessor {
+            // Without a setter the write is dropped.
+            Some(None) => return Ok(StoreTaken::Yes),
+            Some(setter) => setter,
+            None => {
+                // A declared `set <name>` accessor takes the write, as the read
+                // path resolves `get <name>`; it must never be shadowed by an
+                // expando.
+                if typed_instance
+                    && (self.instance_member_set(object, name, value)
+                        || self.instance_member_setter_call(object, name, value)?)
+                {
+                    return Ok(StoreTaken::Yes);
+                }
+                // An accessor defined on the class prototype chain
+                // (`Object.defineProperty(C.prototype, ...)`), one a
+                // native-backed subclass declares, or one on the prototype chain
+                // of an ordinary object (an instance of a run-time class).
+                let inherited = if typed_instance {
+                    self.proto_chain_accessor_setter(object, name)
+                } else {
+                    Self::native_chain_accessor_setter(object, name)
+                        .or_else(|| Self::dynamic_chain_accessor_setter(object, name))
+                };
+                match inherited {
+                    None => return Ok(StoreTaken::No),
+                    Some(None) => return Ok(StoreTaken::GetterOnly),
+                    Some(setter) => setter,
+                }
+            }
+        };
+        if let Some(setter) = setter {
+            let argument = match value {
+                Value::Function(_) => value.clone(),
+                other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap))
+                    .map_or_else(|| value.clone(), Value::Any),
+            };
+            self.invoke_function_value(setter, self.with_this_arg(setter, object, vec![argument]))?;
+        }
+        Ok(StoreTaken::Yes)
     }
 }
 

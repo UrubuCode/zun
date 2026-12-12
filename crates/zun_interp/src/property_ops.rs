@@ -1574,7 +1574,7 @@ impl Interp<'_> {
                 if heap.dynamic_is_accessor(current, name) {
                     return Err(Some(heap.dynamic_accessor_setter(current, name)));
                 }
-                if heap.dynamic_has(current, name) {
+                if heap.dynamic_has_own(current, name) {
                     return Err(None);
                 }
                 let Some(link) = heap.dynamic_prototype(current) else {
@@ -2629,6 +2629,12 @@ impl Interp<'_> {
                         configurable,
                     )
                 } else {
+                    // A function is held beside the value, and defining the value
+                    // drops it: a descriptor that names no value keeps it.
+                    let function = match desc.value {
+                        None => desc.value_fn.or_else(|| heap.dynamic_get_function(obj, name)),
+                        Some(_) => desc.value_fn,
+                    };
                     let ok = heap.dynamic_force_define_data(
                         obj,
                         name.to_owned(),
@@ -2637,9 +2643,7 @@ impl Interp<'_> {
                         enumerable,
                         configurable,
                     );
-                    // Redefining a method: the new function value replaces the
-                    // old one in the function side table.
-                    if let (true, Some(function)) = (ok, desc.value_fn) {
+                    if let (true, Some(function)) = (ok, function) {
                         heap.dynamic_set_function(obj, name.to_owned(), function);
                     }
                     ok

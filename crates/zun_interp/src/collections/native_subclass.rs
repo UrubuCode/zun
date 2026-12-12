@@ -135,7 +135,7 @@ impl<'a> Interp<'a> {
         name: &str,
     ) -> Option<Option<zun_core::FunctionHandle>> {
         zun_gc::with_current_heap(|heap| {
-            if !is_native_carrier_value(heap, object) || heap.dynamic_has(object, name) {
+            if !is_native_carrier_value(heap, object) || heap.dynamic_has_own(object, name) {
                 return None;
             }
             let mut holder = heap.dynamic_prototype(object)?.as_object()?;
@@ -144,7 +144,7 @@ impl<'a> Interp<'a> {
                 if heap.dynamic_is_accessor(current, name) {
                     return Some(heap.dynamic_accessor_setter(current, name));
                 }
-                if heap.dynamic_has(current, name) {
+                if heap.dynamic_has_own(current, name) {
                     return None;
                 }
                 holder = heap.dynamic_prototype(current)?.as_object()?;
