@@ -155,6 +155,9 @@ pub(super) fn convert_expression(
             if let Some(target) = runtime_new_target(span(meta.span)) {
                 return Ok(target);
             }
+            if let Some(target) = function_new_target() {
+                return Ok(target);
+            }
             // The identifier text is `new.target`; the checker resolves it.
             Ok(Expr::Ident(Name {
                 span: span(meta.span),

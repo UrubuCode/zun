@@ -118,6 +118,7 @@ impl Drop for FrameGuard {
             THIS_ALIAS.with(|stack| {
                 stack.borrow_mut().pop();
             });
+            NEW_TARGET.with(|stack| stack.borrow_mut().pop());
             RUNTIME_SUPER.with(|stack| {
                 stack.borrow_mut().pop();
             });
@@ -149,6 +150,7 @@ pub(super) fn enter_function(
         let home = NEXT_RUNTIME_SUPER.with(std::cell::Cell::take);
         THIS_ALIAS.with(|stack| stack.borrow_mut().push(alias));
         RUNTIME_SUPER.with(|stack| stack.borrow_mut().push(home));
+        NEW_TARGET.with(|stack| stack.borrow_mut().push(false));
     }
     FrameGuard {
         scope: true,
@@ -162,6 +164,7 @@ pub(super) fn enter_function(
 pub(super) fn enter_member_frames(alias: Option<Name>, home: Option<RuntimeSuper>) -> FrameGuard {
     THIS_ALIAS.with(|stack| stack.borrow_mut().push(alias.map(|name| (name, false))));
     RUNTIME_SUPER.with(|stack| stack.borrow_mut().push(home));
+    NEW_TARGET.with(|stack| stack.borrow_mut().push(false));
     FrameGuard {
         scope: false,
         frames: true,
@@ -360,6 +363,44 @@ pub(super) fn runtime_super_member_read(key: Expr, span: Span) -> Option<Expr> {
         ],
         span,
     })
+}
+
+thread_local! {
+    /// For each function being converted (arrows share their enclosing one's
+    /// entry), whether it keeps its `new.target` in [`NEW_TARGET_LOCAL`].
+    static NEW_TARGET: std::cell::RefCell<Vec<bool>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+const NEW_TARGET_LOCAL: &str = "__zunNewTargetValue";
+
+/// If the ordinary function at `at`, being converted, mentions `new.target`,
+/// the statement that keeps what it was constructed with. It has to run first:
+/// the runtime hands the value over to the function it just entered.
+pub(super) fn keep_new_target(source: &str, at: Span) -> Option<Stmt> {
+    let text = source.get(at.start as usize..at.end as usize)?;
+    if !text.contains("new.target") {
+        return None;
+    }
+    NEW_TARGET.with(|stack| {
+        if let Some(top) = stack.borrow_mut().last_mut() {
+            *top = true;
+        }
+    });
+    let span = Span::new(at.start, at.start);
+    Some(Stmt::Let {
+        name: crate::ast::synthetic_ident(NEW_TARGET_LOCAL),
+        ty: None,
+        init: helper_call("__zunTakeNewTarget", Vec::new(), span),
+        span,
+    })
+}
+
+/// `new.target` inside an ordinary function (or an arrow in one).
+pub(super) fn function_new_target() -> Option<Expr> {
+    NEW_TARGET
+        .with(|stack| stack.borrow().last().copied().unwrap_or(false))
+        .then(|| ident(NEW_TARGET_LOCAL))
 }
 
 /// `new.target` inside a run-time class constructor.

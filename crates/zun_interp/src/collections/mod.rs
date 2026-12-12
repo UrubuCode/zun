@@ -838,6 +838,7 @@ impl<'a> Interp<'a> {
             "objectHasOwn" => self.col_object_descriptor(name, args),
             "objectProtoCall" => self.object_proto_call(args),
             "indirectEval" => self.indirect_eval(args),
+            "takeNewTarget" => Ok(self.take_new_target()),
             "replacedMethod" => {
                 if let Some(Value::Str(name)) = args.first() {
                     self.replaced_methods.insert(name.to_string());

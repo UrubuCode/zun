@@ -769,6 +769,30 @@ impl<'a> Interp<'a> {
         true
     }
 
+    /// Leave `target` for the function about to be entered. It is kept where
+    /// the collector relocates it, and addressed by call depth: a function that
+    /// does not read `new.target` must not leave it for one it calls.
+    fn set_new_target(&mut self, target: zun_core::FunctionHandle) {
+        self.constructing_at = Some(self.call_stack.len());
+        zun_gc::with_current_heap_mut(|heap| {
+            let statics = heap.statics_object();
+            heap.dynamic_set_function(statics, "__newTarget", target);
+        });
+    }
+
+    /// `new.target` of the function just entered.
+    pub(crate) fn take_new_target(&mut self) -> Value {
+        let depth = self.call_stack.len();
+        if self.constructing_at.take().map(|at| at + 1) != Some(depth) {
+            return Value::Void;
+        }
+        zun_gc::with_current_heap_mut(|heap| {
+            let statics = heap.statics_object();
+            heap.dynamic_get_function(statics, "__newTarget")
+        })
+        .map_or(Value::Void, Value::Function)
+    }
+
     pub(super) fn construct_ordinary_function(
         &mut self,
         handle: zun_core::FunctionHandle,
@@ -803,7 +827,10 @@ impl<'a> Interp<'a> {
             }
         }
         let call_args = self.with_this_arg(handle, fresh.get(), values);
-        let result = self.invoke_function_value(handle, call_args)?;
+        self.set_new_target(proto_source);
+        let result = self.invoke_function_value(handle, call_args);
+        self.constructing_at = None;
+        let result = result?;
         // `[[Construct]]`: "if Type(result) is Object, return result" -- and a
         // *function* is an Object, so `function Maker() { return Point }` with
         // `new Maker()` answers `Point`, not the fresh instance. Only

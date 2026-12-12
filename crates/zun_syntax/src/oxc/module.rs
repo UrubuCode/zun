@@ -232,7 +232,8 @@ pub(super) fn convert_top_level_function(
     let function_span = span(function.span);
     let _scope = enter_function(&function.params, Some(body), function.span, false);
     let mut params = Vec::with_capacity(function.params.items.len());
-    let mut prologue = Vec::new();
+    let mut prologue: Vec<Stmt> =
+        keep_new_target(source, span(function.span)).into_iter().collect();
     for parameter in &function.params.items {
         params.push(
             convert_formal_param(source, parameter, &mut prologue).map_err(|error| vec![error])?,

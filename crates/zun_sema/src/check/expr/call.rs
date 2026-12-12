@@ -17,6 +17,16 @@ impl Checker<'_> {
         if name == "eval" && cx.lookup("eval").is_none() && self.by_name.contains_key("eval") {
             self.codegen_sites.push((span.start, span.end));
         }
+        // What the function was constructed with (see `keep_new_target`).
+        if name == "__zunTakeNewTarget" {
+            if let Some((id, _)) = zun_natives::resolve("hostHooks", "takeNewTarget") {
+                return hir::Expr {
+                    kind: hir::ExprKind::CallBuiltin { id, args: Vec::new() },
+                    ty: Ty::Any,
+                    span,
+                };
+            }
+        }
         // AST-phase interceptors (name-based sugar and spread lowering).
         if let Some(e) = self.try_call_name_sugar(cx, callee, &name, args, span) {
             return e;
