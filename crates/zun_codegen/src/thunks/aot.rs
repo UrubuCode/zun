@@ -187,6 +187,15 @@ pub extern "C" fn zun_jit_math_atan2(left: f64, right: f64) -> f64 {
 pub extern "C" fn zun_jit_math_hypot(left: f64, right: f64) -> f64 {
     left.hypot(right)
 }
+/// `Math.random()`: a float in `[0, 1)`.
+///
+/// Calls Tier 0's generator rather than drawing from a second one, so the two
+/// tiers share one per-thread stream and the source of randomness has exactly
+/// one definition (`zun_natives::js_random`). It reads a thread-local counter
+/// and no managed memory, so it belongs here.
+pub extern "C" fn zun_jit_math_random() -> f64 {
+    zun_natives::js_random()
+}
 pub extern "C" fn zun_jit_math_fmod(left: f64, right: f64) -> f64 {
     // JS `%` remainder (truncated), matching the Tier 0 `a % b`: C `fmod`
     // semantics, including `fmod(finite, ±inf) == finite` and NaN for a zero or
@@ -243,6 +252,27 @@ mod tests {
             before_tests.matches(needle).count(),
             1,
             "a thunk in aot.rs touches the managed heap, which an AOT executable does not have"
+        );
+    }
+
+    /// There is one source of randomness in the engine, and Tier 1 calls it. A
+    /// thunk of its own -- a time-seeded or hand-rolled generator -- would make
+    /// the two tiers draw from separate streams, and substituting a weaker source
+    /// is a standing project rule rather than a preference. So the body is pinned.
+    #[test]
+    fn the_random_thunk_calls_the_one_generator() {
+        let source = include_str!("aot.rs");
+        let body = source
+            .split("pub extern \"C\" fn zun_jit_math_random() -> f64 {")
+            .nth(1)
+            .expect("the thunk is defined")
+            .split('}')
+            .next()
+            .expect("the thunk has a body");
+        assert_eq!(
+            body.trim(),
+            "zun_natives::js_random()",
+            "zun_jit_math_random must call the one generator, not reimplement it"
         );
     }
 }

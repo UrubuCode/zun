@@ -806,6 +806,7 @@ impl Jit {
         builder.symbol("zun_jit_math_pow", zun_jit_math_pow as *const u8);
         builder.symbol("zun_jit_math_atan2", zun_jit_math_atan2 as *const u8);
         builder.symbol("zun_jit_math_hypot", zun_jit_math_hypot as *const u8);
+        builder.symbol("zun_jit_math_random", zun_jit_math_random as *const u8);
         builder.symbol("zun_jit_math_fmod", zun_jit_math_fmod as *const u8);
         builder.symbol("zun_jit_static_get", zun_jit_static_get as *const u8);
         builder.symbol("zun_jit_static_set", zun_jit_static_set as *const u8);

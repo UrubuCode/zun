@@ -70,7 +70,11 @@ pub fn js_max(a: f64, b: f64) -> f64 {
 
 /// `Math.random()`: a uniform value in `[0, 1)` from a per-thread xorshift64*
 /// generator seeded from the clock (not cryptographic, like the specification).
-fn next_random() -> f64 {
+///
+/// The engine's only source of randomness. Tier 1 does not reimplement it:
+/// `zun_jit_math_random` calls this function, so both tiers draw from the same
+/// per-thread stream and the generator stays defined in exactly one place.
+pub fn js_random() -> f64 {
     use std::cell::Cell;
     thread_local! {
         static STATE: Cell<u64> = const { Cell::new(0) };
@@ -148,7 +152,7 @@ pub fn apply_math(name: &str, values: &[f64]) -> Option<f64> {
         _ => {}
     }
     match name {
-        "random" => return Some(next_random()),
+        "random" => return Some(js_random()),
         "f16round" => return Some(f16_round(values.first().copied().unwrap_or(f64::NAN))),
         _ => {}
     }
@@ -721,5 +725,5 @@ pub(crate) fn random_late(
     _: &[NativeArg],
     _: &mut dyn Sink,
 ) -> Result<NativeValue, NativeError> {
-    Ok(NativeValue::Float(next_random()))
+    Ok(NativeValue::Float(js_random()))
 }

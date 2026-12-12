@@ -456,6 +456,17 @@ fn builtin_desc_scalar(name: Option<&str>) -> Option<BuiltinDesc> {
             JitKind::Num(NumKind::F64),
             types::F64,
         ),
+        // `Math.random()`: the one descriptor row of arity 0. Without it the call
+        // reached Tier 1 only through the generic bridge, whose result is an `any`
+        // whatever the native declares, so `a += Math.random()` refused its loop.
+        // The declared argument type is unused at arity 0.
+        Some("randomNumber") => (
+            "zun_jit_math_random",
+            0,
+            types::F64,
+            JitKind::Num(NumKind::F64),
+            types::F64,
+        ),
         Some("isFinite") => (
             "zun_jit_number_is_finite",
             1,
@@ -1012,6 +1023,7 @@ declare_hand_lowerings! {
     "arrayIteratorNew" => ArrayIteratorNew,
     "arrayIteratorDone" => ArrayIteratorDone,
     "arrayIteratorNext" => ArrayIteratorNext,
+    "numberCoerceStrict" => NumberCoerceStrict,
 }
 
 /// The lowering shape of the builtin a `CallBuiltin` names, or `None` when it has
