@@ -3344,3 +3344,32 @@ that read a reference or `any` local -- 1.5x at the floor, under 1% of a median
 41x row -- while 171 loops are still refused and a refused loop costs ~210 ns per
 iteration. Recorded so it is not rediscovered, and so the invariant's violation is
 written down next to its cost.
+
+## Two regex divergences from node, observed not yet attributed
+
+Both reproduce at `684a47fe` against node 24, verified side by side:
+
+```
+new RegExp("").source        zun ""                            node "(?:)"
+"x\u{1F600}y".match(/./g)    zun ["x","😀","","y"]              node ["x","\ud83d","\ude00","y"]
+```
+
+The second is the interesting one. Without the `u` flag, `.` matches a single
+UTF-16 code unit, so node yields the two surrogate halves as separate matches.
+Zun yields the astral character whole **and then an empty string**, so the match
+count is right by accident while two of the four elements are wrong. The empty
+piece suggests the surrogate halves are matched individually and then re-paired
+somewhere above the matcher, leaving a zero-width match behind.
+
+`tests/regex/regexp-object-protocols.ts:60` already asserts `(?:)` for the first
+one, but that fixture dies earlier on
+`Object.getOwnPropertyDescriptor(...).get` being undefined, so the assertion is
+never reached and the conformance counts do not see either of these.
+
+Surfaced while gating `684a47fe` (the regex engine sharing). **Believed
+pre-existing but not proved:** both are outside the lines that commit changed --
+it converts a per-match clone into a borrow and shares what is a pure function of
+`(source, flags)` -- and the strict per-fixture conformance set was identical
+before and after. Proving it needs a release build at `5fa260ce`, which was not
+spent. The astral path is the one that touches the `fallback` twin machinery
+`684a47fe` moved, so it is the one to check first if that belief turns out wrong.
