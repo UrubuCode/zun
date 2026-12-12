@@ -7,7 +7,13 @@ pub(super) fn param_default(
     parameter: &oxc_ast::ast::FormalParameter<'_>,
 ) -> Result<Option<Box<Expr>>, String> {
     if let Some(initializer) = parameter.initializer.as_ref() {
-        return Ok(Some(Box::new(convert_expression(source, initializer)?)));
+        let default = convert_expression(source, initializer)?;
+        return Ok(Some(Box::new(match &parameter.pattern {
+            BindingPattern::BindingIdentifier(id) => {
+                named_value(default, Span::new(id.span.start, id.span.end))
+            }
+            _ => default,
+        })));
     }
     if parameter.optional {
         let at = Span::new(parameter.span.start, parameter.span.end);

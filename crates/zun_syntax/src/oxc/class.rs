@@ -517,9 +517,10 @@ fn convert_field(
         // `undefined` (`void 0`), so the implicit
         // constructor always has a value for every slot.
         initializer: Some(Box::new(match property.value.as_ref() {
-            Some(expression) => {
-                convert_expression(source, expression).map_err(|error| vec![error])?
-            }
+            Some(expression) => named_value(
+                convert_expression(source, expression).map_err(|error| vec![error])?,
+                field_span,
+            ),
             None => Expr::Unary {
                 op: crate::ast::UnaryOp::Void,
                 operand: Box::new(Expr::Number {

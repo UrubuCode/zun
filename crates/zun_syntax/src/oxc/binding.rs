@@ -97,6 +97,17 @@ pub(super) fn convert_binding_pattern(
     }
 }
 
+/// NamedEvaluation: an anonymous function or arrow takes the name of the
+/// binding, property or field it is the value of.
+pub(super) fn named_value(mut value: Expr, name: Span) -> Expr {
+    if let Expr::Function(function) = &mut value {
+        if function.written_name.is_none() && name.start < crate::ast::SYNTHETIC_NAME_BASE {
+            function.written_name = Some(Name { span: name });
+        }
+    }
+    value
+}
+
 /// Split a binding pattern that may carry a top-level default (`x = 1`,
 /// `{a} = obj`) into its inner pattern and optional default expression.
 pub(super) fn split_assignment(
@@ -104,10 +115,14 @@ pub(super) fn split_assignment(
     pattern: &BindingPattern<'_>,
 ) -> Result<(crate::ast::Pattern, Option<Expr>), String> {
     match pattern {
-        BindingPattern::AssignmentPattern(assignment) => Ok((
-            convert_binding_pattern(source, &assignment.left)?,
-            Some(convert_expression(source, &assignment.right)?),
-        )),
+        BindingPattern::AssignmentPattern(assignment) => {
+            let target = convert_binding_pattern(source, &assignment.left)?;
+            let mut default = convert_expression(source, &assignment.right)?;
+            if let crate::ast::Pattern::Ident { name, .. } = &target {
+                default = named_value(default, name.span);
+            }
+            Ok((target, Some(default)))
+        }
         other => Ok((convert_binding_pattern(source, other)?, None)),
     }
 }
@@ -202,7 +217,7 @@ pub(super) fn convert_declarator(
                 span: span(identifier.span),
             },
             ty: convert_type_annotation(source, declarator.type_annotation.as_deref())?,
-            init,
+            init: named_value(init, span(identifier.span)),
             span: span(declarator.span),
         }),
         other => Ok(Stmt::Destructure {

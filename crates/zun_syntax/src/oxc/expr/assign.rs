@@ -84,7 +84,7 @@ fn convert_compound_fast_path(
                 lhs: Box::new(Expr::Ident(name)),
                 rhs: Box::new(Expr::Assign {
                     target: name,
-                    value: Box::new(rhs),
+                    value: Box::new(named_value(rhs, name.span)),
                     span: whole,
                 }),
                 span: whole,
@@ -185,7 +185,7 @@ fn store_assignment_value(
             target: Name {
                 span: span(identifier.span),
             },
-            value,
+            value: Box::new(named_value(*value, span(identifier.span))),
             span: span(assignment.span),
         }),
         AssignmentTarget::StaticMemberExpression(member) => Ok(Expr::FieldAssign {
