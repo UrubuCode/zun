@@ -88,11 +88,15 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        let own_source = &self.source[..self.source.len().min(self.prelude_start as usize)];
+        let over_intrinsics = own_source.contains("from \"zun:core\"");
         for c in &program.classes {
             let name = self.text(&c.name).to_string();
             let index = self.classes.len() as u32;
             let built_in = LOWERED_BY_NAME.contains(&name.as_str());
-            let of_prelude = c.span.start >= self.prelude_start;
+            // The standard library's own modules declare these names over the
+            // intrinsics they import.
+            let of_prelude = c.span.start >= self.prelude_start || over_intrinsics;
             if built_in && name != "Array" && c.scope.is_none() && !of_prelude && self.prelude_start != u32::MAX {
                 self.error(
                     c.name.span,

@@ -1,0 +1,36 @@
+//! `zun:core` `hostHooks` namespace: callbacks a library registers to see the
+//! failures no script code catches, as Node's `process` does.
+//!
+//! Serviced on the interpreter floor: the handlers live on the managed heap and
+//! the event loop calls them.
+
+use crate::{Effects, NativeFn, NativeTy::*};
+
+unavailable_stub!(unavailable, "hostHooks intrinsic requires an interpreter heap");
+
+const fn hook(name: &'static str) -> NativeFn {
+    NativeFn {
+        name,
+        params: &[Opaque],
+        ret: Opaque,
+        effects: Effects::DEFAULT,
+        imp: unavailable,
+    }
+}
+
+/// Appended last in [`crate::MODULES`] so every existing dispatch id stays
+/// stable.
+pub const MODULE: crate::Module = crate::Module {
+    name: "hostHooks",
+    functions: &[
+        // `onUncaughtException(handler)`: `handler(error)` runs when an
+        // exception escapes the main script or a macrotask. Answering `true`
+        // keeps the program running; anything else ends it as without a
+        // handler. `undefined` removes the handler.
+        hook("onUncaughtException"),
+        // `onUnhandledRejection(handler)`: `handler(reason, promise)` runs for
+        // each promise still rejected without a handler once the microtasks
+        // have drained; `true` means handled.
+        hook("onUnhandledRejection"),
+    ],
+};

@@ -408,9 +408,12 @@ impl Interp<'_> {
             "Function" => {
                 // `Function.prototype.toString`. A built-in constructor value
                 // (`Object`, `Date`) reads as its native-function text; any
-                // other function keeps the generic object text, since no source
-                // text is retained for it.
+                // other function answers the text it was written as.
                 if name == "toString" {
+                    if let Some(handle) = crate::collections::callback_handle(&recv) {
+                        let text = self.native_function_text(&Value::Function(handle));
+                        return Ok(Value::Str(text.unwrap_or_default().into()));
+                    }
                     if let Some(text) = self.native_function_text(&recv) {
                         return Ok(Value::Str(text.into()));
                     }

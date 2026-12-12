@@ -84,6 +84,17 @@ const HEADER_LEN: usize = 56;
 const TRAILER_MAGIC: [u8; 4] = *b"ZFLG";
 const FLAG_REQUIRES_CODEGEN: u32 = 1;
 
+/// `pc` of a point that gives the span of a whole function (or class, see
+/// [`CLASS_SPAN_FLAG`]) in the program's source text.
+pub const WHOLE_SPAN_PC: u32 = u32::MAX;
+
+/// Set on the `method_rid` of a [`WHOLE_SPAN_PC`] point about a class: the rest
+/// is its `TypeDef` rid.
+pub const CLASS_SPAN_FLAG: u32 = 0x8000_0000;
+
+/// What the string-heap entry holding the program's source text starts with.
+pub const SOURCE_TEXT_PREFIX: &str = "\u{1}source\u{1}";
+
 /// A source mapping for one instruction boundary in one method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SequencePoint {
@@ -163,6 +174,23 @@ impl Module {
         }
     }
 
+    /// The program's source text, if the compiler recorded it.
+    pub fn source_text(&self) -> Option<&str> {
+        if !self.sequence_points.iter().any(|point| point.pc == WHOLE_SPAN_PC) {
+            return None;
+        }
+        let mut offset = 0;
+        let length = self.strings.as_bytes().len();
+        while offset < length {
+            let text = self.strings.get(zun_metadata::StringIndex(offset as u32));
+            if let Some(source) = text.strip_prefix(SOURCE_TEXT_PREFIX) {
+                return Some(source);
+            }
+            offset = self.strings.next_offset(offset);
+        }
+        None
+    }
+
     /// Resolve the source span covering a method program counter.
     ///
     /// Sequence points are emitted in lowering order. The last point at or
@@ -171,6 +199,7 @@ impl Module {
         self.sequence_points
             .iter()
             .filter(|point| point.method_rid == method_rid && point.pc <= pc)
+            .filter(|point| point.pc != WHOLE_SPAN_PC)
             .max_by_key(|point| point.pc)
             .map(|point| (point.source_start, point.source_end))
     }

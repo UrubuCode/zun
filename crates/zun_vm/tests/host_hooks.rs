@@ -1,0 +1,70 @@
+//! `hostHooks` from `zun:core`: a library sees the exceptions and rejections
+//! no script code catches, and decides whether the program goes on.
+
+use zun_interp::CaptureOutput;
+
+/// The printed lines, and whether the run ended with an error.
+fn run_source(src: &str) -> (Vec<String>, bool) {
+    let src = &zun_prelude::with_prelude(src);
+    let mut diags = Vec::new();
+    let ast = zun_syntax::oxc::parse_subset(src, true).expect("parses");
+    let hir = zun_sema::check(src, &ast, &mut diags);
+    assert!(diags.is_empty(), "sema errors: {diags:?}");
+    let mut out = CaptureOutput::default();
+    let failed = zun_vm::execute_with(&zun_ilgen::lower(&hir).write(), &mut out).is_err();
+    (out.lines, failed)
+}
+
+#[test]
+fn a_handled_exception_lets_the_program_go_on() {
+    let (lines, failed) = run_source(
+        r#"import { hostHooks } from "zun:core";
+        hostHooks.onUncaughtException((e: any) => { console.log("saw", e.name, e.message); return true; });
+        let ticks = 0;
+        const id: any = setInterval(() => { ticks++; if (ticks === 2) clearInterval(id); throw new RangeError("tick" + ticks); }, 1);
+        queueMicrotask(() => { throw new Error("micro"); });
+        setTimeout(() => { (undefined as any).x; }, 10);
+        setTimeout(() => console.log("end"), 20);
+        throw new Error("top");"#,
+    );
+    assert_eq!(
+        lines,
+        [
+            "saw Error top",
+            "saw Error micro",
+            "saw RangeError tick1",
+            "saw RangeError tick2",
+            "saw TypeError Cannot read properties of undefined (reading 'x')",
+            "end",
+        ]
+    );
+    assert!(!failed);
+}
+
+#[test]
+fn an_unhandled_exception_still_ends_the_program() {
+    for answer in ["false", "undefined", "(() => { throw new TypeError('in hook'); })()"] {
+        let (lines, failed) = run_source(&format!(
+            r#"import {{ hostHooks }} from "zun:core";
+            hostHooks.onUncaughtException((e: any) => {{ console.log("saw", e.message); return {answer}; }});
+            setTimeout(() => console.log("never"), 1);
+            throw new Error("top");"#
+        ));
+        assert_eq!(lines, ["saw top"], "{answer}");
+        assert!(failed, "{answer}");
+    }
+}
+
+#[test]
+fn a_rejection_handler_sees_only_unhandled_rejections() {
+    let (lines, failed) = run_source(
+        r#"import { hostHooks } from "zun:core";
+        hostHooks.onUnhandledRejection((reason: any, promise: any) => { console.log(String(reason), promise instanceof Promise); return true; });
+        Promise.reject(new Error("early"));
+        Promise.reject(new Error("caught")).catch(() => {});
+        setTimeout(() => { Promise.reject("later"); }, 1);
+        setTimeout(() => console.log("end"), 5);"#,
+    );
+    assert_eq!(lines, ["Error: early true", "later true", "end"]);
+    assert!(!failed);
+}

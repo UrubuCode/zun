@@ -47,6 +47,7 @@ pub use collection_methods::{
     SET_OP_BOOL_HELPER, SET_OP_SET_HELPER,
 };
 mod brand;
+mod host_hooks;
 mod class_shape;
 mod shared_buffer;
 mod typed_array_any;
@@ -465,8 +466,9 @@ pub static MODULES: &[Module] = &[
     // Typed-array element reads that keep `undefined` (`<kind>ArrayGetAny`).
     // Appended last so every existing dispatch id stays stable.
     typed_array_any::MODULE,
-    // `Buffer` intrinsics that postdate the `nodeBuffer` group. Appended last so
-    // every existing dispatch id stays stable.
+    // Callbacks for failures no script catches. Appended last so every existing
+    // dispatch id stays stable.
+    host_hooks::MODULE,
 ];
 
 /// `print(value)` — the implicit builtin (no import). Id 0 by construction.
@@ -918,19 +920,25 @@ mod tests {
     }
 
     #[test]
-    fn typed_array_any_reads_are_the_last_group() {
-        // Every id before them is unchanged: the group is appended after the
-        // previous last one (`classShape`), and holds one read per element kind
-        // plus the index coercion.
-        let last = MODULES.last().expect("modules");
-        assert_eq!(last.name, "typedArrayAny");
-        assert_eq!(last.functions.len(), 12, "11 reads and `numberToIndex`");
-        let total: usize = MODULES.iter().map(|m| m.functions.len()).sum();
-        let (first, f) = resolve("typedArrayAny", last.functions[0].name).unwrap();
-        assert_eq!(first as usize, total - 12);
+    fn late_groups_are_appended_in_order() {
+        // Every id before a group is unchanged when the group lands: each one is
+        // appended after the previous last (`classShape`, then one read per
+        // element kind plus the index coercion, then the host hooks).
+        let [.., reads, hooks] = MODULES else {
+            panic!("modules");
+        };
+        assert_eq!((reads.name, hooks.name), ("typedArrayAny", "hostHooks"));
+        assert_eq!(reads.functions.len(), 12, "11 reads and `numberToIndex`");
+        let before: usize = MODULES.iter().map(|m| m.functions.len()).sum::<usize>()
+            - reads.functions.len()
+            - hooks.functions.len();
+        let (first, f) = resolve("typedArrayAny", reads.functions[0].name).unwrap();
+        assert_eq!(first as usize, before);
         assert_eq!(f.ret, NativeTy::Opaque);
         let (shape, _) = resolve("classShape", "dynamicBase").unwrap();
-        assert_eq!(shape as usize, total - 12 - 1);
+        assert_eq!(shape as usize, before - 1);
+        let (hook, _) = resolve("hostHooks", hooks.functions[0].name).unwrap();
+        assert_eq!(hook as usize, before + reads.functions.len());
     }
 
     #[test]

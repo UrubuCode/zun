@@ -81,6 +81,10 @@ impl Checker<'_> {
         let receiver_ast = receiver.clone();
         let mut receiver = self.check_expr(cx, receiver);
         let mname = self.text(method).to_string();
+        // `f.toString()` is the text of the function, as `String(f)` is.
+        if matches!(receiver.ty, Ty::Function(_)) && mname == "toString" && args.is_empty() {
+            return self.to_string_for_parse(receiver);
+        }
         // A function-valued field (`bump = () => ...`) is invoked through its
         // value, not through a method slot. One typed `any` goes through the
         // dynamic member call below, which passes the object as `this`.

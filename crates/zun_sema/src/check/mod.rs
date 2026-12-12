@@ -35,6 +35,8 @@ mod forward_captures;
 mod field_init_hoist;
 #[path = "../inferred_fields.rs"]
 mod inferred_fields;
+#[path = "../source_map.rs"]
+mod source_map;
 #[path = "../function_context.rs"]
 mod function_context;
 #[path = "../function_reflect.rs"]
@@ -274,6 +276,7 @@ fn check_once(
     }
     let mut checker = Checker {
         codegen_sites: Vec::new(),
+        closure_spans: Vec::new(),
         widened_lets: widened_lets.clone(),
         prelude_start: source.rfind(PRELUDE_MARK).map_or(u32::MAX, |at| at as u32),
         hidden_prelude_functions: HashMap::new(),
@@ -662,6 +665,7 @@ fn check_once(
         closures: std::mem::take(&mut checker.closures),
         regex_matchers: std::mem::take(&mut checker.regex_matchers),
         codegen_sites: std::mem::take(&mut checker.codegen_sites),
+        source_map: checker.source_map(program),
     };
     // A local bound to a typed-array element read is an `f64` slot unless a use
     // observes it (`undefined` vs `NaN`); this runs before specialization so the
@@ -769,6 +773,8 @@ struct Checker<'a> {
     /// declared, and as what.
     inferred_globals: HashMap<String, (u32, Ty)>,
     codegen_sites: Vec<(u32, u32)>,
+    /// Source span of each entry of `closures`.
+    closure_spans: Vec<Span>,
     source: &'a str,
     diagnostics: &'a mut Vec<Diagnostic>,
     signatures: Vec<Signature>,

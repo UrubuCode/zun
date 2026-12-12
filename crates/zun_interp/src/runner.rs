@@ -88,6 +88,7 @@ impl<'a> OwnedGeneratorSession<'a> {
             call_stack: Vec::new(),
             async_state: AsyncState::default(),
             type_rid_by_name: std::cell::OnceCell::new(),
+        source_spans: std::cell::OnceCell::new(),
             function_rid_by_name: std::cell::OnceCell::new(),
             instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
             instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -424,6 +425,7 @@ impl<'a> ResumableSession<'a> {
                 call_stack: Vec::new(),
                 async_state: AsyncState::default(),
                 type_rid_by_name: std::cell::OnceCell::new(),
+        source_spans: std::cell::OnceCell::new(),
                 function_rid_by_name: std::cell::OnceCell::new(),
                 instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
                 instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -578,6 +580,7 @@ pub(super) fn run_method_with(
         call_stack: Vec::new(),
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
+        source_spans: std::cell::OnceCell::new(),
         function_rid_by_name: std::cell::OnceCell::new(),
         instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -669,6 +672,7 @@ pub(crate) fn construct_class_loaded(
         call_stack: Vec::new(),
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
+        source_spans: std::cell::OnceCell::new(),
         function_rid_by_name: std::cell::OnceCell::new(),
         instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -741,6 +745,7 @@ pub(crate) fn bare_interp<'a>(
         call_stack: Vec::new(),
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
+        source_spans: std::cell::OnceCell::new(),
         function_rid_by_name: std::cell::OnceCell::new(),
         instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -897,8 +902,21 @@ impl Interp<'_> {
                     }
                     return Ok(value);
                 }
-                ExecutionOutcome::Thrown(value) => return Err(RunError::Thrown(value)),
-                ExecutionOutcome::Fault(error) => return Err(error),
+                ExecutionOutcome::Thrown(_) | ExecutionOutcome::Fault(_) => {
+                    let error = match outcome {
+                        ExecutionOutcome::Thrown(value) => RunError::Thrown(value),
+                        ExecutionOutcome::Fault(error) => error,
+                        _ => unreachable!(),
+                    };
+                    if !drain {
+                        return Err(error);
+                    }
+                    // A handled exception ends the script, not the program:
+                    // what it had queued still runs.
+                    self.handle_uncaught(error)?;
+                    self.run_event_loop()?;
+                    return Ok(Value::Void);
+                }
                 ExecutionOutcome::Suspended(frame) => {
                     // A top-level `await` on a pending promise: park it, then
                     // pump the unified loop (microtasks, then a timer macrotask
@@ -939,6 +957,9 @@ impl Interp<'_> {
     pub(super) fn run_event_loop(&mut self) -> Result<(), RunError> {
         loop {
             self.drain_microtasks()?;
+            if self.offer_unhandled_rejections()? {
+                continue;
+            }
             if !self.fire_one_timer()? {
                 // Turn end: every microtask has drained and no timer remains.
                 // Any promise that rejected with no handler ever attached (by
@@ -950,6 +971,130 @@ impl Interp<'_> {
                 return Ok(());
             }
         }
+    }
+
+    /// The heap cell of a scheduler promise, if it still exists. The hash must
+    /// be checked exactly as `bridged_pid` checks it on the forward lookup:
+    /// nothing roots these addresses, and an entry for a promise that did not
+    /// survive a collection is still in the map, so matching on the id alone
+    /// could read a *reused* cell as a promise.
+    fn promise_of_pid(&self, pid: zun_sched::PromiseId) -> Option<zun_gc::Obj> {
+        let (address, hash) = self
+            .async_state
+            .pid_by_obj
+            .iter()
+            .find_map(|(&addr, &(bridged, hash))| (bridged == pid).then_some((addr, hash)))?;
+        let promise = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+        (promise.identity_hash() == hash).then_some(promise)
+    }
+
+    /// `hostHooks.onUncaughtException(handler)` / `onUnhandledRejection`: keep
+    /// the handler where the collector sees it, or drop it when the argument is
+    /// not a function.
+    pub(crate) fn set_host_hook(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
+        let handler = args.first().and_then(crate::collections::callback_handle);
+        zun_gc::with_current_heap_mut(|heap| {
+            let statics = heap.statics_object();
+            let key = format!("__hook:{name}");
+            match handler {
+                Some(handler) => {
+                    heap.dynamic_set_function(statics, key, handler);
+                }
+                None => {
+                    heap.dynamic_delete(statics, &key);
+                }
+            }
+        });
+        Ok(Value::Void)
+    }
+
+    fn host_hook(name: &str) -> Option<zun_core::FunctionHandle> {
+        zun_gc::with_current_heap_mut(|heap| {
+            let statics = heap.statics_object();
+            heap.dynamic_get_function(statics, &format!("__hook:{name}"))
+        })
+    }
+
+    /// Call a hook; whether it answered `true`. What it throws is the error the
+    /// program ends with.
+    fn call_host_hook(
+        &mut self,
+        handler: zun_core::FunctionHandle,
+        args: Vec<Value>,
+    ) -> Result<bool, RunError> {
+        let answer = self.invoke_callback(handler, args)?;
+        Ok(match answer {
+            Value::Bool(handled) => handled,
+            Value::Any(any) => any.as_bool() == Some(true),
+            _ => false,
+        })
+    }
+
+    /// Offer an exception nothing caught to the registered handler: `Ok` when
+    /// it was handled, else the error again.
+    pub(crate) fn handle_uncaught(&mut self, error: RunError) -> Result<(), RunError> {
+        let Some(handler) = Self::host_hook("onUncaughtException") else {
+            return Err(error);
+        };
+        let value = match &error {
+            RunError::Thrown(value) => value.clone(),
+            // An error the runtime raised itself, as `Name: message`.
+            RunError::Native(text) => {
+                let (name, message) = text.split_once(": ").unwrap_or(("Error", text));
+                match self.new_error_object(name, message) {
+                    Some(object) => Value::Object(object),
+                    None => return Err(error),
+                }
+            }
+            _ => return Err(error),
+        };
+        // The handler can collect, and the error has to survive it.
+        let Value::Object(object) = value else {
+            return match self.call_host_hook(handler, vec![value])? {
+                true => Ok(()),
+                false => Err(error),
+            };
+        };
+        zun_gc::root!(object = object);
+        if self.call_host_hook(handler, vec![Value::Object(object.get())])? {
+            return Ok(());
+        }
+        Err(RunError::Thrown(Value::Object(object.get())))
+    }
+
+    /// With a rejection handler registered, give it each promise rejected
+    /// without one so far. Whether any was offered (its handler may have queued
+    /// work).
+    fn offer_unhandled_rejections(&mut self) -> Result<bool, RunError> {
+        if !self.async_state.promises.has_unnoticed_rejections() {
+            return Ok(false);
+        }
+        let Some(handler) = Self::host_hook("onUnhandledRejection") else {
+            return Ok(false);
+        };
+        for pid in self.async_state.promises.take_unnoticed_rejections() {
+            let Some(promise) = self.promise_of_pid(pid) else {
+                continue;
+            };
+            let (reason, text) = zun_gc::with_current_heap(|heap| {
+                (heap.promise_reason(promise), heap.promise_error(promise))
+            });
+            let reason = match reason {
+                Some(reason) => Value::Any(reason),
+                None => Value::Str(text.unwrap_or_default().to_string().into()),
+            };
+            let message = self.dyn_to_string(&reason).unwrap_or_default();
+            match self.call_host_hook(handler, vec![reason, Value::Object(promise)]) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.output
+                        .eprintln(&format!("UnhandledPromiseRejection: {message}"));
+                    self.output.exit(1);
+                }
+                Err(error) => self.handle_uncaught(error)?,
+            }
+        }
+        Ok(true)
     }
 
     /// Report each promise that rejected with no handler attached by turn end
@@ -964,22 +1109,7 @@ impl Interp<'_> {
         }
         let unnoticed = self.async_state.promises.take_unnoticed_rejections();
         for pid in unnoticed {
-            // Reverse the promise->id bridge to find the heap cell. The hash
-            // must be checked exactly as `bridged_pid` checks it on the
-            // forward lookup: nothing roots these addresses, and an entry for
-            // a promise that did not survive a collection is still in the map,
-            // so matching on the id alone could read a *reused* cell as a
-            // promise. That is how this engine produced leaked interned
-            // strings elsewhere in this run.
-            let found = self
-                .async_state
-                .pid_by_obj
-                .iter()
-                .find_map(|(&addr, &(bridged, hash))| (bridged == pid).then_some((addr, hash)));
-            let promise = found
-                .map(|(addr, hash)| (unsafe { zun_gc::Obj::from_addr(addr as *mut u64) }, hash))
-                .filter(|(promise, hash)| promise.identity_hash() == *hash)
-                .map(|(promise, _)| promise);
+            let promise = self.promise_of_pid(pid);
             let (reason, text) = match promise {
                 Some(promise) => zun_gc::with_current_heap(|heap| {
                     (heap.promise_reason(promise), heap.promise_error(promise))

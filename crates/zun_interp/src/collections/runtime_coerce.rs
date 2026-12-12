@@ -145,8 +145,11 @@ impl<'a> Interp<'a> {
         if ran {
             if let Value::Function(handle) = &entry.callback {
                 // An exception that escapes a timer callback ends the program,
-                // as one that escapes the main script does.
-                self.invoke_callback(*handle, entry.args.clone())?;
+                // as one that escapes the main script does -- unless a handler
+                // takes it, and then an interval goes on.
+                if let Err(error) = self.invoke_callback(*handle, entry.args.clone()) {
+                    self.handle_uncaught(error)?;
+                }
             }
             if let Some(period) = entry.period {
                 if !self.async_state.scheduler.is_task_cancelled(entry.task) {

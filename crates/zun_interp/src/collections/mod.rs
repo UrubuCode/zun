@@ -709,7 +709,10 @@ impl<'a> Interp<'a> {
                     let operand = |p: &Value| -> zun_core::ZStr {
                         match p {
                             Value::Str(text) => text.clone(),
-                            other => other.display().into(),
+                            other => self
+                                .native_function_text(other)
+                                .unwrap_or_else(|| other.display())
+                                .into(),
                         }
                     };
                     Value::Str(operand(&prims[0]).concat(&operand(&prims[1])))
@@ -825,6 +828,7 @@ impl<'a> Interp<'a> {
             "objectHasOwn" => self.col_object_descriptor(name, args),
             "objectProtoCall" => self.object_proto_call(args),
             "indirectEval" => self.indirect_eval(args),
+            "onUncaughtException" | "onUnhandledRejection" => self.set_host_hook(name, args),
             "objectIsPrototypeOf" => self.col_object_descriptor(name, args),
             "objectDefineProperty" | "reflectDefineProperty" => {
                 self.col_object_descriptor(name, args)

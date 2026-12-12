@@ -61,6 +61,7 @@ fn resolve_route(id: u32) -> Option<Route> {
         .or_else(|| managed_realm_builtin(id))
         .or_else(|| managed_object_ext_builtin(id))
         .or_else(|| managed_codegen_builtin(id))
+        .or_else(|| managed_host_hooks_builtin(id))
         .or_else(|| managed_brand_builtin(id))
         .or_else(|| managed_shared_buffer_builtin(id))
         .or_else(|| managed_class_shape_builtin(id))
@@ -876,6 +877,14 @@ pub(crate) fn managed_codegen_builtin(id: u32) -> Option<&'static str> {
     ["indirectEval"]
         .into_iter()
         .find(|&name| zun_natives::resolve("codegen", name).map(|(candidate, _)| candidate) == Some(id))
+}
+
+/// Recognize the `hostHooks` intrinsics, serviced on the interpreter floor
+/// because the handlers live on the managed heap.
+pub(crate) fn managed_host_hooks_builtin(id: u32) -> Option<&'static str> {
+    ["onUncaughtException", "onUnhandledRejection"].into_iter().find(|&name| {
+        zun_natives::resolve("hostHooks", name).map(|(candidate, _)| candidate) == Some(id)
+    })
 }
 
 /// Recognize the `brand` intrinsics, serviced on the interpreter floor because

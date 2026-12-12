@@ -231,6 +231,23 @@ pub struct Program {
     /// (new Function / Function(src) / eval). Non-empty means the module
     /// requires the codegen capability.
     pub codegen_sites: Vec<(u32, u32)>,
+    /// Where each function and class of the program is written.
+    pub source_map: SourceMap,
+}
+
+/// The program's own source (without the prelude) and the spans of what
+/// `Function.prototype.toString` answers with its text.
+#[derive(Debug, Clone, Default)]
+pub struct SourceMap {
+    /// The text the spans index. Empty when the program has no prelude, as in
+    /// a bare compilation.
+    pub text: String,
+    /// Index in [`Program::functions`] and span.
+    pub functions: Vec<(u32, Span)>,
+    /// Index in [`Program::closures`] and span.
+    pub closures: Vec<(u32, Span)>,
+    /// Index in [`Program::classes`] and span.
+    pub classes: Vec<(u32, Span)>,
 }
 
 /// A static regex to be synthesized to a ZIL matcher at IL-generation time.

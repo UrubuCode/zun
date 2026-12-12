@@ -6,6 +6,29 @@ pub fn lower(program: &hir::Program) -> Module {
     let mut module = Module::new();
     module.requires_codegen = !program.codegen_sites.is_empty();
     module.codegen_sites = program.codegen_sites.clone();
+    let source = &program.source_map;
+    if !source.text.is_empty() {
+        module
+            .strings
+            .intern(&format!("{}{}", zun_module::SOURCE_TEXT_PREFIX, source.text));
+        let closure_base = program.functions.len() as u32;
+        let whole = |rid: u32, span: zun_common::Span| zun_module::SequencePoint {
+            method_rid: rid,
+            pc: zun_module::WHOLE_SPAN_PC,
+            source_start: span.start,
+            source_end: span.end,
+        };
+        let functions = source.functions.iter().map(|&(index, span)| whole(index + 1, span));
+        let closures = source
+            .closures
+            .iter()
+            .map(|&(index, span)| whole(closure_base + index + 1, span));
+        let classes = source
+            .classes
+            .iter()
+            .map(|&(index, span)| whole((index + 1) | zun_module::CLASS_SPAN_FLAG, span));
+        module.sequence_points.extend(functions.chain(closures).chain(classes));
+    }
     let layout = emit_classes(program, &mut module);
 
     // Reserve one MethodDef per function first so call sites can name any

@@ -93,7 +93,7 @@ impl Interp<'_> {
             };
             match value {
                 Value::Str(s) => strings.push(s.to_string()),
-                other => strings.push(other.display()),
+                other => strings.push(self.dyn_to_string(&other)?),
             }
         }
         let body = strings.pop().unwrap_or_default();
@@ -279,21 +279,69 @@ impl Interp<'_> {
         (!class_member).then_some(found)
     }
 
-    /// `function <name>() { [native code] }` for a built-in function value: a
-    /// realm constructor descriptor, a coercion constructor (`String`), or a
-    /// built-in function global (`eval`). `None` for every other value.
+    /// The source text of the function with this `MethodDef` rid (or of a class,
+    /// with [`zun_module::CLASS_SPAN_FLAG`] set), when the program wrote it.
+    fn source_of(&self, rid: u32) -> Option<String> {
+        let (text, spans) = self.source_spans.get_or_init(|| {
+            let text = self.module.source_text().unwrap_or_default().to_string();
+            let spans = self
+                .module
+                .sequence_points
+                .iter()
+                .filter(|point| point.pc == zun_module::WHOLE_SPAN_PC)
+                .map(|point| (point.method_rid, (point.source_start, point.source_end)))
+                .collect();
+            (text, spans)
+        });
+        let &(start, end) = spans.get(&rid)?;
+        text.get(start as usize..end as usize).map(str::to_string)
+    }
+
+    /// What `Function.prototype.toString` answers: the source text of a function
+    /// or class of the program, `function <name>() { [native code] }` for any
+    /// other. `None` for a value that is neither.
     pub(crate) fn native_function_text(&self, value: &Value) -> Option<String> {
         let name = match value {
             Value::Any(any) => {
-                match self.builtin_ctor_own_value(any.as_class_descriptor()?, "name")? {
+                let token = any.as_class_descriptor()?;
+                if let Some(rid) = self.user_class_rid(token) {
+                    let written = self.source_of(rid | zun_module::CLASS_SPAN_FLAG);
+                    return Some(written.unwrap_or_else(|| {
+                        let name = self.class_value_name(value).unwrap_or_default();
+                        format!("class {name} {{ [native code] }}")
+                    }));
+                }
+                match self.builtin_ctor_own_value(token, "name")? {
                     Value::Str(name) => name.to_string(),
                     _ => return None,
                 }
             }
-            Value::Function(handle) => self
-                .coerce_ctor_name(*handle)
-                .or_else(|| self.native_global_function_name(*handle))?
-                .to_string(),
+            Value::Function(handle) => {
+                let builtin = self
+                    .coerce_ctor_name(*handle)
+                    .or_else(|| self.native_global_function_name(*handle));
+                match builtin {
+                    Some(name) => name.to_string(),
+                    None if handle.is_bound() => String::new(),
+                    None => {
+                        let written = match handle.builtin_method() {
+                            Some(_) => None,
+                            None => self.source_of(handle.method_rid()),
+                        };
+                        if written.is_some() {
+                            return written;
+                        }
+                        let name = match handle.builtin_method() {
+                            Some(kind) => Self::builtin_method_meta(kind, "name"),
+                            None => self.function_meta(*handle, "name"),
+                        };
+                        match name {
+                            Some(Value::Str(name)) => name.to_string(),
+                            _ => String::new(),
+                        }
+                    }
+                }
+            }
             _ => return None,
         };
         Some(format!("function {name}() {{ [native code] }}"))

@@ -298,6 +298,7 @@ impl Checker<'_> {
         if takes_this {
             defaults.insert(0, None);
         }
+        self.closure_spans.push(self.written_function_span(function));
         self.closures.push(hir::ClosureFunction {
             name: {
                 // An arrow function has no `prototype` and is not

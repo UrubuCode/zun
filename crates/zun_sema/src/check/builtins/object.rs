@@ -305,13 +305,12 @@ impl Checker<'_> {
         let mut elements = Vec::with_capacity(args.len().max(1));
         for arg in args {
             let checked = self.check_expr(cx, arg);
-            if !checked.ty.is_error() && checked.ty != Ty::String {
-                self.error(
-                    checked.span,
-                    "the `Function` constructor expects string arguments",
-                );
-                return self.poison(span);
-            }
+            // Any other value is converted, as `String(value)` converts it.
+            let checked = match checked.ty {
+                Ty::String => checked,
+                ty if ty.is_error() => return checked,
+                _ => self.to_string_for_parse(checked),
+            };
             elements.push(Some(checked));
         }
         if elements.is_empty() {

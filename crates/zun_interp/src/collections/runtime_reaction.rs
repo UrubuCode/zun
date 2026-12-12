@@ -182,9 +182,10 @@ impl<'a> Interp<'a> {
             }
             ReactionKind::Microtask { callback } => {
                 if let Some(callback) = as_function(&Some(callback)) {
-                    match self.invoke_callback(callback, Vec::new()) {
-                        Ok(_) | Err(RunError::Thrown(_)) => {}
-                        Err(other) => return Err(other),
+                    // No promise carries what it throws: it ends the program
+                    // unless a handler takes it.
+                    if let Err(error) = self.invoke_callback(callback, Vec::new()) {
+                        self.handle_uncaught(error)?;
                     }
                 }
             }
