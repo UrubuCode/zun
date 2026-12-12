@@ -415,6 +415,15 @@ impl Checker<'_> {
                         (ast::Expr::Bool { value, .. }, Ty::Boolean | Ty::Any) => {
                             (hir::ExprKind::Boolean(*value), Ty::Boolean)
                         }
+                        (ast::Expr::Unary { op: ast::UnaryOp::Neg, operand, .. }, Ty::F64 | Ty::Any)
+                            if matches!(operand.as_ref(), ast::Expr::Number { .. }) =>
+                        {
+                            let ast::Expr::Number { value, .. } = operand.as_ref() else {
+                                continue;
+                            };
+                            (hir::ExprKind::Number(-value), Ty::F64)
+                        }
+                        (ast::Expr::Null { .. }, Ty::Any) => (hir::ExprKind::Null, Ty::Any),
                         (ast::Expr::Unary { op: ast::UnaryOp::Void, .. }, Ty::Any) => {
                             (
                                 hir::ExprKind::Unary {

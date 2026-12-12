@@ -28,7 +28,8 @@ impl<'a> Interp<'a> {
     }
 
     /// An instance of one of the runtime's own wrapper classes with its fields
-    /// set to `fields`, in order.
+    /// set to `fields`, in order. (Also how a class of another module is built,
+    /// whose arguments are its fields; a missing one without default is refused.)
     pub(crate) fn instantiate_with_fields(
         &mut self,
         token: u32,
@@ -140,6 +141,7 @@ impl<'a> Interp<'a> {
             match (values.get_mut(slot), default) {
                 (Some(value), Some(default)) if !values_are_fields => *value = default,
                 (Some(_), _) => {}
+                (None, None) if values_are_fields => return Err(RunError::BadToken),
                 (None, default) => values.push(default.unwrap_or(Value::Void)),
             }
         }

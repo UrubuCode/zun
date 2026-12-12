@@ -581,7 +581,7 @@ fn convert_static_block(
 }
 
 /// JS classes create fields by assignment: `this.name = …` in a constructor
-/// declares an `any` field (see [`crate::ast::ClassField::is_inferred`]).
+/// declares an `any` field (sema drops the ones a base declares).
 fn infer_constructor_fields(
     source: &str,
     class_declaration: &oxc_ast::ast::Class<'_>,

@@ -80,10 +80,22 @@ fn moves_to_constructor(source: &str, of_prelude: bool, field: &ast::ClassField)
     if of_prelude {
         return !field.is_private && observes_construction(source, init);
     }
-    !matches!(
-        init,
-        ast::Expr::Number { .. } | ast::Expr::String { .. } | ast::Expr::Bool { .. }
-    )
+    !is_literal_default(init)
+}
+
+/// Whether the default table records `init`: the instance is then built
+/// without running any code (see `append_class_named_methods_and_defaults`).
+pub(crate) fn is_literal_default(init: &ast::Expr) -> bool {
+    match init {
+        ast::Expr::Number { .. }
+        | ast::Expr::String { .. }
+        | ast::Expr::Bool { .. }
+        | ast::Expr::Null { .. } => true,
+        ast::Expr::Unary { op: ast::UnaryOp::Neg, operand, .. } => {
+            matches!(operand.as_ref(), ast::Expr::Number { .. })
+        }
+        _ => false,
+    }
 }
 
 fn is_void_default(init: &ast::Expr) -> bool {
@@ -138,7 +150,11 @@ fn inherited_ctor_params(
 /// constructors. Returns `None` when nothing needs rewriting.
 pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program> {
     let prelude_start = source.rfind(super::PRELUDE_MARK).unwrap_or(usize::MAX);
-    let of_prelude = |class: &ast::Class| class.span.start as usize >= prelude_start;
+    // A standalone `class Error` (the prelude's, compiled by itself) is built by
+    // the runtime just the same.
+    let of_prelude = |class: &ast::Class| {
+        class.span.start as usize >= prelude_start || name_is(source, &class.name, "Error")
+    };
     let hoistable = |class: &ast::Class| {
         class.decorators.is_empty()
             && (class.base.is_none()

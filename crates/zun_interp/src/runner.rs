@@ -687,7 +687,7 @@ pub(crate) fn construct_class_loaded(
             return Err(interp.annotate_error(error));
         }
     }
-    interp.construct_class_from_descriptor(type_rid | zun_natives::USER_CLASS_FLAG, args)
+    interp.instantiate_with_fields(type_rid | zun_natives::USER_CLASS_FLAG, args)
 }
 
 /// Run a method of a loaded module on the **current** heap, mirroring

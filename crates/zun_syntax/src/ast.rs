@@ -193,18 +193,6 @@ pub struct ClassField {
     pub initializer: Option<Box<Expr>>,
 }
 
-impl ClassField {
-    /// Whether the field was not declared but inferred from an assignment to
-    /// `this.name` in the constructor: its `void 0` initializer sits on the
-    /// name itself.
-    pub fn is_inferred(&self) -> bool {
-        matches!(
-            self.initializer.as_deref(),
-            Some(Expr::Unary { op: UnaryOp::Void, span, .. }) if *span == self.name.span
-        )
-    }
-}
-
 /// `function name(params): ret { body }`
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {

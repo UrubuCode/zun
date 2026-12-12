@@ -8,6 +8,17 @@
 use std::collections::{HashMap, HashSet};
 use zun_syntax::ast;
 
+/// Whether a field was inferred from `this.name = ...` rather than declared:
+/// its name is the one written in that assignment.
+fn is_inferred(source: &str, field: &ast::ClassField) -> bool {
+    matches!(
+        field.initializer.as_deref(),
+        Some(ast::Expr::Unary { op: ast::UnaryOp::Void, .. })
+    ) && source
+        .get(..field.name.span.start as usize)
+        .is_some_and(|before| before.ends_with(['.', '\'', '"']))
+}
+
 /// `program` without the inferred fields its ancestors declare, or `None` when
 /// there is nothing to drop.
 pub(crate) fn drop_inherited(source: &str, program: &ast::Program) -> Option<ast::Program> {
@@ -32,7 +43,7 @@ pub(crate) fn drop_inherited(source: &str, program: &ast::Program) -> Option<ast
     let mut dropped: HashMap<usize, HashSet<u32>> = HashMap::new();
     for (index, class) in program.classes.iter().enumerate() {
         let inferred: Vec<&ast::ClassField> =
-            class.fields.iter().filter(|field| field.is_inferred()).collect();
+            class.fields.iter().filter(|field| is_inferred(source, field)).collect();
         if inferred.is_empty() {
             continue;
         }
@@ -62,7 +73,7 @@ pub(crate) fn drop_inherited(source: &str, program: &ast::Program) -> Option<ast
     for (index, names) in dropped {
         out.classes[index]
             .fields
-            .retain(|field| !(field.is_inferred() && names.contains(&field.name.span.start)));
+            .retain(|field| !names.contains(&field.name.span.start));
     }
     Some(out)
 }
