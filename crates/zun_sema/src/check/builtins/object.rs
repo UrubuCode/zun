@@ -1,3 +1,4 @@
+use crate::check::literal_field_ty::ReflectiveNames;
 use crate::check::*;
 
 impl Checker<'_> {
@@ -142,6 +143,18 @@ impl Checker<'_> {
                 return self.poison(span);
             }
         };
+        // A reflective write refuses an inferred field: these reach a slot by
+        // name, past every typed write site (see `literal_field_ty`).
+        if let Some(target) = args.first() {
+            let names = match method {
+                "defineProperty" => args.get(1).map(ReflectiveNames::Key),
+                "assign" | "defineProperties" => Some(ReflectiveNames::Sources(&args[1..])),
+                _ => None,
+            };
+            if let Some(names) = names {
+                self.widen_inferred_fields_for_reflective_write(target, names, span);
+            }
+        }
         let mut checked: Vec<hir::Expr> = args
             .iter()
             .map(|argument| self.check_expr(cx, argument))
@@ -579,6 +592,16 @@ impl Checker<'_> {
                 return self.poison(span);
             }
         };
+        // The `Reflect` half of the reflective-write refusal above.
+        if let (Some(target), Some(key)) = (args.first(), args.get(1)) {
+            if matches!(method, "set" | "defineProperty" | "deleteProperty") {
+                self.widen_inferred_fields_for_reflective_write(
+                    target,
+                    ReflectiveNames::Key(key),
+                    span,
+                );
+            }
+        }
         let mut checked: Vec<hir::Expr> = args
             .iter()
             .map(|argument| self.check_expr(cx, argument))

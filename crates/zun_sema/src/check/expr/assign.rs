@@ -18,15 +18,7 @@ impl Checker<'_> {
                 let slot_ty = cx.locals[slot as usize];
                 // `let last = 0; last = null`: a literal `null` / `undefined`
                 // would be converted to the inferred number.
-                let nullish = match &value.kind {
-                    hir::ExprKind::Null => true,
-                    hir::ExprKind::Unary { op: hir::UnaryOp::Void, .. } => true,
-                    hir::ExprKind::BoxAny { value } => matches!(
-                        value.kind,
-                        hir::ExprKind::Null | hir::ExprKind::Unary { op: hir::UnaryOp::Void, .. }
-                    ),
-                    _ => false,
-                };
+                let nullish = Self::is_nullish_value(&value);
                 if nullish && matches!(slot_ty, Ty::F64 | Ty::Boolean | Ty::String | Ty::Int(_)) {
                     if let Some(&declared_at) = cx.inferred_lets.get(&slot) {
                         self.retyped_lets.insert(declared_at);
@@ -270,6 +262,20 @@ impl Checker<'_> {
             self.mark_this_closure(value);
             let value = self.check_expr(cx, value);
             self.closure_takes_this = false;
+            // The computed form of the by-name refusal above. A key sema can
+            // read names one field; any other key could reach any of them, and
+            // there is no receiver to narrow by, so every inferred field is
+            // refused. Over-refusing costs the optimisation; under-refusing
+            // would answer `NaN` for a string the program really stored.
+            if !Self::value_is_provably_number(value.ty) && self.span_is_user_code(span) {
+                match &key.kind {
+                    hir::ExprKind::String(name) => {
+                        let name = name.clone();
+                        self.widen_inferred_fields_named(&name);
+                    }
+                    _ => self.widen_every_inferred_field(),
+                }
+            }
             let boxed = if value.ty == Ty::Any {
                 value
             } else {
@@ -571,6 +577,15 @@ impl Checker<'_> {
             };
             let mut value = self.check_expr(cx, value);
             coerce_numeric_literal(&mut value, ty);
+            // The same rule as the public site below. A private field is never
+            // inferred today (`literal_field_ty` refuses them outright), so
+            // this records nothing; it is here because the proof belongs at
+            // every write site rather than at one of them.
+            if self.write_contradicts_slot(&value, ty) {
+                if let Some(layout_name) = self.private_layout_name(class, &name) {
+                    self.widen_inferred_field(class, &layout_name);
+                }
+            }
             if !ty.is_error() && !value.ty.is_error() && !self.is_assignable(value.ty, ty) {
                 self.error(
                     value.span,
@@ -628,6 +643,13 @@ impl Checker<'_> {
                     coerce_numeric_literal(&mut value, ty);
                     if ty == Ty::Any && matches!(value.ty, Ty::Function(_)) {
                         value = Self::box_to_any(value);
+                    }
+                    // A write the slot's type cannot hold refuses an inferred
+                    // field: `check_impl` runs the whole check again with the
+                    // declaration back at `any`, which is what it was before
+                    // `literal_field_ty`.
+                    if self.write_contradicts_slot(&value, ty) {
+                        self.widen_inferred_field(class, &fname);
                     }
                     if !ty.is_error() && !value.ty.is_error() && !self.is_assignable(value.ty, ty) {
                         self.error(
@@ -749,6 +771,15 @@ impl Checker<'_> {
                 }
             },
             Ty::DynamicObject | Ty::Any => {
+                // `alias.x = v` on a receiver whose class sema lost: the name
+                // may be an inferred field of any class, and the value is the
+                // only evidence. A number lands in the slot as itself; anything
+                // else -- a string, `null`, another `any` -- refuses the
+                // inference for every field of the name, which is what makes
+                // `(o as any).x = "text"` answer `text` rather than `NaN`.
+                if !Self::value_is_provably_number(value.ty) && self.span_is_user_code(span) {
+                    self.widen_inferred_fields_named(&fname);
+                }
                 let boxed = if value.ty == Ty::Any {
                     value
                 } else {

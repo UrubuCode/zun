@@ -677,3 +677,109 @@ started.
   When the ordered method_call chain is later table-driven, add a duplicate-key
   `debug_assert` and a test pinning this precedence (and the array-before-managed
   exclusion in array_method_descriptor).
+
+## A typed field on a borrowed receiver (found while typing unannotated fields)
+
+Both measured on `decb80c8`, with the **annotated** spelling, so both predate
+`zun_sema::literal_field_ty` and neither is caused by it. The dynamic slot
+(`FIELD_ANY`) masked them, which is why typing an unannotated field un-masked
+them; the inference refuses the shapes below instead of shipping over them.
+
+- **OPEN (wrong answer)** — a public typed field read through a method borrowed
+  onto a plain object answers from the `LoadField` by-name fallback, which hands
+  back a `Value::Any`; typed arithmetic on it then yields `NaN`.
+
+      class Counter { n: number = 0; bump(by: number): number { this.n += by; return this.n } }
+      const bump: any = Function.prototype.call.bind(Counter.prototype.bump);
+      bump({ n: 10 } as any, 5)      // -> NaN; node and `n: any` both say 15
+
+  The fallback finds the right property; what is missing is unboxing it to the
+  slot's kind before the typed expression consumes it. Covered by
+  `tests/fn-meta/call-apply-bind-semantics.ts` (`borrowed_on_plain`) only in the
+  unannotated spelling, which is why it went unnoticed.
+
+- **OPEN (reads raw bytes)** — a `#private` typed field read on a receiver that
+  reached `ldfld` unboxed answers from the receiver's slot bits, because
+  `private_field_brand_ok` does not see a dynamic object there:
+
+      class S { #v: number = 8; read(): number { return this.#v } }
+      const e = new S().read; const xs: any[] = [{}];
+      e.call(xs[0])                  // -> 1.060997897e-314  (a pointer as an f64)
+      e.call(xs[0])                  // -> TypeError, with `#v: any`
+      const z = xs[0]; e.call(z)     // -> TypeError, with `#v: number`
+
+  Two defects compose: the argument is not boxed when the element read is
+  inline (a local in between fixes it), and the brand walk therefore starts from
+  a bogus rid. This is the severer of the two and is why the inference refuses
+  private fields outright.
+
+Both sit inside the receiver gate (`LoadField`/`StoreField` fallback,
+`private_field_brand_ok`, the dynamic-call argument packing), so they want their
+own change with their own fixtures.
+
+## A declared field is invisible to `delete` and `defineProperty` in every representation (found while making the field inference regression-free)
+
+Measured 2026-12-12 on the working tree, and identically with `x: any = 1` and
+with `x: number = 1`, so this is about a **declared** field and not about
+`literal_field_ty`'s inference: refusing the inference moves the slot from kind
+`Num(F64)` to kind 14 (`FIELD_ANY`) and changes neither answer.
+
+```text
+class P { x = 1 }
+const o = new P()
+delete (o as any).x          // true, and o.x is still 1   (node: true, undefined)
+Object.keys(o)               // ["x"]                      (node: [])
+"x" in o                     // true                       (node: false)
+
+Object.defineProperty(o, "x", { value: "text" })
+;(o as any).x                // "text"  -- an expando beside the slot
+o.x                          // 1       -- the slot        (node: "text" for both)
+```
+
+- **OPEN (wrong answer)** — `deleteStrict` (`collections`) removes a *dynamic*
+  property and never reaches a declared instance field, while still reporting
+  `true`. The declared field has no "absent" state in either representation;
+  the dynamic one at least *could* hold `undefined`, which is why the
+  inference is now refused for a name the program deletes.
+- **OPEN (two answers for one property)** — `define_property_native` writes
+  into the object's dynamic property map, so after
+  `Object.defineProperty(instance, "<declared field>", …)` a dynamic read
+  answers the descriptor's value and a typed `ldfld` answers the slot. The same
+  split exists for every store `instance_member_set` refuses
+  (`unboxed_field_rejects`: `null`/`undefined` into any unboxed slot, a
+  non-string into a string slot), whose comment already records it as "a layout
+  divergence, recorded, and strictly better than an abort".
+- **OPEN (silently dropped write)** — the refusal path makes
+  `(o as any).f = null` on `class P { f: number = 1 }` leave the slot at `1`:
+  the write is reported as handled by the expando while the typed read still
+  answers the old value. node answers `null`.
+
+Both routes are in the dynamic property floor
+(`zun_interp::collections::object_descriptor`, `Interp::instance_member_set`),
+not in the receiver gate. Pinned against node by
+`tests/classes/inferred-field-foreign-writes.ts` (seven lines, listed in the
+fixture) and by `delete`/`defineProperty` fixtures in
+`crates/zun_vm/tests/equivalence_inferred_class_fields.rs`.
+
+## An integer or reference field slot aborts the engine on a foreign write
+
+Measured 2026-12-12; the `i32` case is pinned by
+`tests/classes/int-field-foreign-write.ts`, which is therefore a `zun_error`
+fixture on purpose.
+
+`value::unboxed_field_rejects` answers "representable" for every non-nullish
+value in a `Num(int)` or reference slot, so `encode_field` reaches
+`Value::as_int` / `Value::as_object`, both of which panic:
+
+```text
+class C { n: i32 = 1 };      (c as any).n = "text"   -> panic value.rs:178 "expected int, found Str"
+class C { n: i32 = 1 };      (c as any).n = 3.7      -> panic value.rs:178 "expected int, found Float"
+class H { d: Date = …   };   (h as any).d = "text"   -> panic value.rs:233 "expected object, found Str"
+```
+
+An `f64` slot coerces (ToNumber, so `NaN`), a `bool` slot collapses every
+non-`true` to `false`, and a `string` slot coerces with ToString. The three
+lines above are the only ones that abort, and each is reachable from ordinary
+JS through a single `as any`. The fix is a representation decision (reject like
+`null` and fall back, or widen the slot), which is why it is recorded here
+rather than patched at the panic.
