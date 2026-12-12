@@ -27,7 +27,7 @@
 //!
 //! `#private` members lower to bindings of the same factory (see
 //! `runtime_private`). Members that need per-class static knowledge
-//! (decorators, parameter properties, `accessor` fields) are not lowered; a
+//! (decorators, `accessor` fields) are not lowered; a
 //! class using them keeps the static path, including its diagnostics.
 
 use super::*;
@@ -593,13 +593,6 @@ fn lowering_supported(class: &oxc_ast::ast::Class<'_>) -> bool {
     class.body.body.iter().all(|element| match element {
         ClassElement::MethodDefinition(method) => {
             method.decorators.is_empty()
-                && !(method.kind == MethodDefinitionKind::Constructor
-                    && method
-                        .value
-                        .params
-                        .items
-                        .iter()
-                        .any(|parameter| parameter.accessibility.is_some() || parameter.readonly))
         }
         ClassElement::PropertyDefinition(property) => property.decorators.is_empty(),
         ClassElement::StaticBlock(_) | ClassElement::TSIndexSignature(_) => true,
@@ -1079,6 +1072,21 @@ fn convert_members(
             let Expr::Function(mut function) = function? else {
                 return Err("OXC adapter: a constructor did not convert to a function".into());
             };
+            // Parameter properties are stored once `this` exists and the fields
+            // are initialized.
+            let this = if has_base { this_cell_read(this_binding, whole) } else { ident("this") };
+            let stores: Vec<Stmt> = method
+                .value
+                .params
+                .items
+                .iter()
+                .filter_map(super::class::parameter_property_name)
+                .map(|name| super::class::store_parameter_property(this.clone(), name))
+                .collect();
+            if let (false, Some(body)) = (stores.is_empty(), method.value.body.as_ref()) {
+                let at = super::class::after_super_call(source, body, &function.body.statements, 0);
+                function.body.statements.splice(at..at, stores);
+            }
             if has_base {
                 function
                     .body

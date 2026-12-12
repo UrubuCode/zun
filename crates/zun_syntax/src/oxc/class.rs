@@ -379,7 +379,7 @@ fn convert_computed_field(
 
 /// The name of a TypeScript parameter property (`public`, `private`,
 /// `protected`, `readonly` or `override` on a constructor parameter).
-fn parameter_property_name(parameter: &oxc_ast::ast::FormalParameter<'_>) -> Option<Span> {
+pub(super) fn parameter_property_name(parameter: &oxc_ast::ast::FormalParameter<'_>) -> Option<Span> {
     if parameter.accessibility.is_none() && !parameter.readonly && !parameter.r#override {
         return None;
     }
@@ -399,9 +399,9 @@ fn undefined_initializer(span: Span) -> Option<Box<Expr>> {
 }
 
 /// `this.<name> = <name>;`, the store of a parameter property.
-fn store_parameter_property(span: Span) -> Stmt {
+pub(super) fn store_parameter_property(this: Expr, span: Span) -> Stmt {
     Stmt::Expr(Expr::FieldAssign {
-        object: Box::new(Expr::Ident(crate::ast::synthetic_ident("this"))),
+        object: Box::new(this),
         field: Name { span },
         value: Box::new(Expr::Ident(Name { span })),
         span,
@@ -446,7 +446,7 @@ fn declare_parameter_properties(
 
 /// Where a constructor's own statements start: after its `super(...)` call, or
 /// at `head` in a class with no such call.
-fn after_super_call(
+pub(super) fn after_super_call(
     source: &str,
     body: &oxc_ast::ast::FunctionBody<'_>,
     statements: &[Stmt],
@@ -837,7 +837,7 @@ fn build_method_function(
             .items
             .iter()
             .filter_map(parameter_property_name)
-            .map(store_parameter_property)
+            .map(|name| store_parameter_property(Expr::Ident(crate::ast::synthetic_ident("this")), name))
             .collect();
         if !stores.is_empty() {
             let at = after_super_call(source, body, &method_statements, head);
