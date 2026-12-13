@@ -139,7 +139,7 @@ pub use native_hook::NativeCallHook;
 pub use verify_module::{
     verify_loaded_module, verify_method_range, verify_module, ModuleVerifyError,
 };
-pub use zun_interp::{EvalError, EvalHost, Generated};
+pub use zun_interp::{set_script_path, EvalError, EvalHost, Generated};
 
 /// Errors from loading or running a module.
 #[derive(Debug)]

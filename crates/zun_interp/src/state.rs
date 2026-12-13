@@ -79,7 +79,7 @@ pub(super) struct Interp<'a> {
     pub(super) replaced_methods: std::collections::HashSet<String>,
     /// The program's source text and where each of its functions and classes
     /// is in it, read from the module the first time one is printed.
-    pub(super) source_spans: std::cell::OnceCell<(String, HashMap<u32, (u32, u32)>)>,
+    pub(super) source_index: std::cell::OnceCell<crate::stack_trace::SourceIndex>,
     /// Lazily built `function name -> MethodDef rid` index (first declaration
     /// wins), so prelude-helper resolution (`__zunMakeAsyncGen`, Set-op helpers)
     /// is O(1) instead of rescanning every `method_def`.
@@ -1235,6 +1235,11 @@ pub(super) struct GlobalCodeScope {
 }
 
 impl Interp<'_> {
+    /// Whether the method was compiled from a string.
+    pub(super) fn is_generated_method(&self, rid: u32) -> bool {
+        self.global_code.first_generated_rid.is_some_and(|first| rid >= first)
+    }
+
     /// Whether the innermost running method was compiled from a string: the
     /// module's bindings are out of its scope.
     fn runs_generated_code(&self) -> bool {

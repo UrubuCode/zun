@@ -1376,11 +1376,9 @@ impl<'a> Interp<'a> {
                 // prepends the `name: message` header, so this returns only the
                 // frame lines.
                 //
-                // Fidelity: method names come from the module's `MethodDef`
-                // table and the source location from the sequence-point debug
-                // info, which records *byte spans* into the original source —
-                // the interpreter has no source text, so a frame renders
-                // `(<start>..<end>)` byte offsets rather than `file:line:col`.
+                // Names come from the `MethodDef` table and places from the
+                // sequence points, as a line and column of the source text the
+                // module carries (see `stack_trace`).
                 // The innermost frame is the one constructing the `Error`;
                 // `captureStackTrace` itself is a `call.builtin` (no activation
                 // of its own), so it does not appear. Only frames of the

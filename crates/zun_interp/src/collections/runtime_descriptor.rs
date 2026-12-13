@@ -5,30 +5,6 @@
 use super::*;
 
 impl<'a> Interp<'a> {
-    /// Render the live activation chain as the frame lines of an `Error.stack`
-    /// string: innermost frame first, one `    at <fn> (<span>)` per frame. See
-    /// the `captureStackTrace` arm for the fidelity notes.
-    pub(crate) fn render_stack_trace(&self) -> String {
-        let mut lines = String::new();
-        for (index, frame) in self.call_stack.iter().rev().enumerate() {
-            if index > 0 {
-                lines.push('\n');
-            }
-            let (name, span) = match self.module.debug_frame_at(frame.method_rid, frame.pc) {
-                Some(debug) => (debug.method_name, debug.source_span),
-                None => ("<anonymous>", None),
-            };
-            let name = if name.is_empty() { "<anonymous>" } else { name };
-            match span {
-                Some((start, end)) => {
-                    lines.push_str(&format!("    at {name} ({start}..{end})"));
-                }
-                None => lines.push_str(&format!("    at {name}")),
-            }
-        }
-        lines
-    }
-
     /// Enumerate the own enumerable string keys and their values for either a
     /// dynamic object (insertion-ordered dynamic keys) or a fixed-layout typed
     /// object (declared instance fields, base classes first, static and private

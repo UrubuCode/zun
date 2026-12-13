@@ -181,9 +181,6 @@ impl Module {
 
     /// The program's source text, if the compiler recorded it.
     pub fn source_text(&self) -> Option<&str> {
-        if !self.sequence_points.iter().any(|point| point.pc == WHOLE_SPAN_PC) {
-            return None;
-        }
         let mut offset = 0;
         let length = self.strings.as_bytes().len();
         while offset < length {

@@ -219,7 +219,14 @@ enum Action {
 /// # Safety
 /// Loading an extension runs trusted native code during registration; `--ext`
 /// must name a trusted library.
+/// Stack frames name the script by its full path.
+fn name_script(file: &str) {
+    let path = std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file));
+    zun_vm::set_script_path(path.to_string_lossy());
+}
+
 fn run_with_extensions(file: &str, ext_paths: &[&str]) -> ExitCode {
+    name_script(file);
     let path = Path::new(file);
     let source = match std::fs::read_to_string(path) {
         Ok(source) => source,
@@ -282,6 +289,7 @@ fn run_with_extensions(file: &str, ext_paths: &[&str]) -> ExitCode {
 }
 
 fn dispatch(file: &str, action: Action) -> ExitCode {
+    name_script(file);
     let path = Path::new(file);
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
@@ -1320,6 +1328,7 @@ fn select_runtime(module: &Module) -> RuntimeKind {
 /// `zun run <file.zm>`: load a compiled module and run it on the engine its
 /// capabilities call for.
 fn run_zm(file: &str) -> ExitCode {
+    name_script(file);
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) => {

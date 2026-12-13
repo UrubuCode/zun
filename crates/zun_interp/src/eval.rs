@@ -330,19 +330,9 @@ impl Interp<'_> {
     /// The source text of the function with this `MethodDef` rid (or of a class,
     /// with [`zun_module::CLASS_SPAN_FLAG`] set), when the program wrote it.
     fn source_of(&self, rid: u32) -> Option<String> {
-        let (text, spans) = self.source_spans.get_or_init(|| {
-            let text = self.module.source_text().unwrap_or_default().to_string();
-            let spans = self
-                .module
-                .sequence_points
-                .iter()
-                .filter(|point| point.pc == zun_module::WHOLE_SPAN_PC)
-                .map(|point| (point.method_rid, (point.source_start, point.source_end)))
-                .collect();
-            (text, spans)
-        });
-        let &(start, end) = spans.get(&rid)?;
-        text.get(start as usize..end as usize).map(str::to_string)
+        let index = self.source_index();
+        let &(start, end) = index.spans.get(&rid)?;
+        index.text.get(start as usize..end as usize).map(str::to_string)
     }
 
     /// What `Function.prototype.toString` answers: the source text of a function

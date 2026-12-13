@@ -202,16 +202,29 @@ class Error {
 }
 
 // One frame of a stack, as `Error.prepareStackTrace` receives it. A frame knows
-// the function it ran and where in the program text, not a file or a line.
+// the function it ran and its place: `name (path:line:column)`.
 class __ZunCallSite {
     frame: string;
-    functionName: any;
+    functionName: any = null;
+    fileName: any = undefined;
+    line: any = null;
+    column: any = null;
 
     constructor(frame: string) {
         this.frame = frame;
-        const open = frame.indexOf(" (");
-        const name = open < 0 ? frame : frame.slice(0, open);
-        this.functionName = name === "" || name[0] === "<" ? null : name;
+        let place = frame;
+        if (frame.endsWith(")")) {
+            const open = frame.indexOf(" (");
+            const name = frame.slice(0, open);
+            this.functionName = name === "" || name[0] === "<" ? null : name;
+            place = frame.slice(open + 2, -1);
+        }
+        const parts = place.split(":");
+        if (parts.length >= 3) {
+            this.column = Number(parts.pop());
+            this.line = Number(parts.pop());
+            this.fileName = parts.join(":");
+        }
     }
 
     getFunctionName(): any { return this.functionName; }
@@ -220,15 +233,15 @@ class __ZunCallSite {
     getThis(): any { return undefined; }
     // The space keeps the name out of the scan for run-time code generation.
     getFunction (): any { return undefined; }
-    getFileName(): any { return undefined; }
-    getLineNumber(): any { return null; }
-    getColumnNumber(): any { return null; }
+    getFileName(): any { return this.fileName; }
+    getLineNumber(): any { return this.line; }
+    getColumnNumber(): any { return this.column; }
     getEvalOrigin(): any { return undefined; }
-    getScriptNameOrSourceURL(): any { return undefined; }
+    getScriptNameOrSourceURL(): any { return this.fileName; }
     isToplevel(): boolean { return this.functionName === null; }
     isEval(): boolean { return false; }
     isNative(): boolean { return false; }
-    isConstructor(): boolean { return false; }
+    isConstructor(): boolean { return this.frame.startsWith("new "); }
     isAsync(): boolean { return false; }
     isPromiseAll(): boolean { return false; }
     toString(): string { return this.frame; }

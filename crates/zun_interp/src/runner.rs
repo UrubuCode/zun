@@ -88,7 +88,7 @@ impl<'a> OwnedGeneratorSession<'a> {
             call_stack: Vec::new(),
             async_state: AsyncState::default(),
             type_rid_by_name: std::cell::OnceCell::new(),
-        source_spans: std::cell::OnceCell::new(),
+        source_index: std::cell::OnceCell::new(),
         member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
@@ -428,7 +428,7 @@ impl<'a> ResumableSession<'a> {
                 call_stack: Vec::new(),
                 async_state: AsyncState::default(),
                 type_rid_by_name: std::cell::OnceCell::new(),
-        source_spans: std::cell::OnceCell::new(),
+        source_index: std::cell::OnceCell::new(),
         member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
@@ -586,7 +586,7 @@ pub(super) fn run_method_with(
         call_stack: Vec::new(),
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
-        source_spans: std::cell::OnceCell::new(),
+        source_index: std::cell::OnceCell::new(),
         member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
@@ -626,7 +626,7 @@ pub(super) fn run_method_with(
     };
     let result = match interp.drive_to_completion(outcome) {
         Ok(value) => value,
-        Err(error) => return Err(interp.annotate_error(error)),
+        Err(error) => return Err(interp.describe_uncaught(error)),
     };
     if let Err(error) = interp.deliver_finalization_callbacks() {
         return Err(interp.annotate_error(error));
@@ -681,7 +681,7 @@ pub(crate) fn construct_class_loaded(
         call_stack: Vec::new(),
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
-        source_spans: std::cell::OnceCell::new(),
+        source_index: std::cell::OnceCell::new(),
         member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),
@@ -757,7 +757,7 @@ pub(crate) fn bare_interp<'a>(
         call_stack: Vec::new(),
         async_state: AsyncState::default(),
         type_rid_by_name: std::cell::OnceCell::new(),
-        source_spans: std::cell::OnceCell::new(),
+        source_index: std::cell::OnceCell::new(),
         member_owners: std::cell::OnceCell::new(),
         constructing_at: None,
         replaced_methods: std::collections::HashSet::new(),

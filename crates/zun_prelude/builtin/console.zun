@@ -486,6 +486,11 @@ class __ZunInspector {
     }
 }
 
+// What the runtime prints for an object thrown and never caught.
+function __zunUncaughtText(value: any): string {
+    return ConsoleFormat2.line([value]);
+}
+
 function __zunIsIndex(key: string): boolean {
     return /^(0|[1-9][0-9]*)$/.test(key);
 }

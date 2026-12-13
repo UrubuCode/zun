@@ -73,6 +73,7 @@ impl<'a> Interp<'a> {
             let value = match self.module.strings.get(field.name) {
                 "message" => Value::Str(message.into()),
                 "nameOverride" => Value::Str(name.into()),
+                "stackFrames" => Value::Str(self.render_stack_trace().into()),
                 _ => match field.kind {
                     value::FIELD_STRING => Value::Str("".into()),
                     value::FIELD_ANY | value::FIELD_OBJECT | value::FIELD_ARRAY => Value::Void,

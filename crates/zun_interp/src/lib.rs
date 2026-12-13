@@ -41,6 +41,7 @@ mod roots;
 mod runner;
 mod serde;
 mod stack;
+mod stack_trace;
 mod state;
 mod string_dyn;
 mod string_roots;
@@ -164,6 +165,7 @@ use zun_metadata::TableKind;
 use zun_module::{read_body, Module};
 
 pub use errors::RunError;
+pub use stack_trace::set_script_path;
 pub use eval::{EvalError, EvalHost, Generated, CODEGEN_DISALLOWED};
 pub use dyn_entry::{builtin_call, dynamic_member_access, DynamicAccess};
 pub use hooks::CallHook;

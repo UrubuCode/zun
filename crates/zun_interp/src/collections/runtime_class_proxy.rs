@@ -63,12 +63,20 @@ impl<'a> Interp<'a> {
             let kinds: Vec<u8> = (0..field_count as u32)
                 .map(|i| self.field_kind_at(field_start + i))
                 .collect::<Result<_, _>>()?;
-            // Slots without a recorded default stay zeroed (0, false, null, undefined).
+            // Slots without a recorded default stay zeroed (0, false, null,
+            // undefined), but for text: handle zero is some other string.
             let defaults: Vec<Option<Value>> = (0..field_count)
                 .map(|slot| {
-                    self.class_field_defaults
-                        .get(&(token.rid(), slot as u32))
-                        .cloned()
+                    let recorded = self.class_field_defaults.get(&(token.rid(), slot as u32));
+                    if recorded.is_some() || kinds[slot] != crate::value::FIELD_STRING {
+                        return recorded.cloned();
+                    }
+                    let field = self.module.tables.field_defs.get(field_start as usize + slot - 1)?;
+                    let text = match self.module.strings.get(field.name) {
+                        "stackFrames" => self.render_stack_trace(),
+                        _ => String::new(),
+                    };
+                    Some(Value::Str(text.into()))
                 })
                 .collect();
             let obj = zun_gc::with_current_heap_mut(|h| {
