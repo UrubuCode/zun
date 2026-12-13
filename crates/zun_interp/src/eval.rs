@@ -295,6 +295,16 @@ impl Interp<'_> {
                 })
     }
 
+    /// How many parameters of a method `Function.length` leaves out: those from
+    /// the first one with a default value on.
+    pub(crate) fn defaulted_params(&self, rid: u32) -> usize {
+        self.module
+            .sequence_points
+            .iter()
+            .find(|point| point.pc == zun_module::DEFAULTED_PARAMS_PC && point.method_rid == rid)
+            .map_or(0, |point| point.source_start as usize)
+    }
+
     /// The source text of the function with this `MethodDef` rid (or of a class,
     /// with [`zun_module::CLASS_SPAN_FLAG`] set), when the program wrote it.
     fn source_of(&self, rid: u32) -> Option<String> {

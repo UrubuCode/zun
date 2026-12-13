@@ -157,9 +157,8 @@ impl Checker<'_> {
                 default_count: f
                     .params
                     .iter()
-                    .rev()
                     .filter(|p| !p.is_rest)
-                    .take_while(|p| p.default_value.is_some())
+                    .skip_while(|p| p.default_value.is_none())
                     .count(),
                 rest_param: f
                     .params
@@ -341,9 +340,8 @@ impl Checker<'_> {
                     default_count: m
                         .params
                         .iter()
-                        .rev()
                         .filter(|p| !p.is_rest)
-                        .take_while(|p| p.default_value.is_some())
+                        .skip_while(|p| p.default_value.is_none())
                         .count(),
                     rest_param: m
                         .params
@@ -415,9 +413,8 @@ impl Checker<'_> {
                         .function
                         .params
                         .iter()
-                        .rev()
                         .filter(|p| !p.is_rest)
-                        .take_while(|p| p.default_value.is_some())
+                        .skip_while(|p| p.default_value.is_none())
                         .count(),
                     rest_param: sm
                         .function

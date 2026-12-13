@@ -2159,7 +2159,9 @@ impl Interp<'_> {
             .and_then(|mrid| {
                 let method = self.module.tables.method_defs.get((mrid as usize).wrapping_sub(1))?;
                 let body = zun_module::read_body(&self.module.code, method.body_offset).ok()?;
-                Some((body.param_count as usize).saturating_sub(1))
+                let rest = zun_il::MethodSig::is_rest(&self.module.blobs, method.signature);
+                let left_out = 1 + usize::from(rest) + self.defaulted_params(mrid);
+                Some((body.param_count as usize).saturating_sub(left_out))
             })
             .unwrap_or(0) as f64
     }

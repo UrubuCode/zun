@@ -29,6 +29,19 @@ pub fn lower(program: &hir::Program) -> Module {
             .map(|&(index, span)| whole((index + 1) | zun_module::CLASS_SPAN_FLAG, span));
         module.sequence_points.extend(functions.chain(closures).chain(classes));
     }
+    let functions = program.functions.iter().map(|f| (&f.defaults, f.rest_param));
+    let closures = program.closures.iter().map(|c| (&c.defaults, c.rest_param));
+    for (index, (defaults, rest)) in functions.chain(closures).enumerate() {
+        if let Some(first) = defaults.iter().position(Option::is_some) {
+            let count = defaults.len() - first - usize::from(rest.is_some());
+            module.sequence_points.push(zun_module::SequencePoint {
+                method_rid: index as u32 + 1,
+                pc: zun_module::DEFAULTED_PARAMS_PC,
+                source_start: count as u32,
+                source_end: count as u32,
+            });
+        }
+    }
     let layout = emit_classes(program, &mut module);
 
     // Reserve one MethodDef per function first so call sites can name any

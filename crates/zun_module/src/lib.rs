@@ -88,6 +88,11 @@ const FLAG_REQUIRES_CODEGEN: u32 = 1;
 /// [`CLASS_SPAN_FLAG`]) in the program's source text.
 pub const WHOLE_SPAN_PC: u32 = u32::MAX;
 
+/// `pc` of a point that gives, in `source_start`, how many parameters a method
+/// has from its first default value on (its rest parameter aside):
+/// `Function.length` leaves them out.
+pub const DEFAULTED_PARAMS_PC: u32 = u32::MAX - 1;
+
 /// Set on the `method_rid` of a [`WHOLE_SPAN_PC`] point about a class: the rest
 /// is its `TypeDef` rid.
 pub const CLASS_SPAN_FLAG: u32 = 0x8000_0000;
@@ -199,7 +204,7 @@ impl Module {
         self.sequence_points
             .iter()
             .filter(|point| point.method_rid == method_rid && point.pc <= pc)
-            .filter(|point| point.pc != WHOLE_SPAN_PC)
+            .filter(|point| point.pc < DEFAULTED_PARAMS_PC)
             .max_by_key(|point| point.pc)
             .map(|point| (point.source_start, point.source_end))
     }

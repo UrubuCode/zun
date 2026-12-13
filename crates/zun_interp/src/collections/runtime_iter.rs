@@ -1277,7 +1277,7 @@ impl<'a> Interp<'a> {
             if rest {
                 receiver += 1;
             }
-            let length = (body.param_count as usize).saturating_sub(receiver + usize::from(handle.environment().is_some()));
+            let length = (body.param_count as usize).saturating_sub(receiver + usize::from(handle.environment().is_some()) + self.defaulted_params(rid));
             return Some(Value::Float(length as f64, zun_il::NumKind::F64));
         }
         if name == "name" {
@@ -1291,7 +1291,7 @@ impl<'a> Interp<'a> {
         }
         let body = read_body(&self.module.code, method.body_offset).ok()?;
         let receiver = usize::from(method_name.contains("@this"));
-        let length = (body.param_count as usize).saturating_sub(receiver + usize::from(handle.environment().is_some()));
+        let length = (body.param_count as usize).saturating_sub(receiver + usize::from(handle.environment().is_some()) + self.defaulted_params(rid));
         Some(Value::Float(length as f64, zun_il::NumKind::F64))
     }
 
