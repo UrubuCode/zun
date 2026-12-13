@@ -121,6 +121,21 @@ impl Interp<'_> {
 }
 
 impl Interp<'_> {
+    /// `stdyn.init`.
+    #[inline(never)]
+    pub(super) fn op_init_dynamic(
+        &self,
+        stack: &mut Vec<Value>,
+        instr: &Instruction,
+    ) -> Result<(), RunError> {
+        let value = stack.pop().ok_or(RunError::BadToken)?;
+        let object = stack.pop().as_ref().and_then(crate::collections::object);
+        let object = object.ok_or(RunError::BadToken)?;
+        Self::define_literal_entry(object, self.dynamic_name(&instr.operand)?, &value)?;
+        stack.push(value);
+        Ok(())
+    }
+
     /// `{ name: value }`: an own property of the new object, whatever accessor
     /// of that name the object inherits or an earlier entry gave it.
     pub(super) fn define_literal_entry(
@@ -144,6 +159,7 @@ impl Interp<'_> {
 
     /// `{ [key]: value }` for a key that is text. Any other key is converted,
     /// and stored, as an assignment does it; `false` leaves the stack as it was.
+    #[inline(never)]
     pub(super) fn try_define_computed(stack: &mut Vec<Value>) -> Result<bool, RunError> {
         let [.., object, key, value] = stack.as_slice() else {
             return Err(RunError::BadToken);

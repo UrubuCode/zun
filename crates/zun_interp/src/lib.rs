@@ -826,13 +826,7 @@ impl Interp<'_> {
                     let object = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
                     push(stack, Value::Object(object));
                 }
-                Opcode::InitDynamic => {
-                    let value = pop(stack)?;
-                    let object = stack.pop().as_ref().and_then(collections::object);
-                    let object = object.ok_or(RunError::BadToken)?;
-                    Self::define_literal_entry(object, self.dynamic_name(&instr.operand)?, &value)?;
-                    push(stack, value);
-                }
+                Opcode::InitDynamic => self.op_init_dynamic(stack, &instr)?,
                 Opcode::RealmGlobal => {
                     let object = zun_gc::with_current_heap_mut(|heap| heap.global_object());
                     push(stack, Value::Object(object));
@@ -916,22 +910,7 @@ impl Interp<'_> {
                     let index = pop(stack)?.as_int();
                     let array = pop(stack)?.as_object();
                     if index < 0 {
-                        // `a[-1]` names a property, not an element.
-                        let held = zun_gc::with_current_heap(|heap| heap.dynamic_has(array, &index.to_string()));
-                        if held {
-                            push(stack, Value::Object(array));
-                            push(stack, Value::Str(index.to_string().into()));
-                            let link = RootLink {
-                                stack: std::ptr::from_mut(stack.as_mut_slice()),
-                                locals: std::ptr::from_mut(locals.as_mut_slice()),
-                                parent,
-                                marks: Default::default(),
-                            };
-                            let _published = self.publish_native_link(&link);
-                            self.op_load_dynamic_value(stack, pc, &body, next, size)?;
-                        } else {
-                            push(stack, Value::Void);
-                        }
+                        self.negative_element(array, index, None, stack, locals, parent, pc, &body, next, size)?;
                         continue;
                     }
                     // Reading past the end answers `undefined`, as in JS.
@@ -965,22 +944,7 @@ impl Interp<'_> {
                     let index = pop(stack)?.as_int();
                     let array = pop(stack)?.as_object();
                     if index < 0 {
-                        // As above. (The key of a computed fraction is not kept.)
-                        if index == zun_core::NOT_AN_INDEX {
-                            push(stack, value);
-                            continue;
-                        }
-                        push(stack, Value::Object(array));
-                        push(stack, Value::Str(index.to_string().into()));
-                        push(stack, value);
-                        let link = RootLink {
-                            stack: std::ptr::from_mut(stack.as_mut_slice()),
-                            locals: std::ptr::from_mut(locals.as_mut_slice()),
-                            parent,
-                            marks: Default::default(),
-                        };
-                        let _published = self.publish_native_link(&link);
-                        self.op_store_dynamic_value(stack, pc, &body, next, size)?;
+                        self.negative_element(array, index, Some(value), stack, locals, parent, pc, &body, next, size)?;
                         continue;
                     }
                     if let Err(RunError::Native(message)) =
@@ -1900,10 +1864,8 @@ impl Interp<'_> {
                         Ok(()) => {
                             // `hostHooks.collectGarbage()` asks; this frame is
                             // at a safepoint again and can.
-                            if zun_gc::collection_may_be_requested()
-                                && zun_gc::with_current_heap_mut(|heap| heap.take_collection_request())
-                            {
-                                self.collect(stack, locals, parent, true);
+                            if zun_gc::collection_may_be_requested() {
+                                self.collect_if_requested(stack, locals, parent);
                             }
                         }
                         Err(RunError::Thrown(exception)) => {
@@ -2634,6 +2596,67 @@ impl Interp<'_> {
         }
         self.poll_gc(stack, locals, parent);
         Ok(None)
+    }
+
+    /// Run the full collection the program asked for, if it did.
+    #[cold]
+    #[inline(never)]
+    fn collect_if_requested(
+        &mut self,
+        stack: &mut [Value],
+        locals: &mut [Value],
+        parent: Option<&RootLink>,
+    ) {
+        if zun_gc::with_current_heap_mut(|heap| heap.take_collection_request()) {
+            self.collect(stack, locals, parent, true);
+        }
+    }
+
+    /// `array[-1]`, read or (with a `value`) written: it names a property, not
+    /// an element. The key of a computed fraction is not kept.
+    ///
+    /// Out of line, as the other rare forms are: what the dispatch loop holds
+    /// is on the native stack once per active call.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn negative_element(
+        &mut self,
+        array: zun_gc::Obj,
+        index: i64,
+        value: Option<Value>,
+        stack: &mut Vec<Value>,
+        locals: &mut [Value],
+        parent: Option<&RootLink>,
+        pc: &mut usize,
+        body: &zun_module::MethodBody<'_>,
+        next: usize,
+        size: usize,
+    ) -> Result<(), RunError> {
+        let key = index.to_string();
+        let absent = value.is_none()
+            && !zun_gc::with_current_heap(|heap| heap.dynamic_has(array, &key));
+        if absent || index == zun_core::NOT_AN_INDEX {
+            push(stack, value.unwrap_or(Value::Void));
+            return Ok(());
+        }
+        push(stack, Value::Object(array));
+        push(stack, Value::Str(key.into()));
+        let store = value.is_some();
+        stack.extend(value);
+        let link = RootLink {
+            stack: std::ptr::from_mut(stack.as_mut_slice()),
+            locals: std::ptr::from_mut(locals),
+            parent,
+            marks: Default::default(),
+        };
+        let _published = self.publish_native_link(&link);
+        if store {
+            self.op_store_dynamic_value(stack, pc, body, next, size)?;
+        } else {
+            self.op_load_dynamic_value(stack, pc, body, next, size)?;
+        }
+        Ok(())
     }
 
     /// Poll the adaptive GC budget at an interpreter safepoint.

@@ -238,7 +238,7 @@ impl Interp<'_> {
         heap: &zun_gc::Heap,
         name: &str,
     ) -> Option<Option<zun_core::FunctionHandle>> {
-        if name == "__proto__" {
+        if name == "__proto__" || !heap.names_an_accessor(name) {
             return None;
         }
         let root = heap

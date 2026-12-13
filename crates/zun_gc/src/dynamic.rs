@@ -180,6 +180,8 @@ impl Heap {
         enumerable: bool,
         configurable: bool,
     ) -> bool {
+        let name = name.into();
+        self.note_accessor_name(&name);
         let ok = self
             .dynamic_objects
             .get_mut(&(object.addr() as usize))
@@ -206,6 +208,8 @@ impl Heap {
         enumerable: bool,
         configurable: bool,
     ) -> bool {
+        let name = name.into();
+        self.note_accessor_name(&name);
         let ok = self
             .dynamic_objects
             .get_mut(&(object.addr() as usize))
@@ -240,6 +244,17 @@ impl Heap {
         self.dynamic_objects
             .get(&(object.addr() as usize))
             .is_some_and(|properties| properties.is_enumerable(name))
+    }
+
+    fn note_accessor_name(&mut self, name: &str) {
+        if !self.accessor_names.contains(name) {
+            self.accessor_names.insert(name.to_owned());
+        }
+    }
+
+    /// Whether any object was ever given an accessor of this name.
+    pub fn names_an_accessor(&self, name: &str) -> bool {
+        self.accessor_names.contains(name)
     }
 
     pub fn dynamic_is_accessor(&self, object: Obj, name: &str) -> bool {

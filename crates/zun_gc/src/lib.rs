@@ -446,6 +446,9 @@ pub struct Heap {
     allocated_since_compaction: usize,
     /// Per-heap realm singleton used by `globalThis`/`global` bindings.
     global_object: Option<Obj>,
+    /// Every name some object was ever given an accessor for, so that the search
+    /// for an inherited setter ends at once for all the others.
+    accessor_names: std::collections::HashSet<String>,
     /// Symbols whose properties no listing of keys shows.
     private_symbols: std::collections::HashSet<u64>,
     /// The hidden key that lists the declared fields a script deleted from an
