@@ -76,6 +76,14 @@ pub(crate) fn view_bytes(view: Obj) -> Option<Vec<u8>> {
     })
 }
 
+/// The bytes `start..end` of a view, as far as it has them.
+pub(crate) fn view_bytes_in(view: Obj, start: usize, end: usize) -> Option<Vec<u8>> {
+    zun_gc::with_current_heap(|heap| {
+        let end = end.min(heap.typed_array_len(view)?);
+        (start..end).map(|index| heap.u8_array_get(view, index)).collect()
+    })
+}
+
 pub(crate) fn view_len(view: Obj) -> Option<usize> {
     zun_gc::with_current_heap(|heap| heap.typed_array_len(view))
 }

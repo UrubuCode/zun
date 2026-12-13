@@ -48,6 +48,32 @@ pub fn unit_at_number_str(value: &str, index: f64) -> Option<u16> {
     wtf16::encode(value).nth(position_from_number(index)?)
 }
 
+/// Where `needle` first occurs in `value` at or after the code unit `from`.
+/// Searches the bytes of an ASCII string, whose units they are, so a match near
+/// the start does not cost the length of the string.
+pub fn index_of(value: &crate::ZStr, needle: &crate::ZStr, from: usize) -> Option<usize> {
+    if value.is_ascii_text() {
+        let rest = value.as_str().get(from..)?;
+        return rest.find(needle.as_str()).map(|at| at + from);
+    }
+    let units: Vec<u16> = wtf16::encode(value).collect();
+    let needle: Vec<u16> = wtf16::encode(needle).collect();
+    find_from(&units, &needle, from)
+}
+
+/// The code units `start..end` of `value`, both already within it. Costs the
+/// length of the result for an ASCII string.
+pub fn unit_range(value: &crate::ZStr, start: usize, end: usize) -> crate::ZStr {
+    if start >= end {
+        return crate::ZStr::from("");
+    }
+    if value.is_ascii_text() {
+        return crate::ZStr::from(&value.as_str()[start..end]);
+    }
+    let units: Vec<u16> = wtf16::encode(value).skip(start).take(end - start).collect();
+    crate::ZStr::from(wtf16::from_units(&units))
+}
+
 /// Clamp an integer-or-infinity into `[0, len]`.
 pub fn clamp_index(number: f64, len: usize) -> usize {
     if number <= 0.0 {

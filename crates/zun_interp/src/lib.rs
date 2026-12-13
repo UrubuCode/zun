@@ -20,6 +20,7 @@ mod eval;
 pub mod feedback;
 mod gc_policy;
 mod hooks;
+mod indexed_strings;
 mod integrity;
 mod intrinsic_meta;
 mod json;

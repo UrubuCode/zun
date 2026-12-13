@@ -98,9 +98,7 @@ pub extern "C" fn zun_jit_string_index_of(value: i64, needle: i64) -> i32 {
         let Some(needle) = heap.try_string(needle as u32) else {
             return -1;
         };
-        let value_units: Vec<u16> = zun_core::wtf16::encode(value).collect();
-        let needle_units: Vec<u16> = zun_core::wtf16::encode(needle).collect();
-        zun_core::string_ops::find_from(&value_units, &needle_units, 0)
+        zun_core::string_ops::index_of(value, needle, 0)
             .map(|index| index as i32)
             .unwrap_or(-1)
     })
@@ -183,13 +181,10 @@ pub extern "C" fn zun_jit_string_substring(handle: i64, start: i64, end: i64) ->
         let Some(value) = heap.try_string(handle as u32).cloned() else {
             return 0;
         };
-        let units: Vec<u16> = zun_core::wtf16::encode(&value).collect();
-        let result = zun_core::wtf16::from_units(zun_core::string_ops::substring_units(
-            &units,
-            start as usize,
-            end as usize,
-        ));
-        heap.intern_string_for_compiled(std::rc::Rc::from(result)).into()
+        let length = value.len16();
+        let (start, end) = ((start as usize).min(length), (end as usize).min(length));
+        let result = zun_core::string_ops::unit_range(&value, start.min(end), start.max(end));
+        heap.intern_string_for_compiled(result).into()
     })
 }
 

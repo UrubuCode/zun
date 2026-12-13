@@ -279,13 +279,13 @@ impl Interp<'_> {
 
     /// `buf.toString(encoding, start, end)`.
     fn nb_to_string(&mut self, view: Obj, args: &[Value]) -> Result<Value, RunError> {
-        let bytes = view_bytes(view).ok_or(RunError::BadToken)?;
-        let len = bytes.len();
+        let len = super::node_buffer::view_len(view).ok_or(RunError::BadToken)?;
         let encoding = raw(args, 1);
         let start_arg = raw(args, 2);
         let end_arg = raw(args, 3);
         let text = |s: String| Ok(Value::Str(zun_core::ZStr::from(s.as_str())));
         if !is_present(&encoding) && !is_present(&start_arg) && !is_present(&end_arg) {
+            let bytes = view_bytes(view).ok_or(RunError::BadToken)?;
             return text(nb::decode(&bytes, "utf8"));
         }
         let start_number = self.nb_to_number(&start_arg)?;
@@ -318,7 +318,9 @@ impl Interp<'_> {
             Value::Void => "utf8",
             other => self.nb_encoding(other)?,
         };
-        text(nb::decode(&bytes[start..end], encoding))
+        // The conversions above may have run script code and shrunk the view.
+        let bytes = nb::view_bytes_in(view, start, end).ok_or(RunError::BadToken)?;
+        text(nb::decode(&bytes, encoding))
     }
 
     /// `buf.write(string, offset, length, encoding)`.

@@ -196,6 +196,36 @@ pub(super) fn call_builtin(
             push(stack, Value::Str(left.concat(right)));
             return Ok(());
         }
+        [Value::Str(text), rest @ ..] => {
+            use crate::indexed_strings::{self, Answer};
+            static INDEXED_IDS: std::sync::OnceLock<Vec<(u32, &'static str)>> =
+                std::sync::OnceLock::new();
+            let name = INDEXED_IDS
+                .get_or_init(|| {
+                    ["substring", "slice", "indexOf", "at", "codePointAt", "charCodeAt"]
+                        .into_iter()
+                        .filter_map(|name| Some((zun_natives::resolve("string", name)?.0, name)))
+                        .collect()
+                })
+                .iter()
+                .find(|(candidate, _)| *candidate == id)
+                .map(|&(_, name)| name);
+            let answer = match name.and_then(|name| indexed_strings::call(text, name, rest)) {
+                Some(Answer::Text(part)) => Some(Value::Str(part)),
+                Some(Answer::Number(value)) if !value.is_nan() => {
+                    Some(from_native_value(zun_natives::NativeValue::Int(value as i64), id))
+                }
+                Some(Answer::Undefined) if name == Some("at") => {
+                    Some(from_native_value(zun_natives::NativeValue::Void, id))
+                }
+                // Out of range is an error here: the native raises it.
+                _ => None,
+            };
+            if let Some(answer) = answer {
+                push(stack, answer);
+                return Ok(());
+            }
+        }
         _ => {}
     }
     let native_args: Vec<zun_natives::NativeArg> = args.iter().map(to_native_arg).collect();

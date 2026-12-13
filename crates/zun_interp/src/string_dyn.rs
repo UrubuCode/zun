@@ -183,10 +183,23 @@ impl<'a> Interp<'a> {
     /// return `None` so the caller can fall back to its other dispatch.
     pub(super) fn string_method_dyn(
         &mut self,
-        recv: &str,
+        recv: &zun_core::ZStr,
         name: &str,
         args: &[Value],
     ) -> Result<Option<Value>, RunError> {
+        use super::indexed_strings::{self, Answer};
+        if args.len() <= 2 {
+            let plain = args.iter().map(unbox_arg).collect::<Result<Vec<_>, _>>()?;
+            if let Some(answer) = indexed_strings::call(recv, name, &plain) {
+                return Ok(Some(match answer {
+                    Answer::Text(text) => Value::Str(text),
+                    Answer::Number(value) => number(value),
+                    Answer::Bool(value) => Value::Bool(value),
+                    Answer::Undefined => Value::Void,
+                }));
+            }
+        }
+        let recv: &str = recv;
         let absent = Value::Void;
         let a0 = args.first().unwrap_or(&absent).clone();
         let a1 = args.get(1).unwrap_or(&absent).clone();
