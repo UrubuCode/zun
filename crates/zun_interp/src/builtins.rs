@@ -254,6 +254,17 @@ impl Interp<'_> {
             return Ok(());
         }
         match call_builtin(self, id, stack).map_err(|error| match error {
+            // This is where a nullish receiver on the **builtin** route ends
+            // up, and the message says nothing about it: `t.xs.join(",")` and
+            // `t.m.get(k)` on an unassigned `xs: number[]` / `m: Map<..>`
+            // answer `TypeError: invalid argument to built-in function`, where
+            // node answers `Cannot read properties of undefined (reading
+            // 'join')` / `(reading 'get')`. Catchable, so no abort, but not
+            // node's text. Naming the member here would mean either peeking
+            // the receiver off the stack before every builtin call (a check on
+            // the hot dispatch path) or deriving the member from the native's
+            // name at each of the dozens of `object(args.first())` sites; both
+            // are their own change. Recorded in `docs/refactor-findings.md`.
             RunError::BadToken => {
                 RunError::Native("TypeError: invalid argument to built-in function".into())
             }

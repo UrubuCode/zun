@@ -875,3 +875,88 @@ Still open, found while fixing this:
   `Object.hasOwn(err, "stack")` is true in node and false in Zun, because ours
   resolves through the prototype. Pre-existing divergence, left alone: moving it
   to an own property is an Error-shape change, not a lookup change.
+
+## A reference-typed field slot aborts the engine on every *load* that uses it
+
+Measured 2026-12-13, with the stores-side `value::slot_fit` change already in
+(`5e22c0ef` / `887406b2`). That change made typed slot **stores** total; the
+loads were never covered.
+
+A reference slot encodes absence as address zero and `decode_field` turns a
+zero slot into `Value::Null`. Every consumer of such a slot was written for an
+object, and reached `Value::as_object`, which panics:
+
+```text
+class B0 { xs: number[]; }
+class T extends B0 { xs: number[]; }
+new T().xs.length        -> panic value.rs:228 "expected object, found Null"
+new T().xs[0]            -> the same, from the LoadArray arm
+new T().xs[0] = 7        ->   "   "   , from StoreArray
+new T().xs.push(1)       ->   "   "   , from ArrayPush
+new T().xs.pop()         ->   "   "   , from ArrayPop
+new CD().c.r(1, 2)       -> panic value.rs:239, from op_call_virt_rest
+```
+
+Ordinary TypeScript in every line, no cast anywhere. The field has to be
+declared on **both** a base and a derived class of one chain to reach this:
+with a single declaration `zun_sema::unset_fields::may_be_unset` widens the
+slot to a dynamic one, and the dynamic route already threw correctly.
+
+### FIXED 2026-12-13 — `proto_methods::{member_access_message, array_receiver}`
+
+Every array arm now takes its receiver through `value::field_receiver` (the
+total form of `as_object`, already used by the field arms) and reports a
+non-object as the `TypeError` node throws. Both rest-argument virtual call arms
+(`lib.rs` for `CallVirtRestArray`, `call_rest.rs` for `CallVirtRest`) got the
+null check the fixed-arity `CallVirt` arm has carried since nullable references
+landed. `field_receiver_message` was split so that
+`proto_methods::member_access_message` is **the one place** that builds
+`Cannot {read,set} properties of X ({reading,setting} 'm')`, shared by the
+dynamic route, the typed field arms, the array arms and the JIT's
+null-dereference raise.
+
+`Value::as_bool` and `Value::as_str` were deleted: they panicked on value
+shapes ordinary code produces and had **no caller in the workspace** (every
+`as_bool()` / `as_str()` in the tree is `Any::as_bool` or `ZStr::as_str`).
+`Value::as_int` became total (JS `ToInteger` on `as_number`), as `as_number`
+already was. `Value::as_object` is the one accessor that cannot be made total —
+a reference has no in-band absent value — and its remaining callers are
+operands a preceding check has settled (an awaited promise, a compiler-built
+rest array, a `JitKind::Object` slot that `slot_fit` guarantees).
+
+### Still divergent from node, by measurement
+
+- **An array method or collection member on the builtin route says nothing
+  about the member.** `t.xs.join(",")`, `t.xs.map(f)`, `t.m.get(k)`,
+  `t.s.add(1)` answer `TypeError: invalid argument to built-in function` where
+  node answers `Cannot read properties of undefined (reading 'join')` and so
+  on. Catchable, so nothing aborts, but the text is the generic one:
+  `builtins::execute_builtin` has only the native's id, and by the time the
+  `BadToken` surfaces `call_builtin` has already drained the receiver off the
+  stack. Naming the member would mean peeking the receiver before every
+  builtin call (a check on the hot dispatch path) or deriving the member from
+  the native's name at each of the dozens of `object(args.first())` sites.
+  Left as its own change; the comment at the mapping site says so.
+- **`for...of` and spread name no expression.** Now `TypeError: value is not
+  iterable` (it was `invalid argument to built-in function`), which is the
+  wording the engine already uses for this condition in `runtime_iter`,
+  `mapset` and `generator`. node says `TypeError: t.xs is not iterable`, naming
+  the source expression, which Tier 0 does not carry.
+- **A call through a null function-typed field says `f is not a function`**
+  where node says `t.f is not a function` — the member without its receiver
+  expression. Same cause as above.
+- **`null` where node says `undefined`.** Every message in this family says
+  `null` where node and Bun say `undefined`, because a reference slot has one
+  encoding for absence (address zero) and decodes it as `Value::Null`. This is
+  the layout decision already recorded in this file, not a wording bug, and it
+  is why the three new `tests/classes/null-*-slot-*.ts` fixtures print the
+  error **name** only: Bun words these messages a third way
+  (`undefined is not an object (evaluating 't.xs.length')`), so a fixture that
+  printed the text would be `bun_node_diverge` and prove nothing. The exact
+  strings are pinned in
+  `crates/zun_vm/tests/equivalence_typed_slot_loads.rs` instead.
+- **Tier 1 cannot reach an array field at all.** `eligible::field_jit_ok`
+  admits `Num | Bool | Object | String` and not `Array`, so a method touching
+  one is refused compilation, and Tier 1's array ops have no null check
+  (`emit_null_check` is used only for field access and calls). Verified with
+  `ZUN_JIT_TRACE=1`. When `Array` is admitted, those ops need the check first.

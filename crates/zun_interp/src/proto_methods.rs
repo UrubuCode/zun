@@ -49,6 +49,52 @@ pub(crate) fn slot_refusal_message(name: &str, value: &Value) -> String {
     format!("TypeError: Cannot store {shown} in the typed field `{name}`")
 }
 
+/// Node's wording for a member access whose receiver is not an object:
+/// `Cannot read properties of null (reading 'length')`, or
+/// `Cannot set properties of undefined (setting '0')`.
+///
+/// **The one place that builds it.** The typed field arms, the typed array
+/// arms and the JIT's null-dereference raise all end here, so a null reference
+/// says the same thing whatever route found it. `member` is the property node
+/// names: the field for `t.c.v`, `'length'` / `'push'` for an array operation,
+/// the index for an element access.
+pub(crate) fn member_access_message(receiver: &Value, member: &str, storing: bool) -> String {
+    let shown = match receiver {
+        Value::Void => "undefined".to_owned(),
+        Value::Null => "null".to_owned(),
+        other => crate::collections::describe_received(other),
+    };
+    let (verb, gerund) = if storing {
+        ("set", "setting")
+    } else {
+        ("read", "reading")
+    };
+    format!("Cannot {verb} properties of {shown} ({gerund} '{member}')")
+}
+
+/// The object an array arm operates on, or the whole `throw_native!` message
+/// node answers instead.
+///
+/// A reference-typed slot decodes absence as `Value::Null` (address zero), so
+/// an unassigned `xs: number[]` reaches `ArrayLength` / `LoadArray` /
+/// `ArrayPush` as `Null`. Those arms read the receiver with
+/// `Value::as_object`, which **aborted the process** on it:
+/// `panicked at value.rs: expected object, found Null` for the ordinary
+/// `class T { xs: number[] } new T().xs.length`.
+pub(crate) fn array_receiver(
+    value: &Value,
+    member: &str,
+    storing: bool,
+) -> Result<zun_gc::Obj, String> {
+    match crate::value::field_receiver(value) {
+        Some(object) => Ok(object),
+        None => Err(format!(
+            "TypeError: {}",
+            member_access_message(value, member, storing)
+        )),
+    }
+}
+
 impl Interp<'_> {
     /// Whether `object` carries the brand for a **private** field, i.e. its
     /// class chain actually reaches the type that declares the field.
@@ -205,17 +251,7 @@ impl Interp<'_> {
             .get((token.rid() as usize).wrapping_sub(1))
             .map(|field| self.module.strings.get(field.name).to_owned())
             .unwrap_or_default();
-        let shown = match receiver {
-            Value::Void => "undefined".to_owned(),
-            Value::Null => "null".to_owned(),
-            other => crate::collections::describe_received(other),
-        };
-        let (verb, gerund) = if storing {
-            ("set", "setting")
-        } else {
-            ("read", "reading")
-        };
-        format!("Cannot {verb} properties of {shown} ({gerund} '{field}')")
+        member_access_message(receiver, &field, storing)
     }
 
     pub(crate) fn proto_type_error(&mut self, message: &str) -> RunError {

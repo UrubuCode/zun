@@ -10,8 +10,22 @@ impl<'a> Interp<'a> {
     pub(super) fn col_iterator(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
             "arrayIteratorNew" => {
-                let array =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let receiver = args.first().ok_or(RunError::BadToken)?;
+                // `for (const x of t.xs)` with an unassigned `xs: number[]`
+                // reaches here with the null reference the slot decodes to.
+                // Through `BadToken` that answered
+                // `TypeError: invalid argument to built-in function`, which is
+                // catchable but says nothing. node names the expression
+                // (`TypeError: t.xs is not iterable`), which is source text the
+                // interpreter does not have; `value is not iterable` is the
+                // wording the engine already uses for the same condition
+                // (`runtime_iter`, `mapset`, `generator`).
+                if matches!(receiver, Value::Null | Value::Void) {
+                    return Err(RunError::Native(
+                        "TypeError: value is not iterable".to_string(),
+                    ));
+                }
+                let array = object(receiver).ok_or(RunError::BadToken)?;
                 let iterator =
                     zun_gc::with_current_heap_mut(|heap| heap.alloc_array_iterator(array))
                         .ok_or(RunError::BadToken)?;

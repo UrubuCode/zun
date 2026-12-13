@@ -166,11 +166,25 @@ impl Value {
         }
     }
 
-    /// Interpret the value as an integer (i64 container), or panic.
+    /// Interpret the value as an integer (i64 container).
+    ///
+    /// Total, for the same reason [`Value::as_number`] is: the verifier types
+    /// these operands as integers, but a single `as any` can put a string or a
+    /// `null` there and valid user code must not abort the engine. The
+    /// conversion is JS `ToInteger` on [`Value::as_number`] (NaN is 0, a
+    /// fraction truncates towards zero) and saturates at the i64 ends, since
+    /// `as i64` on an out-of-range float is already saturating.
     pub fn as_int(&self) -> i64 {
         match self {
             Value::Int(n, _) => *n,
-            other => panic!("expected int, found {other:?}"),
+            other => {
+                let n = other.as_number();
+                if n.is_nan() {
+                    0
+                } else {
+                    n.trunc() as i64
+                }
+            }
         }
     }
 
@@ -182,21 +196,12 @@ impl Value {
         }
     }
 
-    /// Interpret the value as a boolean, or panic (see [`Value::as_number`]).
-    pub fn as_bool(&self) -> bool {
-        match self {
-            Value::Bool(b) => *b,
-            other => panic!("expected bool, found {other:?}"),
-        }
-    }
-
-    /// Interpret the value as a string, or panic (see [`Value::as_number`]).
-    pub fn as_str(&self) -> &str {
-        match self {
-            Value::Str(s) => s,
-            other => panic!("expected string, found {other:?}"),
-        }
-    }
+    // `as_bool` and `as_str` used to sit here and panic on a value shape
+    // ordinary code can produce. They had **no caller** in the workspace
+    // (every `as_bool()` / `as_str()` hit is `Any::as_bool` or `ZStr::as_str`),
+    // so they were two reachable-looking aborts guarding nothing and are gone.
+    // Boolean and string operands go through `stack.rs` (`convert`, `to_number`)
+    // or `collections::unbox_arg`, which are already total.
 
     /// Render the value the way `print` should show it.
     pub fn display(&self) -> String {
@@ -213,8 +218,14 @@ impl Value {
         }
     }
 
-    /// Interpret the value as an object reference, or panic (see
-    /// [`Value::as_number`]).
+    /// Interpret the value as an object reference, or panic.
+    ///
+    /// **Not total, and it cannot be**: a reference has no in-band absent
+    /// value, so there is nothing to answer for `null`. Every arm that takes a
+    /// reference out of a typed slot therefore goes through
+    /// [`field_receiver`] and reports a `None` as node's `TypeError`; this
+    /// accessor is for operands a preceding check has already settled as an
+    /// object (an awaited promise, a compiler-built rest array).
     pub fn as_object(&self) -> zun_gc::Obj {
         match self {
             Value::Object(o) => *o,
@@ -230,8 +241,10 @@ impl Value {
     }
 }
 
-/// The object a typed field access addresses, or `None` when the receiver is
-/// not one.
+/// The object a typed member access addresses, or `None` when the receiver is
+/// not one. The total form of [`Value::as_object`], used by the field arms and
+/// by every array arm (a reference slot decodes absence as `Value::Null`, so
+/// `t.xs.length` on an unassigned `xs` arrives here).
 ///
 /// `as_object` panics in that case, which aborted the engine on an ordinary
 /// JS mistake: a class method reached with no receiver (`[x].map(inst.m)`,

@@ -337,6 +337,26 @@ impl Interp<'_> {
                 Some(Value::Object(object))
                     if zun_gc::with_current_heap(|heap| heap.array_len(*object).is_some())
             );
+        // `null.m(...rest)` is a TypeError at the call, as it is for the
+        // fixed-arity `CallVirt` arm: a null receiver has no header to
+        // dispatch on, and `as_object` below **aborted the engine** on one
+        // (`c.c.r(1, 2)` with an unassigned `c: D` -- a typed reference slot
+        // reads back as the null reference). The fixed-arity arm has carried
+        // this check since nullable references landed; the rest-argument arms
+        // never got it.
+        if let Some(receiver @ (Value::Null | Value::Void)) = values.first() {
+            let name = self.module.strings.get(static_method.name).to_owned();
+            let message = crate::proto_methods::member_access_message(receiver, &name, false);
+            // Written out instead of `throw_native_arm!`: this arm takes `pc`
+            // as `&mut usize`, and the macro reborrows it.
+            let Some(exception) = self.make_error_value("TypeError", &message) else {
+                return Err(RunError::Native(format!("TypeError: {message}")));
+            };
+            if self.route_exception(body, stack, pc, next - size, &exception) {
+                return Ok(ArmFlow::Continue);
+            }
+            return Err(RunError::Thrown(exception));
+        }
         let target = if primitive_receiver {
             token.rid()
         } else {

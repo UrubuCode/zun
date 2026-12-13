@@ -1268,12 +1268,9 @@ impl Interp<'_> {
                 other => other.clone(),
             };
             if matches!(concrete, Value::Void | Value::Null) {
-                let kind = if matches!(concrete, Value::Null) {
-                    "null"
-                } else {
-                    "undefined"
-                };
-                let message = format!("Cannot read properties of {kind}");
+                // Node names the key: `a[0]` on a null `a` is `(reading '0')`.
+                let message =
+                    crate::proto_methods::member_access_message(&concrete, &key.display(), false);
                 match self.new_error_object("TypeError", &message) {
                     Some(error) => {
                         let exception = Value::Object(error);
@@ -1948,22 +1945,29 @@ impl Interp<'_> {
                     .unwrap_or(Value::Void),
                 other => other,
             };
-            let kind = match concrete {
-                Value::Null => "null",
-                Value::Void => "undefined",
-                _ => {
-                    // A primitive receiver keeps no own property.
-                    push(stack, value);
-                    return Ok(ArmFlow::Next);
-                }
-            };
+            if !matches!(concrete, Value::Null | Value::Void) {
+                // A primitive receiver keeps no own property.
+                push(stack, value);
+                return Ok(ArmFlow::Next);
+            }
+            // Node names the key being set, here as everywhere else
+            // (`a[0] = 1` on a null `a` is `(setting '0')`). This arm left it
+            // out, so the dynamic index route said less than the dynamic
+            // *member* route five hundred lines above it.
             throw_native_arm!(
                 self,
                 body,
                 stack,
                 pc,
                 next - size,
-                format!("TypeError: Cannot set properties of {kind}")
+                format!(
+                    "TypeError: {}",
+                    crate::proto_methods::member_access_message(
+                        &concrete,
+                        &key.display(),
+                        true
+                    )
+                )
             );
         };
         // A typed array receiver: integer-indexed element write.

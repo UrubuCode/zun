@@ -907,8 +907,21 @@ impl Interp<'_> {
                     push(stack, Value::Object(array));
                 }
                 Opcode::LoadArray => {
-                    let index = pop(stack)?.as_int();
-                    let array = pop(stack)?.as_object();
+                    let index_value = pop(stack)?;
+                    let index = index_value.as_int();
+                    let receiver = pop(stack)?;
+                    // Node names the index as the property being read:
+                    // `t.xs[0]` on a null `xs` is `(reading '0')`.
+                    let array = match proto_methods::array_receiver(
+                        &receiver,
+                        &index_value.display(),
+                        false,
+                    ) {
+                        Ok(array) => array,
+                        Err(message) => {
+                            throw_native!(self, body, stack, pc, next - size, message)
+                        }
+                    };
                     if index < 0 {
                         self.negative_element(array, index, None, stack, locals, parent, pc, &body, next, size)?;
                         continue;
@@ -941,8 +954,19 @@ impl Interp<'_> {
                 }
                 Opcode::StoreArray => {
                     let value = pop(stack)?;
-                    let index = pop(stack)?.as_int();
-                    let array = pop(stack)?.as_object();
+                    let index_value = pop(stack)?;
+                    let index = index_value.as_int();
+                    let receiver = pop(stack)?;
+                    let array = match proto_methods::array_receiver(
+                        &receiver,
+                        &index_value.display(),
+                        true,
+                    ) {
+                        Ok(array) => array,
+                        Err(message) => {
+                            throw_native!(self, body, stack, pc, next - size, message)
+                        }
+                    };
                     if index < 0 {
                         self.negative_element(array, index, Some(value), stack, locals, parent, pc, &body, next, size)?;
                         continue;
@@ -981,7 +1005,13 @@ impl Interp<'_> {
                     push(stack, value);
                 }
                 Opcode::ArrayLength => {
-                    let array = pop(stack)?.as_object();
+                    let receiver = pop(stack)?;
+                    let array = match proto_methods::array_receiver(&receiver, "length", false) {
+                        Ok(array) => array,
+                        Err(message) => {
+                            throw_native!(self, body, stack, pc, next - size, message)
+                        }
+                    };
                     // An `arguments` object reports its fixed own `length`, not
                     // the backing array's live one: `arguments[5] = x` adds an
                     // index and leaves the count alone.
@@ -993,7 +1023,13 @@ impl Interp<'_> {
                     push(stack, Value::Int(length as i64, zun_il::NumKind::U64));
                 }
                 Opcode::ArrayPop => {
-                    let array = pop(stack)?.as_object();
+                    let receiver = pop(stack)?;
+                    let array = match proto_methods::array_receiver(&receiver, "pop", false) {
+                        Ok(array) => array,
+                        Err(message) => {
+                            throw_native!(self, body, stack, pc, next - size, message)
+                        }
+                    };
                     // `pop()` on an empty array answers `undefined`.
                     if zun_gc::with_current_heap(|heap| heap.array_len(array)) == Some(0) {
                         push(stack, Value::Void);
@@ -1015,7 +1051,13 @@ impl Interp<'_> {
                 }
                 Opcode::ArrayPush => {
                     let value = pop(stack)?;
-                    let array = pop(stack)?.as_object();
+                    let receiver = pop(stack)?;
+                    let array = match proto_methods::array_receiver(&receiver, "push", false) {
+                        Ok(array) => array,
+                        Err(message) => {
+                            throw_native!(self, body, stack, pc, next - size, message)
+                        }
+                    };
                     if let Err(RunError::Native(message)) =
                         self.guard_array(array, integrity::ArrayOp::Add)
                     {
@@ -2307,6 +2349,18 @@ impl Interp<'_> {
                     let primitive_receiver = matches!(receiver, Value::Str(_) | Value::Float(_, _))
                         || matches!(receiver, Value::Object(object)
                             if zun_gc::with_current_heap(|heap| heap.array_len(*object).is_some()));
+                    // `null.m(...rest)` is a TypeError at the call, exactly as
+                    // the fixed-arity `CallVirt` arm above already answers it:
+                    // a null receiver has no header to dispatch on, and
+                    // `as_object` below aborted the engine on one.
+                    if matches!(receiver, Value::Null | Value::Void) {
+                        let name = self.module.strings.get(static_method.name).to_owned();
+                        let message = format!(
+                            "TypeError: {}",
+                            proto_methods::member_access_message(receiver, &name, false)
+                        );
+                        throw_native!(self, body, stack, pc, next - size, message);
+                    }
                     let target = if primitive_receiver {
                         token.rid()
                     } else {
