@@ -90,16 +90,12 @@ impl<'a> Interp<'a> {
             "functionConstruct" => self.function_construct(args),
             "functionBoxIs" => {
                 // Handle identity between a `functionBox` record and a function.
-                let boxed =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let boxed = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
                 let target = match args.get(1).ok_or(RunError::BadToken)? {
                     Value::Function(handle) => *handle,
                     _ => return Err(RunError::BadToken),
                 };
-                let same =
-                    zun_gc::with_current_heap(|heap| heap.dynamic_get_function(boxed, "__boxedFn"))
-                        .is_some_and(|stored| stored == target);
-                Ok(Value::Bool(same))
+                Ok(Value::Bool(matches!(boxed, Value::Function(stored) if stored == target)))
             }
             "functionBox" => {
                 // Wrap a callable in a GC-traced object so it can ride through

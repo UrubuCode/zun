@@ -91,9 +91,11 @@ impl Value {
             Value::Float(value, _) => Some(zun_core::Any::float(*value)),
             Value::Bool(value) => Some(zun_core::Any::bool(*value)),
             Value::Object(object) => Some(zun_core::Any::object(object.addr() as usize)),
-            // Function values are kept out of Any so their environment stays
-            // visible to precise managed-root handling.
-            Value::Function(_) => None,
+            // A callable has no tag: a function cell, a heap object that keeps
+            // its environment alive, stands for it. Unboxing yields it again.
+            Value::Function(handle) => {
+                Some(zun_core::Any::object(heap.function_cell(*handle).addr() as usize))
+            }
             Value::Str(value) => Some(zun_core::Any::string(heap.intern_string(value.clone()))),
             Value::Void => Some(zun_core::Any::void()),
             Value::Null => Some(zun_core::Any::null()),
@@ -101,16 +103,9 @@ impl Value {
         }
     }
 
-    /// Like [`Value::box_any`], but a callable is wrapped in a function cell (a
-    /// dynamic object standing for it) so collections (`Set<fn>`, `Map` values)
-    /// can hold it. Unboxing a cell yields the function again.
+    /// [`Value::box_any`], at the places that were written to expect a callable.
     pub fn box_any_cell(&self, heap: &mut zun_gc::Heap) -> Option<zun_core::Any> {
-        match self {
-            Value::Function(handle) => Some(zun_core::Any::object(
-                heap.function_cell(*handle).addr() as usize,
-            )),
-            other => other.box_any(heap),
-        }
+        self.box_any(heap)
     }
 
     /// Unbox a dynamic value, rejecting invalid tags or stale string handles.
@@ -495,11 +490,15 @@ mod tests {
     }
 
     #[test]
-    fn function_values_keep_their_handle_without_dynamic_boxing() {
-        let value = Value::Function(zun_core::FunctionHandle::new(4, Some(0x2000)));
-        assert_eq!(value.display(), "[function]");
+    fn a_function_boxes_to_one_cell_and_unboxes_to_itself() {
+        let function = zun_core::FunctionHandle::new(7, None);
         let mut heap = zun_gc::Heap::new();
-        assert!(value.box_any(&mut heap).is_none());
+        let boxed = Value::Function(function).box_any(&mut heap).expect("boxable");
+        assert_eq!(Value::Function(function).box_any(&mut heap), Some(boxed));
+        assert!(matches!(
+            Value::unbox_any(boxed, &heap),
+            Some(Value::Function(unboxed)) if unboxed == function
+        ));
     }
 
     #[test]

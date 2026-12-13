@@ -802,10 +802,12 @@ impl Heap {
 
     /// The callable a function cell stands for, or `None` for any other object.
     pub fn function_of_cell(&self, object: Obj) -> Option<zun_core::FunctionHandle> {
+        // Two kinds of box exist, the canonical cell and the one an array or a
+        // call makes for each value; both are the function they hold.
         if self.dynamic_objects.is_empty() {
             return None;
         }
-        self.dynamic_get_function(object, FUNCTION_CELL_KEY)
+        self.boxed_function(object)
     }
 }
 

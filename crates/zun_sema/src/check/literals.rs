@@ -94,23 +94,14 @@ impl Checker<'_> {
                     (checked.ty, &property.key)
                 {
                     let key = self.check_expr(cx, key_expr);
-                    let slot_builtin = if key.ty == Ty::Symbol || key.ty == Ty::Any {
-                        self.resolve_collection(span, "dynamicSetSymbolFunction")
-                            .map(|builtin| (builtin, Self::box_to_any(key)))
-                    } else if key.ty == Ty::String {
-                        self.resolve_collection(span, "dynamicSetFunction")
-                            .map(|builtin| (builtin, key))
-                    } else {
-                        None
-                    };
-                    if let Some((builtin, key)) = slot_builtin {
+                    // It also names the function after the key.
+                    if let Some(builtin) = self.resolve_collection(span, "dynamicSetSymbolFunction")
+                    {
                         entries.push(hir::ObjectEntry::Install {
                             builtin,
-                            args: vec![key, checked],
+                            args: vec![Self::box_to_any(key), checked],
                         });
-                        return;
                     }
-                    self.error(span, "a computed method key must be a string or a Symbol");
                     return;
                 }
                 let value = Self::box_to_any(checked);
@@ -205,28 +196,15 @@ impl Checker<'_> {
                         let key = self.check_expr(cx, key);
                         // A `Symbol` computed key routes to the symbol-function
                         // slot (the enabler for user `[Symbol.iterator]` /
-                        // `[Symbol.hasInstance]` methods); a string key uses the
-                        // ordinary string function slot.
-                        if key.ty == Ty::Symbol || key.ty == Ty::Any {
-                            if let Some(builtin) =
-                                self.resolve_collection(span, "dynamicSetSymbolFunction")
-                            {
-                                entries.push(hir::ObjectEntry::Install {
-                                    builtin,
-                                    args: vec![Self::box_to_any(key), func],
-                                });
-                            }
-                        } else if key.ty == Ty::String {
-                            if let Some(builtin) =
-                                self.resolve_collection(span, "dynamicSetFunction")
-                            {
-                                entries.push(hir::ObjectEntry::Install {
-                                    builtin,
-                                    args: vec![key, func],
-                                });
-                            }
-                        } else {
-                            self.error(span, "a computed method key must be a string or a Symbol");
+                        // `[Symbol.hasInstance]` methods), any other to the string
+                        // slot; the function is named after the key.
+                        if let Some(builtin) =
+                            self.resolve_collection(span, "dynamicSetSymbolFunction")
+                        {
+                            entries.push(hir::ObjectEntry::Install {
+                                builtin,
+                                args: vec![Self::box_to_any(key), func],
+                            });
                         }
                     }
                     _ => {

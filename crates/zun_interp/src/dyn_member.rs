@@ -19,6 +19,56 @@ impl Interp<'_> {
         next: usize,
         size: usize,
     ) -> Result<ArmFlow, RunError> {
+        if crate::object_proto_mode(self.dynamic_name(&instr.operand)?).is_none() {
+            return self.load_dynamic(stack, pc, body, instr, next, size);
+        }
+        // A method every object has: what no nearer holder answered comes from
+        // `Object.prototype`.
+        let name = self.dynamic_name(&instr.operand)?.to_owned();
+        let inherited = self.inherited_member(stack.last(), &name);
+        let resume = *pc;
+        let flow = self.load_dynamic(stack, pc, body, instr, next, size)?;
+        Self::answer_inherited(stack, inherited, *pc == resume);
+        Ok(flow)
+    }
+
+    /// The `Object.prototype` method `receiver.name` reads when nothing nearer
+    /// has one.
+    fn inherited_member(&self, receiver: Option<&Value>, name: &str) -> Option<Value> {
+        let receiver = crate::collections::unbox_arg(receiver?).ok()?;
+        let receiver = zun_gc::with_current_heap(|heap| {
+            crate::collections::unbox_function_box(receiver, heap)
+        });
+        self.inherits_object_method(&receiver, name)
+            .then(|| self.object_proto_method_value(name))
+            .flatten()
+    }
+
+    /// Replace an `undefined` the read just pushed by the inherited method.
+    /// `completed` is false when a throw was routed to a handler instead.
+    fn answer_inherited(stack: &mut [Value], inherited: Option<Value>, completed: bool) {
+        let (Some(method), Some(top)) = (inherited, stack.last_mut()) else {
+            return;
+        };
+        let missing = match top {
+            Value::Void => true,
+            Value::Any(any) => any.tag() == zun_core::AnyTag::Void,
+            _ => false,
+        };
+        if missing && completed {
+            *top = method;
+        }
+    }
+
+    fn load_dynamic(
+        &mut self,
+        stack: &mut Vec<Value>,
+        pc: &mut usize,
+        body: &zun_module::MethodBody<'_>,
+        instr: Instruction,
+        next: usize,
+        size: usize,
+    ) -> Result<ArmFlow, RunError> {
         let name = self.dynamic_name(&instr.operand)?.to_owned();
         let popped = pop(stack)?;
         if name == "length" || name == "name" {
@@ -712,7 +762,7 @@ impl Interp<'_> {
                     && heap.array_len(object).is_none()
             }) && !self.chain_ends_at_null(object)
         {
-            self.object_proto_method_value(object, name.as_str())
+            self.object_proto_method_value(name.as_str())
                 .unwrap_or(Value::Void)
         } else {
             value
@@ -1053,6 +1103,34 @@ impl Interp<'_> {
     }
 
     pub(super) fn op_load_dynamic_value(
+        &mut self,
+        stack: &mut Vec<Value>,
+        pc: &mut usize,
+        body: &zun_module::MethodBody<'_>,
+        next: usize,
+        size: usize,
+    ) -> Result<ArmFlow, RunError> {
+        let name = match stack.last() {
+            Some(Value::Str(name)) => Some(name.clone()),
+            Some(Value::Any(any)) if any.as_string().is_some() => {
+                match zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap)) {
+                    Some(Value::Str(name)) => Some(name),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let receiver = stack.len().checked_sub(2).and_then(|at| stack.get(at));
+        let inherited = name
+            .filter(|name| crate::object_proto_mode(name).is_some())
+            .and_then(|name| self.inherited_member(receiver, &name));
+        let resume = *pc;
+        let flow = self.load_dynamic_value(stack, pc, body, next, size)?;
+        Self::answer_inherited(stack, inherited, *pc == resume);
+        Ok(flow)
+    }
+
+    fn load_dynamic_value(
         &mut self,
         stack: &mut Vec<Value>,
         pc: &mut usize,
@@ -1701,7 +1779,7 @@ impl Interp<'_> {
                             && crate::collections::inherits_object_prototype(heap, object)
                     }) =>
                 {
-                    self.object_proto_method_value(object, key)
+                    self.object_proto_method_value(key)
                         .unwrap_or(Value::Void)
                 }
                 Ok(v) => v,

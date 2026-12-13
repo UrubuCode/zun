@@ -398,8 +398,17 @@ impl<'a> Interp<'a> {
                 Ok(Value::Bool(has))
             }
             "objectIsPrototypeOf" => {
-                let prototype =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let prototype = match unbox_arg(args.first().ok_or(RunError::BadToken)?)? {
+                    Value::Function(handle) => crate::function_expando_bag(handle),
+                    receiver => match object(&receiver) {
+                        Some(prototype) => prototype,
+                        None if matches!(receiver, Value::Void | Value::Null) => {
+                            return Err(RunError::BadToken)
+                        }
+                        // No object inherits from a primitive.
+                        None => return Ok(Value::Bool(false)),
+                    },
+                };
                 let target = args.get(1).ok_or(RunError::BadToken)?;
                 // A function or a class inherits `Function.prototype`; a
                 // primitive inherits nothing here.
@@ -1310,6 +1319,17 @@ impl<'a> Interp<'a> {
                 // its expando bag; an initialised declared static field is
                 // enumerable too. A function value answers from its bag.
                 let first = args.first().ok_or(RunError::BadToken)?;
+                match unbox_arg(first) {
+                    // A string owns its units; `length` is not enumerable.
+                    Ok(Value::Str(text)) => {
+                        let unit = key.parse::<usize>().ok().filter(|at| at.to_string() == key);
+                        return Ok(Value::Bool(unit.is_some_and(|at| at < text.len16())));
+                    }
+                    Ok(Value::Int(..) | Value::Float(..) | Value::Bool(_)) => {
+                        return Ok(Value::Bool(false));
+                    }
+                    _ => {}
+                }
                 if let Ok(Value::Any(descriptor)) = unbox_arg(first) {
                     if let Some(token) = descriptor.as_class_descriptor() {
                         let stored = Self::class_expando_peek(token).is_some_and(|bag| {

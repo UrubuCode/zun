@@ -267,20 +267,24 @@ impl<'a> Interp<'a> {
                 };
                 let symbol = match args.get(1).ok_or(RunError::BadToken)? {
                     Value::Any(any) => any.as_symbol(),
-                    _ => return Err(RunError::BadToken),
+                    _ => None,
                 };
-                match symbol {
+                let key_name = match symbol {
                     Some(symbol) => zun_gc::with_current_heap_mut(|heap| {
                         heap.dynamic_set_symbol_function(object, symbol, function);
+                        heap.symbol_description(symbol)
+                            .map_or(String::new(), |description| format!("[{description}]"))
                     }),
                     None => {
                         // A runtime key that is not a symbol names an ordinary method.
                         let name = self.dyn_to_string(&args[1])?;
                         zun_gc::with_current_heap_mut(|heap| {
-                            heap.dynamic_set_function(object, name, function);
+                            heap.dynamic_set_function(object, name.clone(), function);
                         });
+                        name
                     }
-                }
+                };
+                self.name_anonymous_function(function, &key_name);
                 Ok(Value::Void)
             }
             "instanceofBuiltin" => {
@@ -573,5 +577,26 @@ impl<'a> Interp<'a> {
             }
             _ => Err(RunError::BadToken),
         }
+    }
+}
+
+impl Interp<'_> {
+    /// SetFunctionName for a function defined under a computed key, whose name
+    /// is known only now. One that has a name keeps it.
+    fn name_anonymous_function(&mut self, function: zun_core::FunctionHandle, name: &str) {
+        if function.is_bound() || function.builtin_method().is_some() {
+            return;
+        }
+        let own = self.function_meta(function, "name");
+        if matches!(&own, Some(Value::Str(own)) if !own.is_empty()) {
+            return;
+        }
+        let bag = crate::function_expando_bag(function);
+        zun_gc::with_current_heap_mut(|heap| {
+            if !heap.dynamic_has_own(bag, "name") {
+                let name = zun_core::Any::string(heap.intern_string(name));
+                heap.dynamic_define_data(bag, "name", name, false, false, true);
+            }
+        });
     }
 }

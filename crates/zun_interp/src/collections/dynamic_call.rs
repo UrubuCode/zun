@@ -404,6 +404,9 @@ impl<'a> Interp<'a> {
                                 .unwrap_or_else(zun_core::Any::void);
                             return Ok(Value::Any(boxed));
                         }
+                        if let Some(result) = self.inherited_object_method(args) {
+                            return result;
+                        }
                         return match self
                             .new_error_object("TypeError", &format!("{member} is not a function"))
                         {
@@ -923,6 +926,9 @@ impl<'a> Interp<'a> {
                         && heap.dynamic_has(namespace, &member)
                         && !heap.dynamic_is_accessor(namespace, &member)
                 }) {
+                    if let Some(result) = self.inherited_object_method(args) {
+                        return result;
+                    }
                     return match self
                         .new_error_object("TypeError", &format!("{member} is not a function"))
                     {
@@ -985,6 +991,9 @@ impl<'a> Interp<'a> {
                         other => other,
                     };
                     let Value::Function(handle) = callee else {
+                        if let Some(result) = self.inherited_object_method(args) {
+                            return result;
+                        }
                         return match self
                             .new_error_object("TypeError", &format!("{member} is not a function"))
                         {
@@ -1398,6 +1407,9 @@ impl<'a> Interp<'a> {
                 {
                     if let Some(replacement) = self.replaced_method(namespace, &member) {
                         let Some(handle) = super::callback_handle(&replacement) else {
+                            if let Some(result) = self.inherited_object_method(args) {
+                                return result;
+                            }
                             let message = format!("{member} is not a function");
                             return Err(match self.new_error_object("TypeError", &message) {
                                 Some(object) => RunError::Thrown(Value::Object(object)),
@@ -1595,6 +1607,9 @@ impl<'a> Interp<'a> {
                     if OPTIONAL_PROBE.with(|flag| flag.get()) {
                         return Err(RunError::BadToken);
                     }
+                    if let Some(result) = self.inherited_object_method(args) {
+                        return result;
+                    }
                     return match self
                         .new_error_object("TypeError", &format!("{member} is not a function"))
                     {
@@ -1618,5 +1633,62 @@ impl<'a> Interp<'a> {
             }
             _ => Err(RunError::BadToken),
         }
+    }
+}
+
+impl Interp<'_> {
+    /// Whether `receiver` inherits `Object.prototype`'s own version of the
+    /// method `name`, nothing nearer having answered: every value but `null`,
+    /// `undefined` and an object whose chain ends early does. A built-in class
+    /// with a conversion of its own is left out of the three conversions, whose
+    /// plain version would be a wrong answer for it.
+    pub(crate) fn inherits_object_method(&self, receiver: &Value, name: &str) -> bool {
+        if crate::object_proto_mode(name).is_none() {
+            return false;
+        }
+        let converts = matches!(name, "toString" | "toLocaleString" | "valueOf");
+        match receiver {
+            Value::Void | Value::Null => false,
+            Value::Object(object) => {
+                let object = *object;
+                let (listed, own) = zun_gc::with_current_heap(|heap| {
+                    (
+                        heap.is_dynamic_object(object) || heap.array_len(object).is_some(),
+                        heap.dynamic_has_own(object, name),
+                    )
+                });
+                !own && !(listed && self.chain_ends_at_null(object))
+                    && (!converts
+                        || name != "toString"
+                        || (crate::typed_arrays::element_of(object).is_none()
+                            && self.instance_class_prototype(object).is_some())
+                        || zun_gc::with_current_heap(|heap| {
+                            heap.map_len(object).is_some()
+                                || heap.set_len(object).is_some()
+                                || heap.promise_state(object).is_some()
+                        }))
+            }
+            Value::Any(any) => any.as_symbol().is_none() && !converts,
+            Value::Function(_) => name == "valueOf" || !converts,
+            _ => !converts,
+        }
+    }
+
+    /// The call `args[0][args[1]](...)` when only `Object.prototype` has the
+    /// method; `None` when it has none of that name.
+    pub(super) fn inherited_object_method(&mut self, args: &[Value]) -> Option<Result<Value, RunError>> {
+        let Some(Value::Str(name)) = args.get(1) else {
+            return None;
+        };
+        let receiver = unbox_arg(args.first()?).ok()?;
+        let receiver = zun_gc::with_current_heap(|heap| unbox_function_box(receiver, heap));
+        if !self.inherits_object_method(&receiver, name) {
+            return None;
+        }
+        let result = self.call_object_prototype_method(name, receiver, args[2..].to_vec());
+        Some(result.map(|value| {
+            let boxed = zun_gc::with_current_heap_mut(|heap| value.box_any_cell(heap));
+            Value::Any(boxed.unwrap_or_else(zun_core::Any::void))
+        }))
     }
 }

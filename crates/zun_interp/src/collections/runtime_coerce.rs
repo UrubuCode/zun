@@ -520,6 +520,7 @@ impl<'a> Interp<'a> {
                         }
                     }
                 }
+                Some(function @ Value::Function(_)) => self.dyn_to_string(&function)?,
                 _ => zun_gc::with_current_heap(|heap| stringify_any(element, heap))
                     .unwrap_or_default(),
             };

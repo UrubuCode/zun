@@ -240,6 +240,9 @@ impl<'a> Interp<'a> {
         let result = self.call_managed_collection_inner(name, probes, args);
         // A dynamic member call that resolved to nothing is a JS TypeError.
         if matches!(result, Err(RunError::BadToken)) && dynamic {
+            if let Some(inherited) = self.inherited_object_method(args) {
+                return inherited;
+            }
             if let Some(Value::Str(member)) = args.get(1) {
                 let member = member.to_string();
                 if let Some(object) =
