@@ -46,6 +46,7 @@ pub mod body;
 mod catch;
 mod link;
 mod serial;
+mod span_index;
 mod stack_effect;
 
 pub use body::{
@@ -55,6 +56,8 @@ pub use catch::type_is_caught;
 pub use stack_effect::resolve_call_effect;
 pub use link::{LinkError, LinkedMethods};
 
+use span_index::SpanIndex;
+use std::sync::OnceLock;
 use zun_metadata::{BlobHeap, StringHeap, Tables, Token};
 
 /// File magic, `b"ZUNM"`.
@@ -146,6 +149,11 @@ pub struct Module {
     pub requires_codegen: bool,
     /// Source byte spans of the code-generation sites (for diagnostics).
     pub codegen_sites: Vec<(u32, u32)>,
+    /// Lookup index over `sequence_points`, built on the first
+    /// [`Module::source_span_at`] call and never serialized — a program that
+    /// asks for no span pays nothing. `OnceLock`, not `OnceCell`, because a
+    /// loaded module is read through `&self` from several threads.
+    span_index: OnceLock<SpanIndex>,
 }
 
 impl Default for Module {
@@ -167,6 +175,7 @@ impl Module {
             sequence_points: Vec::new(),
             requires_codegen: false,
             codegen_sites: Vec::new(),
+            span_index: OnceLock::new(),
         }
     }
 
@@ -198,12 +207,25 @@ impl Module {
     /// Sequence points are emitted in lowering order. The last point at or
     /// before `pc` is the active source location until the next point.
     pub fn source_span_at(&self, method_rid: u32, pc: u32) -> Option<(u32, u32)> {
+        let index = self
+            .span_index
+            .get_or_init(|| SpanIndex::build(&self.sequence_points));
+        let point = match index.point_at(&self.sequence_points, method_rid, pc) {
+            Some(point) => point,
+            // The table grew after the index was built: answer from the table.
+            None => self.scan_source_point(method_rid, pc),
+        };
+        point.map(|point| (point.source_start, point.source_end))
+    }
+
+    /// The pre-index full-table scan, kept as the fallback for a table mutated
+    /// after a lookup and as the oracle the index tests compare against.
+    fn scan_source_point(&self, method_rid: u32, pc: u32) -> Option<&SequencePoint> {
         self.sequence_points
             .iter()
             .filter(|point| point.method_rid == method_rid && point.pc <= pc)
             .filter(|point| point.pc < DEFAULTED_PARAMS_PC)
             .max_by_key(|point| point.pc)
-            .map(|point| (point.source_start, point.source_end))
     }
 
     /// Resolve a runtime method/PC pair into the method name and source span
@@ -358,6 +380,7 @@ impl Module {
             sequence_points,
             requires_codegen,
             codegen_sites,
+            span_index: OnceLock::new(),
         })
     }
 }

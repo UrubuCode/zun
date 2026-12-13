@@ -848,3 +848,30 @@ Still open, found while fixing this:
 - A function value in a reference slot is a `TypeError` rather than a store,
   because a `FunctionHandle` is two words and the slot is one. In JS a function
   is an object, so this is a layout limit, not a type rule.
+- **Debug info dominates a module: 21225 sequence points, 339600 bytes, for
+  `console.log(1)`.** That is 66% of the 511942-byte `.zm`, and 776 distinct
+  methods -- the prelude is the whole of it, since every program compiles it in.
+  `Module::source_span_at` is now indexed so lookup no longer scales with that
+  table (see `crates/zun_module/src/span_index.rs`), but the *size* is a separate
+  question: trimming the points of prelude methods a program never calls, or
+  making the debug section optional/lazily mapped, is a format decision and was
+  out of scope here. Recorded so the measurement is not lost; the number is
+  printed by `crates/zun_compiler/tests/prove_sequence_point_scale.rs`, which
+  asserts only a loose floor so an unrelated std edit does not fail it.
+- **`new Error` still costs ~3.3 us after the span index, and it is not the
+  span lookup.** Measured on the release binary (benchmark floor 1.11 ns):
+  `new Error` 3204 ns = a plain two-field class with no capture 1740 ns +
+  `captureStackTrace()` 1171 ns + ~300 ns. So what remains is ordinary typed
+  object construction plus the per-frame string building in
+  `Interp::render_stack_trace` (three `format!` allocations per frame; a
+  three-part concat alone measures 279 ns). Neither is a scan, and neither was
+  in scope. `new TypeError` measures the same 3189 ns, so nothing is special to
+  the `Error` base.
+- **`Error.stackFrames` is not JS-observable, and our `stack` is a prototype
+  getter where node's is an own property.** `Object.keys`, `JSON.stringify` and
+  spread of an `Error` all give empty in Zun and in node, and
+  `hasOwnProperty("stackFrames")` is false in both, so the declared field in
+  `crates/zun_prelude/builtin/error.zun` leaks nothing. But
+  `Object.hasOwn(err, "stack")` is true in node and false in Zun, because ours
+  resolves through the prototype. Pre-existing divergence, left alone: moving it
+  to an own property is an Error-shape change, not a lookup change.
