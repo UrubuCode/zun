@@ -1,0 +1,4 @@
+// The own names of a class prototype are in the order the class writes its members.
+class K { m() {} get g() { return 1; } n() {} set g(v: any) {} get h() { return 2; } static s() {} z() {} } const names = (k: any) => Object.getOwnPropertyNames(k.prototype).join(); console.log(names(K));
+class A { get a() { return 1; } b() {} } class B extends A { c() {} get d() { return 1; } b() {} } console.log(names(A), names(B)); class M { x() {} y() {} } console.log(names(M)); class G { get only() { return 1; } } console.log(names(G)); class E extends Error { code() {} get extra() { return 1; } } console.log(names(E), Reflect.ownKeys(E.prototype).length);
+const d: any = Object.getOwnPropertyDescriptor(K.prototype, "m"); console.log(typeof d.value, d.enumerable, d.writable, new K().g, typeof Object.getOwnPropertyDescriptor(K.prototype, "g")!.set);

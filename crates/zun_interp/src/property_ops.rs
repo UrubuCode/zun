@@ -572,7 +572,8 @@ impl Interp<'_> {
         )> = Vec::new();
         // Key -> position in `accessors`, so pairing a getter/setter is O(1)
         // while the `Vec` still preserves first-seen prototype property order.
-        let mut plain_methods: Vec<(String, zun_core::FunctionHandle)> = Vec::new();
+        // Each with the number of accessors written before it.
+        let mut plain_methods: Vec<(usize, String, zun_core::FunctionHandle)> = Vec::new();
         let mut accessor_index: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         if let Some(def) = self
@@ -605,6 +606,7 @@ impl Interp<'_> {
                         && !name.is_empty();
                     if ident && name != "constructor" && method.body_offset != u32::MAX {
                         plain_methods.push((
+                            accessors.len(),
                             name.to_owned(),
                             zun_core::FunctionHandle::new(method_rid, None),
                         ));
@@ -684,7 +686,15 @@ impl Interp<'_> {
                     zun_core::Any::class_descriptor(zun_natives::USER_CLASS_FLAG | rid)
                 });
             heap.dynamic_define_data(proto, "constructor", ctor, true, false, true);
-            for (name, get, set) in accessors {
+            // Members in the order the class writes them. Class methods are
+            // non-enumerable (ECMAScript ClassDefinitionEvaluation).
+            let mut plain_methods = plain_methods.into_iter().peekable();
+            for (at, (name, get, set)) in accessors.into_iter().enumerate() {
+                while let Some((_, name, handle)) =
+                    plain_methods.next_if(|(accessors_before, ..)| *accessors_before <= at)
+                {
+                    heap.dynamic_set_method(proto, name, handle);
+                }
                 if error_class.is_some() && matches!(name.as_str(), "name" | "errorName" | "stack") {
                     continue;
                 }
@@ -693,8 +703,7 @@ impl Interp<'_> {
             if let Some(class) = &error_class {
                 crate::intrinsic_meta::define_error_prototype_fields(heap, proto, class);
             }
-            // Class methods are non-enumerable (ECMAScript ClassDefinitionEvaluation).
-            for (name, handle) in plain_methods {
+            for (_, name, handle) in plain_methods {
                 heap.dynamic_set_method(proto, name, handle);
             }
             if is_number_class {
