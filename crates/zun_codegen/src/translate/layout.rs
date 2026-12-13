@@ -126,8 +126,12 @@ impl Translator<'_> {
         body_start: Block,
         entry_params: &[Value],
         body: &MethodBody<'_>,
+        calls: bool,
     ) -> Result<(), String> {
         self.builder.switch_to_block(checks);
+        if calls && self.bridge_enabled {
+            self.emit_stack_check();
+        }
         let required = std::mem::take(&mut self.known_classes.required);
         if required.is_empty() {
             self.builder.ins().jump(body_start, &[]);

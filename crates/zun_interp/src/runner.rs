@@ -1317,7 +1317,9 @@ pub(crate) fn null_dereference_error_on_current_heap(
     rid: u32,
 ) -> Option<u64> {
     let interp = bare_interp(module, loader, output).ok()?;
+    let class = if kind == 3 { "RangeError" } else { "TypeError" };
     let message = match kind {
+        3 => "Maximum call stack size exceeded".to_string(),
         0 | 1 => {
             let token = zun_metadata::Token::new(zun_metadata::TableKind::FieldDef, rid);
             interp.field_receiver_message(token, &Value::Null, kind == 1)
@@ -1330,7 +1332,7 @@ pub(crate) fn null_dereference_error_on_current_heap(
             )
         }
     };
-    match interp.make_error_value("TypeError", &message)? {
+    match interp.make_error_value(class, &message)? {
         Value::Object(object) => Some(object.addr() as u64),
         _ => None,
     }

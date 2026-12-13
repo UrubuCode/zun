@@ -196,6 +196,29 @@ impl Translator<'_> {
         self.import("zun_jit_route_pending", &[types::I64], &[types::I64])
     }
 
+    /// Leave the method with a `RangeError` when the stack is nearly used up.
+    pub(crate) fn emit_stack_check(&mut self) {
+        let cell = self
+            .builder
+            .ins()
+            .iconst(types::I64, zun_gc::stack_limit_cell_addr() as i64);
+        let limit = self.builder.ins().load(types::I64, MemFlags::trusted(), cell, 0);
+        let here = self.builder.ins().get_stack_pointer(types::I64);
+        let low = self.builder.ins().icmp(IntCC::UnsignedLessThan, here, limit);
+        let (exhausted, go) = (self.builder.create_block(), self.builder.create_block());
+        self.builder.set_cold_block(exhausted);
+        self.builder.ins().brif(low, exhausted, &[], go, &[]);
+        self.builder.switch_to_block(exhausted);
+        let fref = self.import("zun_jit_null_deref", &[types::I64; 4], &[]);
+        let kind = self.builder.ins().iconst(types::I64, crate::STACK_EXHAUSTED);
+        let none = self.builder.ins().iconst(types::I64, 0);
+        let frame = self.builder.ins().get_frame_pointer(types::I64);
+        self.builder.ins().call(fref, &[kind, none, here, frame]);
+        // (The shared exceptional exit has its body by now.)
+        self.return_unused_value();
+        self.builder.switch_to_block(go);
+    }
+
     /// The method's single exceptional-exit block (created lazily). Its body is
     /// emitted by [`Self::finish_exc_exit`] after the main translation, so this
     /// only needs to hand back the block to branch to.
@@ -242,6 +265,12 @@ impl Translator<'_> {
             self.builder.ins().return_(&[sentinel]);
             return;
         }
+        self.return_unused_value();
+    }
+
+    /// Return a zero of the method's result type: with an exception pending no
+    /// caller reads it.
+    fn return_unused_value(&mut self) {
         if !self.method_returns_value {
             self.builder.ins().return_(&[]);
         } else if self.method_return_kind == JitKind::Other {

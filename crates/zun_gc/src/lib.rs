@@ -93,7 +93,9 @@ mod string_trace;
 mod typed_views;
 mod value_ops;
 mod weak;
+mod native_stack;
 mod weak_state;
+pub use native_stack::{stack_is_exhausted, stack_limit, stack_limit_cell_addr};
 
 pub use handles::{FinalizationId, WeakMapId, WeakRefId};
 use records::Record;

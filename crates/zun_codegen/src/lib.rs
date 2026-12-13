@@ -230,6 +230,9 @@ impl OsrDeoptSite {
 /// nonzero so every compiled post-call check unwinds, and never an object address, so
 /// no handler claims it. Anything above it is a thrown object's address.
 pub const PENDING_FAULT_SENTINEL: u64 = 1;
+/// The `kind` of `zun_jit_null_deref` that raises the `RangeError` of a call
+/// made with the native stack nearly used up.
+pub const STACK_EXHAUSTED: i64 = 3;
 
 /// The `site` word of `zun_jit_dyn_access`: bit 0 set for a store, bit 1 set when the receiver
 /// is a typed reference (one word) rather than an `any`, the property name's string-heap

@@ -343,7 +343,15 @@ pub fn translate_body(
         deopt_stress: if region.is_some() { deopt::DeoptStress::from_env() } else { None },
     };
     t.run(&instrs, &offset_of_index, &index_of_offset)?;
-    t.finish_entry_checks(entry_checks, entry_target, &entry_params, body)?;
+    // A function that calls others may be one link of an endless recursion.
+    let calls = region.is_none()
+        && instrs.iter().any(|instr| {
+            matches!(
+                instr.opcode,
+                Opcode::Call | Opcode::CallVirt | Opcode::CallIndirect | Opcode::CallIndirectN
+            )
+        });
+    t.finish_entry_checks(entry_checks, entry_target, &entry_params, body, calls)?;
     t.builder.seal_all_blocks();
     if let Some(error) = t.osr_error.take() {
         return Err(error);

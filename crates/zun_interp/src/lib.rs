@@ -478,6 +478,13 @@ impl Interp<'_> {
         args: Vec<Value>,
         parent: Option<&RootLink>,
     ) -> Result<Value, RunError> {
+        if zun_gc::stack_is_exhausted() {
+            let message = "Maximum call stack size exceeded";
+            return Err(match self.make_error_value("RangeError", message) {
+                Some(error) => RunError::Thrown(error),
+                None => RunError::Native(format!("RangeError: {message}")),
+            });
+        }
         let parent = self.caller_link(parent);
         if self.call_stack.is_empty() {
             self.publish_string_layouts();
