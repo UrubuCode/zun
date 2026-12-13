@@ -131,7 +131,7 @@ impl<'a> Interp<'a> {
             push_value(&aggregate.target, out);
             push_value(&aggregate.holder, out);
         }
-        for timer in &self.async_state.timers.entries {
+        for timer in self.async_state.timers.entries.iter().chain(&self.async_state.timers.firing) {
             push_value(&timer.callback, out);
             push_values(&timer.args, out);
         }

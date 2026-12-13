@@ -27,6 +27,7 @@ mod object_primitive;
 
 mod function;
 mod function_chain;
+mod host_inspection;
 pub(crate) use function_chain::InheritedStatic;
 mod promise;
 mod proxy;
@@ -853,6 +854,8 @@ impl<'a> Interp<'a> {
                 Ok(Value::Void)
             }
             "dynamicArithmetic" => self.dynamic_arithmetic(args),
+            "proxyDetails" | "privateSymbol" | "collectGarbage" | "garbageCollections"
+            | "heapStatistics" | "eventLoopMetrics" => self.host_inspection(name, args),
             "takeNewTarget" => Ok(self.take_new_target()),
             "replacedMethod" => {
                 if let Some(Value::Str(name)) = args.first() {

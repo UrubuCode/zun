@@ -89,6 +89,8 @@ impl Heap {
             // through `dynamic_objects`) and weak-key cells.
             global_object: _,
             module_scope: _,
+            private_symbols: _,
+            collection_watch: _,
             statics: _,
             symbol_cells: _,
             function_cells: _,

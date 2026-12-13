@@ -188,6 +188,10 @@ impl AsyncState {
 #[derive(Debug, Default)]
 pub(super) struct TimerHeap {
     pub(super) entries: Vec<TimerEntry>,
+    /// The timers whose callbacks are running, innermost last. They stay here
+    /// so that a collection meanwhile keeps, and follows, what an interval is
+    /// armed again with.
+    pub(super) firing: Vec<TimerEntry>,
     /// Virtual current time (ms). Seeded lazily from the real `nowMillis` clock
     /// when the first timer is armed, then advanced by fast-forward: when only
     /// not-yet-due timers remain, the loop jumps the clock to the earliest due
@@ -198,6 +202,18 @@ pub(super) struct TimerHeap {
     /// Insertion order, the tie-breaker among equal due times so timers armed
     /// earlier fire first (FIFO within a due instant).
     pub(super) next_seq: u64,
+    pub(super) metrics: LoopMetrics,
+}
+
+/// What the event loop did so far (`hostHooks.eventLoopMetrics`).
+#[derive(Debug, Default)]
+pub(super) struct LoopMetrics {
+    pub(super) iterations: u64,
+    /// Time spent waiting for a timer to be due.
+    pub(super) idle: std::time::Duration,
+    pub(super) tasks: u64,
+    /// Timers armed from this number on belong to the next iteration.
+    pub(super) iteration_end: u64,
 }
 
 /// One pending timer: the scheduler task it feeds, when it is due, the callback
@@ -440,7 +456,7 @@ impl AsyncState {
             rewritten += usize::from(aggregate.target.rewrite_managed_reference(relocation));
             rewritten += usize::from(aggregate.holder.rewrite_managed_reference(relocation));
         }
-        for timer in self.timers.entries.iter_mut() {
+        for timer in self.timers.entries.iter_mut().chain(&mut self.timers.firing) {
             rewritten += usize::from(timer.callback.rewrite_managed_reference(relocation));
             rewritten += Value::rewrite_managed_references(&mut timer.args, relocation);
         }
@@ -542,7 +558,7 @@ impl<'a> Interp<'a> {
                 }
             }
         }
-        for timer in &self.async_state.timers.entries {
+        for timer in self.async_state.timers.entries.iter().chain(&self.async_state.timers.firing) {
             let mut values = vec![timer.callback.clone()];
             values.extend(timer.args.iter().cloned());
             super::roots::collect_frame_roots(&values, &[], roots);

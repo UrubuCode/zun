@@ -125,17 +125,27 @@ impl<'a> Interp<'a> {
         let Some(index) = self.earliest_timer_index() else {
             return Ok(false);
         };
-        let entry = self.async_state.timers.entries.remove(index);
+        let mut entry = self.async_state.timers.entries.remove(index);
         if self.output.waits_for_timers() {
             loop {
                 let left = entry.due - self.timer_now();
                 if left <= 0 {
                     break;
                 }
+                let asleep = std::time::Instant::now();
                 std::thread::sleep(std::time::Duration::from_millis(left as u64));
+                let metrics = &mut self.async_state.timers.metrics;
+                metrics.idle += asleep.elapsed();
+                metrics.iteration_end = 0;
             }
         } else if entry.due > self.async_state.timers.clock {
             self.async_state.timers.clock = entry.due;
+        }
+        let timers = &mut self.async_state.timers;
+        timers.metrics.tasks += 1;
+        if entry.seq >= timers.metrics.iteration_end {
+            timers.metrics.iterations += 1;
+            timers.metrics.iteration_end = timers.next_seq;
         }
         self.async_state.scheduler.schedule_task(entry.task);
         let ran = matches!(
@@ -147,7 +157,11 @@ impl<'a> Interp<'a> {
                 // An exception that escapes a timer callback ends the program,
                 // as one that escapes the main script does -- unless a handler
                 // takes it, and then an interval goes on.
-                if let Err(error) = self.invoke_callback(*handle, entry.args.clone()) {
+                let (handle, args) = (*handle, entry.args.clone());
+                self.async_state.timers.firing.push(entry);
+                let outcome = self.invoke_callback(handle, args);
+                entry = self.async_state.timers.firing.pop().ok_or(RunError::BadToken)?;
+                if let Err(error) = outcome {
                     self.handle_uncaught(error)?;
                 }
             }

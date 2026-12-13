@@ -72,5 +72,47 @@ pub const MODULE: crate::Module = crate::Module {
             effects: Effects::DEFAULT,
             imp: unavailable,
         },
+        // `proxyDetails(value)`: `undefined` for anything but a Proxy, else
+        // `[target, handler]`, both `null` once it is revoked.
+        hook("proxyDetails"),
+        // `privateSymbol(description)`: a symbol whose properties are read and
+        // written like any other's and listed by nothing.
+        hook("privateSymbol"),
+        // `collectGarbage()`: a full collection before the call returns.
+        NativeFn {
+            name: "collectGarbage",
+            params: &[],
+            ret: Void,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
+        // `garbageCollections()`: the collections since the last call, as
+        // `[full, startedMsAgo, durationMs]` each. The first call starts the log.
+        NativeFn {
+            name: "garbageCollections",
+            params: &[],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
+        // `heapStatistics()`: `[objectBytes, stringBytes, collections]`. The
+        // first is what the heap reserved for objects, live or not.
+        NativeFn {
+            name: "heapStatistics",
+            params: &[],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
+        // `eventLoopMetrics()`: `[iterations, idleMs, tasksRun, tasksWaiting]`.
+        // An iteration ends when the loop waits for a timer or has fired every
+        // one that was due when it began.
+        NativeFn {
+            name: "eventLoopMetrics",
+            params: &[],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
     ],
 };

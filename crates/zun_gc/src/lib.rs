@@ -93,6 +93,8 @@ mod string_trace;
 mod typed_views;
 mod value_ops;
 mod weak;
+mod collection_watch;
+pub use collection_watch::{collection_may_be_requested, CollectionEvent};
 mod native_stack;
 mod weak_state;
 pub use native_stack::{stack_is_exhausted, stack_limit, stack_limit_cell_addr};
@@ -443,6 +445,10 @@ pub struct Heap {
     allocated_since_compaction: usize,
     /// Per-heap realm singleton used by `globalThis`/`global` bindings.
     global_object: Option<Obj>,
+    /// Symbols whose properties no listing of keys shows.
+    private_symbols: std::collections::HashSet<u64>,
+    /// What the host wants to know of collections, and to ask of them.
+    pub(crate) collection_watch: collection_watch::CollectionWatch,
     /// The program's own top-level bindings that are looked up by name: they
     /// are not properties of the realm global.
     module_scope: Option<Obj>,

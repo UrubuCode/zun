@@ -859,34 +859,35 @@ pub(crate) fn run_method_on_running_interp(
 
 impl Interp<'_> {
     /// Deliver callbacks queued by completed GC cycles on this interpreter's
-    /// heap. Callback invocation reuses the same interpreter and heap, so
-    /// closure environments and managed arguments remain valid.
-    fn deliver_finalization_callbacks(&mut self) -> Result<(), RunError> {
-        loop {
-            let records = zun_gc::with_current_heap_mut(|heap| heap.finalization_drain_records());
-            if records.is_empty() {
-                return Ok(());
+    /// heap; whether there were any. Callback invocation reuses the same
+    /// interpreter and heap, so closure environments and managed arguments
+    /// remain valid. Records leave the queue one at a time: the queue is what
+    /// keeps the others alive while a callback runs.
+    fn deliver_finalization_callbacks(&mut self) -> Result<bool, RunError> {
+        let mut delivered = false;
+        while let Some(record) =
+            zun_gc::with_current_heap_mut(|heap| heap.finalization_take_next())
+        {
+            let Some(callback) = record.callback else {
+                continue;
+            };
+            delivered = true;
+            // The held value is delivered as it was registered: an `Any`
+            // carrier unboxed back into a runtime value (object, string,
+            // number, …), falling back to the raw `Any` if it cannot unbox.
+            let held = zun_gc::with_current_heap(|heap| Value::unbox_any(record.held, heap))
+                .unwrap_or(Value::Any(record.held));
+            let environment = callback
+                .environment()
+                .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) });
+            let mut args = Vec::with_capacity(2);
+            if let Some(environment) = environment {
+                args.push(Value::Object(environment));
             }
-            for record in records {
-                let Some(callback) = record.callback else {
-                    continue;
-                };
-                // The held value is delivered as it was registered: an `Any`
-                // carrier unboxed back into a runtime value (object, string,
-                // number, …), falling back to the raw `Any` if it cannot unbox.
-                let held = zun_gc::with_current_heap(|heap| Value::unbox_any(record.held, heap))
-                    .unwrap_or(Value::Any(record.held));
-                let environment = callback
-                    .environment()
-                    .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) });
-                let mut args = Vec::with_capacity(2);
-                if let Some(environment) = environment {
-                    args.push(Value::Object(environment));
-                }
-                args.push(held);
-                self.call(callback.method_rid(), args, None)?;
-            }
+            args.push(held);
+            self.call(callback.method_rid(), args, None)?;
         }
+        Ok(delivered)
     }
 
     /// Drive one synchronous turn to completion: run the entry's outcome, and
@@ -972,7 +973,7 @@ impl Interp<'_> {
     pub(super) fn run_event_loop(&mut self) -> Result<(), RunError> {
         loop {
             self.drain_microtasks()?;
-            if self.offer_unhandled_rejections()? {
+            if self.offer_unhandled_rejections()? || self.deliver_finalization_callbacks()? {
                 continue;
             }
             if !self.fire_one_timer()? {

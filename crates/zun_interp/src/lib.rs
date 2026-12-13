@@ -1833,9 +1833,19 @@ impl Interp<'_> {
                         parent,
                         marks: Default::default(),
                     };
-                    let _native_link = self.publish_native_link(&link);
-                    match self.execute_builtin(id, stack) {
-                        Ok(()) => {}
+                    let native_link = self.publish_native_link(&link);
+                    let outcome = self.execute_builtin(id, stack);
+                    drop(native_link);
+                    match outcome {
+                        Ok(()) => {
+                            // `hostHooks.collectGarbage()` asks; this frame is
+                            // at a safepoint again and can.
+                            if zun_gc::collection_may_be_requested()
+                                && zun_gc::with_current_heap_mut(|heap| heap.take_collection_request())
+                            {
+                                self.collect(stack, locals, parent, true);
+                            }
+                        }
                         Err(RunError::Thrown(exception)) => {
                             // A native failure naming a prelude error class, or
                             // a user callback invoked by the native, threw.

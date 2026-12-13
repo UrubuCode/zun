@@ -155,6 +155,7 @@ impl Heap {
         mut on_relocation: Option<&mut dyn FnMut(&RelocationMap)>,
     ) -> usize {
         debug_assert!(!evacuate || young_only, "only a young collection evacuates");
+        let started = std::time::Instant::now();
         self.allocations = 0;
         // The header labels must agree with the side tables before every
         // collection, young or full: a stale or missing label is a bug now,
@@ -522,6 +523,7 @@ impl Heap {
             // leaves a stale free-list entry is caught before it is consumed.
             self.verify_address_invariant();
         }
+        self.note_collection(!young_only, started);
         freed
     }
 

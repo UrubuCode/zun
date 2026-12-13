@@ -192,4 +192,10 @@ impl Heap {
     pub fn finalization_drain_records(&mut self) -> Vec<FinalizationRecord> {
         std::mem::take(&mut self.finalization_queue)
     }
+
+    /// Take the oldest queued record, leaving the others where the collector
+    /// keeps them alive.
+    pub fn finalization_take_next(&mut self) -> Option<FinalizationRecord> {
+        (!self.finalization_queue.is_empty()).then(|| self.finalization_queue.remove(0))
+    }
 }

@@ -323,8 +323,23 @@ impl Heap {
     pub fn dynamic_symbol_keys(&self, object: Obj) -> Vec<zun_core::SymbolId> {
         self.dynamic_objects
             .get(&(object.addr() as usize))
-            .map(|properties| properties.symbol_keys().collect())
+            .map(|properties| {
+                let keys = properties.symbol_keys();
+                keys.filter(|symbol| !self.symbol_is_private(*symbol)).collect()
+            })
             .unwrap_or_default()
+    }
+
+    /// Whether properties under this symbol are left out of every listing.
+    pub fn symbol_is_private(&self, symbol: zun_core::SymbolId) -> bool {
+        !self.private_symbols.is_empty() && self.private_symbols.contains(&symbol.get())
+    }
+
+    /// A symbol that keys properties only its holder can find.
+    pub fn private_symbol_create(&mut self, description: String) -> zun_core::SymbolId {
+        let symbol = self.symbol_create(Some(description));
+        self.private_symbols.insert(symbol.get());
+        symbol
     }
 
     pub fn dynamic_symbol_getter(
