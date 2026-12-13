@@ -119,3 +119,52 @@ impl Interp<'_> {
         true
     }
 }
+
+impl Interp<'_> {
+    /// `{ name: value }`: an own property of the new object, whatever accessor
+    /// of that name the object inherits or an earlier entry gave it.
+    pub(super) fn define_literal_entry(
+        object: zun_gc::Obj,
+        name: &str,
+        value: &Value,
+    ) -> Result<(), RunError> {
+        zun_gc::with_current_heap_mut(|heap| {
+            if heap.dynamic_is_accessor(object, name) {
+                heap.dynamic_delete(object, name);
+            }
+            if let Value::Function(handle) = value {
+                heap.dynamic_set_function(object, name.to_owned(), *handle);
+            } else {
+                let any = value.box_any(heap).ok_or(RunError::BadToken)?;
+                heap.dynamic_assign(object, name.to_owned(), any);
+            }
+            Ok(())
+        })
+    }
+
+    /// `{ [key]: value }` for a key that is text. Any other key is converted,
+    /// and stored, as an assignment does it; `false` leaves the stack as it was.
+    pub(super) fn try_define_computed(stack: &mut Vec<Value>) -> Result<bool, RunError> {
+        let [.., object, key, value] = stack.as_slice() else {
+            return Err(RunError::BadToken);
+        };
+        let name = match key {
+            Value::Str(name) => name.clone(),
+            Value::Any(any) if any.as_string().is_some() => {
+                match zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap)) {
+                    Some(Value::Str(name)) => name,
+                    _ => return Ok(false),
+                }
+            }
+            _ => return Ok(false),
+        };
+        let Some(object) = crate::collections::object(object).filter(|_| &*name != "__proto__") else {
+            return Ok(false);
+        };
+        let value = value.clone();
+        Self::define_literal_entry(object, &name, &value)?;
+        stack.truncate(stack.len() - 3);
+        stack.push(value);
+        Ok(true)
+    }
+}

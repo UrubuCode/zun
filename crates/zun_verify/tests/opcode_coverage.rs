@@ -98,6 +98,8 @@ const SHAPES: &[(Opcode, Shape)] = &[
     (Opcode::RealmGlobal, Shape::Fixed(0, 1)),
     (Opcode::LoadDynamic, Shape::Fixed(1, 1)),
     (Opcode::StoreDynamic, Shape::Fixed(2, 1)),
+    (Opcode::InitDynamic, Shape::Fixed(2, 1)),
+    (Opcode::InitDynamicValue, Shape::Fixed(3, 1)),
     (Opcode::LoadDynamicValue, Shape::Fixed(2, 1)),
     (Opcode::StoreDynamicValue, Shape::Fixed(3, 1)),
     (Opcode::CastClass, Shape::Fixed(1, 1)),

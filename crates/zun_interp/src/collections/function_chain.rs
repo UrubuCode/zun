@@ -125,6 +125,24 @@ impl<'a> Interp<'a> {
         Ok(found)
     }
 
+    /// An accessor `name` that `Object.prototype` gives to an array, a Map or
+    /// another native value whose prototype no script has set.
+    pub(crate) fn unlinked_accessor_setter(
+        object: zun_gc::Obj,
+        name: &str,
+    ) -> Option<Option<zun_core::FunctionHandle>> {
+        zun_gc::with_current_heap(|heap| {
+            let ordinary = heap.is_dynamic_object(object) && heap.array_len(object).is_none();
+            if ordinary
+                || heap.dynamic_has_own(object, name)
+                || heap.dynamic_prototype(object).is_some()
+            {
+                return None;
+            }
+            Self::object_prototype_setter(heap, name)
+        })
+    }
+
     /// An accessor `name` an ordinary object inherits through its explicit
     /// prototype chain: `Some(setter)` when found (the setter is `None` for a
     /// getter-only accessor). `None` when the object owns `name`, is not an
@@ -141,10 +159,10 @@ impl<'a> Interp<'a> {
             {
                 return None;
             }
-            // An object never linked is left out: a literal's properties are
-            // written by the same instruction as assignments, and defining
-            // `{ x: 1 }` must not run an `x` setter of `Object.prototype`.
-            let mut holder = heap.dynamic_prototype(object)?.as_object()?;
+            let Some(link) = heap.dynamic_prototype(object) else {
+                return Self::object_prototype_setter(heap, name);
+            };
+            let mut holder = link.as_object()?;
             for _ in 0..256 {
                 let current = unsafe { zun_gc::Obj::from_addr(holder as *mut u64) };
                 if heap.dynamic_is_accessor(current, name) {

@@ -2358,6 +2358,7 @@ impl Interp<'_> {
                 } else {
                     Self::native_chain_accessor_setter(object, name)
                         .or_else(|| Self::dynamic_chain_accessor_setter(object, name))
+                        .or_else(|| Self::unlinked_accessor_setter(object, name))
                 };
                 match inherited {
                     None => {

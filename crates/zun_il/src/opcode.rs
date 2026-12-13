@@ -430,6 +430,14 @@ define_opcodes! {
     /// Calling such a function creates an async-generator object (a prelude
     /// wrapper over the underlying coroutine) instead of running the body.
     AsyncGenStart = 0xB0, None, "async.gen.start", StackEffect::Fixed { pops: 0, pushes: 0 };
+    /// Give the object of a literal (`{ name: value }`) the property named by
+    /// the operand, leaving the value on the stack. It defines an own property,
+    /// where `stdyn` assigns and may run a setter the object inherits. Tier 0
+    /// only, as `new.dynamic` is.
+    InitDynamic = 0xB1, StringRef, "stdyn.init", StackEffect::Fixed { pops: 2, pushes: 1 };
+    /// `stdyn.init` for a computed key (`{ [key]: value }`), which is on the
+    /// stack between the object and the value.
+    InitDynamicValue = 0xB2, None, "stdyn.init.value", StackEffect::Fixed { pops: 3, pushes: 1 };
 }
 
 /// Which metadata tables a token operand may name, and where a null token is a

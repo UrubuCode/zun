@@ -106,15 +106,18 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     hir::ObjectKey::Named(name) => {
                         self.expr(value);
                         let property = self.module.strings.intern(name);
-                        self.emit(Instruction::new(
-                            Opcode::StoreDynamic,
-                            Operand::StringRef(property.0),
-                        ));
+                        // `__proto__: value` is no property: it links the object.
+                        let opcode = if name == "__proto__" {
+                            Opcode::StoreDynamic
+                        } else {
+                            Opcode::InitDynamic
+                        };
+                        self.emit(Instruction::new(opcode, Operand::StringRef(property.0)));
                     }
                     hir::ObjectKey::Computed(key) => {
                         self.expr(key);
                         self.expr(value);
-                        self.emit(Instruction::simple(Opcode::StoreDynamicValue));
+                        self.emit(Instruction::simple(Opcode::InitDynamicValue));
                     }
                 },
                 hir::ObjectEntry::Install { builtin, args } => {

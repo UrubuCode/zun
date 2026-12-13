@@ -3052,7 +3052,11 @@ impl Interp<'_> {
                         heap.dynamic_accessor_setter(target, &name),
                     )
                 });
-                if is_accessor {
+                // Its own accessor, or one it inherits.
+                let accessor = is_accessor
+                    .then_some(setter)
+                    .or_else(|| Self::dynamic_chain_accessor_setter(target, &name));
+                if let Some(setter) = accessor {
                     let Some(setter) = setter else {
                         return Ok(Value::Bool(false));
                     };

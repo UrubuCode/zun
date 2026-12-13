@@ -575,9 +575,9 @@ pub enum ArrayPart {
 /// The key of a data [`ObjectEntry`].
 #[derive(Debug, Clone)]
 pub enum ObjectKey {
-    /// A statically known string key stored via `StoreDynamic`.
+    /// A statically known string key stored via `InitDynamic`.
     Named(String),
-    /// A runtime-evaluated key stored via `StoreDynamicValue`; a `Symbol` value
+    /// A runtime-evaluated key stored via `InitDynamicValue`; a `Symbol` value
     /// routes to the symbol-keyed slot, a string to the ordinary property.
     Computed(Expr),
 }

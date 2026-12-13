@@ -826,6 +826,13 @@ impl Interp<'_> {
                     let object = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
                     push(stack, Value::Object(object));
                 }
+                Opcode::InitDynamic => {
+                    let value = pop(stack)?;
+                    let object = stack.pop().as_ref().and_then(collections::object);
+                    let object = object.ok_or(RunError::BadToken)?;
+                    Self::define_literal_entry(object, self.dynamic_name(&instr.operand)?, &value)?;
+                    push(stack, value);
+                }
                 Opcode::RealmGlobal => {
                     let object = zun_gc::with_current_heap_mut(|heap| heap.global_object());
                     push(stack, Value::Object(object));
@@ -833,7 +840,11 @@ impl Interp<'_> {
                 Opcode::LoadDynamic
                 | Opcode::StoreDynamic
                 | Opcode::LoadDynamicValue
-                | Opcode::StoreDynamicValue => {
+                | Opcode::StoreDynamicValue
+                | Opcode::InitDynamicValue => {
+                    if instr.opcode == Opcode::InitDynamicValue && Self::try_define_computed(stack)? {
+                        continue;
+                    }
                     // An own data property of a plain object needs no published
                     // activation: the fast path runs no managed code.
                     let inline = match instr.opcode {

@@ -160,7 +160,7 @@ pub fn trim_report_with_roots(module: &Module, roots: &[u32]) -> Result<TrimRepo
                     .filter(|(_, instruction)| {
                         matches!(
                             instruction.opcode,
-                            Opcode::LoadDynamic | Opcode::StoreDynamic
+                            Opcode::LoadDynamic | Opcode::StoreDynamic | Opcode::InitDynamic
                         ) || (matches!(instruction.opcode, Opcode::Call | Opcode::CallVirt)
                             && matches!(instruction.operand, Operand::Token(token) if token.table() == Some(zun_metadata::TableKind::MemberRef)))
                     })
