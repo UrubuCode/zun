@@ -58,6 +58,9 @@ struct FunctionScope {
     classes: Vec<String>,
     /// The names bound to a lowered class in the function so far.
     lowered: Vec<String>,
+    /// Whether this is a compound statement of the module, not a function: it
+    /// runs where it stands, so a class in it is static unless it captures.
+    is_block: bool,
 }
 
 /// What `super` and `new.target` mean inside the run-time class member being
@@ -143,6 +146,7 @@ pub(super) fn enter_function(
             bindings: names.bindings,
             classes: names.classes,
             lowered: Vec::new(),
+            is_block: false,
         })
     });
     if !is_arrow {
@@ -155,6 +159,34 @@ pub(super) fn enter_function(
     FrameGuard {
         scope: true,
         frames: !is_arrow,
+    }
+}
+
+/// Record that a statement of the module is being converted, if it is one that
+/// has bindings of its own (`{ const n = 1; class C { ... } }`).
+pub(super) fn enter_module_statement(statement: &Statement<'_>) -> FrameGuard {
+    let names = HOISTED_VARS.with(|stack| {
+        let stack = stack.borrow();
+        let none = std::collections::HashSet::new();
+        super::class_capture::block_bindings(statement, stack.last().unwrap_or(&none))
+    });
+    let scope = names.is_some();
+    if let Some(names) = names {
+        let span = statement.span();
+        FUNCTION_SCOPES.with(|scopes| {
+            scopes.borrow_mut().push(FunctionScope {
+                params: (span.start, span.start),
+                whole: (span.start, span.end),
+                bindings: names.bindings,
+                classes: names.classes,
+                lowered: Vec::new(),
+                is_block: true,
+            })
+        });
+    }
+    FrameGuard {
+        scope,
+        frames: false,
     }
 }
 
@@ -668,7 +700,9 @@ pub(super) fn wants_runtime_class(
     if FUNCTION_SCOPES.with(|scopes| scopes.borrow().is_empty()) {
         return false;
     }
-    site == ClassSite::Value || captures_enclosing_binding(source, class)
+    let in_function =
+        FUNCTION_SCOPES.with(|scopes| scopes.borrow().iter().any(|scope| !scope.is_block));
+    (site == ClassSite::Value && in_function) || captures_enclosing_binding(source, class)
 }
 
 /// Whether a member of the class mentions a binding of an enclosing function.

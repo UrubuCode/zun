@@ -128,6 +128,34 @@ fn statements_names(statements: &[Statement<'_>], names: &mut ScopeNames) {
     }
 }
 
+/// The names a compound statement of the module binds inside itself: what its
+/// blocks and loop heads declare. A `var` is the module's own (`hoisted`),
+/// which every class reaches.
+pub(super) fn block_bindings(
+    statement: &Statement<'_>,
+    hoisted: &std::collections::HashSet<String>,
+) -> Option<ScopeNames> {
+    if !matches!(
+        statement,
+        Statement::BlockStatement(_)
+            | Statement::IfStatement(_)
+            | Statement::ForStatement(_)
+            | Statement::ForInStatement(_)
+            | Statement::ForOfStatement(_)
+            | Statement::WhileStatement(_)
+            | Statement::DoWhileStatement(_)
+            | Statement::LabeledStatement(_)
+            | Statement::SwitchStatement(_)
+            | Statement::TryStatement(_)
+    ) {
+        return None;
+    }
+    let mut names = ScopeNames::default();
+    statement_names(statement, &mut names);
+    names.bindings.retain(|name| !hoisted.contains(name));
+    Some(names)
+}
+
 /// The names a function binds: its parameters and the declarations of its
 /// body, at any block depth, without entering nested functions or classes.
 pub(super) fn function_bindings(

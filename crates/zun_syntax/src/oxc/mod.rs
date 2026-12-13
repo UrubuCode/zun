@@ -127,12 +127,7 @@ pub fn parse_subset(source: &str, typescript: bool) -> Result<Program, Vec<Strin
     let module_hoisted_lets = hoist_module_vars(&parsed.program.body);
     let module_code_spans = collect_module_code_spans(&parsed.program.body);
     for statement in parsed.program.body {
-        TOP_LEVEL_BLOCK.with(|cell| {
-            cell.set(match &statement {
-                Statement::BlockStatement(block) => block.span.start,
-                _ => u32::MAX,
-            })
-        });
+        let _scope = runtime_class::enter_module_statement(&statement);
         // TS type-only declarations erase: a type alias or interface carries no
         // runtime value, so it is dropped (annotations that name it resolve to
         // `any` on this path, like the native parser's erasure).
@@ -300,11 +295,6 @@ thread_local! {
 }
 
 thread_local! {
-    /// Start offset of the bare block currently being converted as a direct
-    /// child of the module body. Such a block stays flattened into the module
-    /// scope (its bindings are module globals); every other bare block that
-    /// declares `let`/`const` keeps its own scope.
-    static TOP_LEVEL_BLOCK: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
 }
 
 thread_local! {
