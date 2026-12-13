@@ -789,6 +789,17 @@ pub(super) struct RootLink<'a> {
     pub(super) stack: *mut [Value],
     pub(super) locals: *mut [Value],
     pub(super) parent: Option<&'a RootLink<'a>>,
+    pub(super) marks: RootMarks,
+}
+
+/// The last root walk and the last relocation that visited an activation. Each
+/// call into compiled code registers its whole caller chain (see
+/// [`RootLink::park`]), so a deep stack is reached once per such call; whoever
+/// comes second stops, the rest of the chain having been visited with it.
+#[derive(Default)]
+pub(super) struct RootMarks {
+    reported: std::cell::Cell<u64>,
+    relocated: std::cell::Cell<u64>,
 }
 
 /// A lifetime-erased pointer to the innermost [`RootLink`], published by the
@@ -838,38 +849,56 @@ impl Drop for NativeLinkScope {
 impl<'a> RootLink<'a> {
     /// Read the frame roots while the linked activation remains live.
     pub(super) unsafe fn append_roots(&self, roots: &mut Vec<Obj>) {
-        unsafe {
-            super::roots::collect_frame_roots(&*self.stack, &*self.locals, roots);
-        }
-        if let Some(parent) = self.parent {
-            unsafe { parent.append_roots(roots) };
-        }
-    }
-
-    /// Write relocated addresses back into every linked activation; the
-    /// counterpart of [`RootLink::append_roots`], visiting frames in the same
-    /// order. See [`super::roots::restore_frame_roots`].
-    pub(super) unsafe fn restore_roots(&self, roots: &zun_gc::RootArray, cursor: &mut usize) {
-        unsafe {
-            super::roots::restore_frame_roots(&mut *self.stack, &mut *self.locals, roots, cursor);
-        }
-        if let Some(parent) = self.parent {
-            unsafe { parent.restore_roots(roots, cursor) };
+        let mut next = Some(self);
+        while let Some(link) = next {
+            unsafe { super::roots::collect_frame_roots(&*link.stack, &*link.locals, roots) };
+            next = link.parent;
         }
     }
 
-    /// Rewrite every linked activation after a moving collection.
+    /// Register this activation and its callers with the collector while
+    /// compiled code runs, which may collect without knowing of them. Only a
+    /// pointer is registered: the chain is walked when a collection happens, not
+    /// on every call, whose cost would grow with the depth of the stack.
+    ///
+    /// # Safety
+    /// The linked activations must stay suspended until the scope drops, and
+    /// their values be reached only through the link.
+    pub(super) unsafe fn park(&self) -> zun_gc::ExternalRootScope {
+        unsafe fn append(owner: *mut (), roots: &mut Vec<Obj>) {
+            let pass = zun_gc::native_root_pass();
+            let mut next = Some(unsafe { &*(owner as *const RootLink<'_>) });
+            while let Some(link) = next {
+                if link.marks.reported.replace(pass) == pass {
+                    return;
+                }
+                unsafe { super::roots::collect_frame_roots(&*link.stack, &*link.locals, roots) };
+                next = link.parent;
+            }
+        }
+        unsafe fn rewrite(owner: *mut (), relocation: &zun_gc::RelocationMap) {
+            unsafe { (*(owner as *const RootLink<'_>)).rewrite_managed_references(relocation) };
+        }
+        let owner = std::ptr::from_ref(self).cast_mut().cast();
+        unsafe { zun_gc::ExternalRootScope::enter(owner, append, rewrite) }
+    }
+
+    /// Rewrite every linked activation after a moving collection, each once.
     pub(super) unsafe fn rewrite_managed_references(
         &self,
         relocation: &zun_gc::RelocationMap,
     ) -> usize {
         let mut rewritten = 0;
-        unsafe {
-            rewritten += Value::rewrite_managed_references(&mut *self.stack, relocation);
-            rewritten += Value::rewrite_managed_references(&mut *self.locals, relocation);
-        }
-        if let Some(parent) = self.parent {
-            rewritten += unsafe { parent.rewrite_managed_references(relocation) };
+        let mut next = Some(self);
+        while let Some(link) = next {
+            if link.marks.relocated.replace(relocation.id()) == relocation.id() {
+                break;
+            }
+            unsafe {
+                rewritten += Value::rewrite_managed_references(&mut *link.stack, relocation);
+                rewritten += Value::rewrite_managed_references(&mut *link.locals, relocation);
+            }
+            next = link.parent;
         }
         rewritten
     }
@@ -1112,6 +1141,7 @@ mod tests {
             stack: std::ptr::from_mut(stack),
             locals: std::ptr::from_mut(locals),
             parent,
+            marks: Default::default(),
         }
     }
 

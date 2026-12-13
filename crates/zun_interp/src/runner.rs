@@ -1243,15 +1243,19 @@ impl Interp<'_> {
         let foreign = self.hook.is_some() && self.receiver_is_foreign(method_rid, args.first());
         if let Some(hook) = self.hook.filter(|_| !foreign) {
             // A JIT allocation may collect while the interpreter caller is
-            // parked in this dispatch. Publish the caller chain as native
-            // roots for that interval; the active Cranelift stack map covers
-            // the JIT frame itself.
-            let mut native_roots = Vec::new();
-            super::roots::collect_frame_roots(&args, &[], &mut native_roots);
-            if let Some(frame) = parent {
-                unsafe { frame.append_roots(&mut native_roots) };
-            }
-            let native_roots_array = zun_gc::RootArray::from_objects(native_roots);
+            // parked in this dispatch. Publish the arguments and the caller chain
+            // for that interval; the active Cranelift stack map covers the JIT
+            // frame itself. A collection there may evacuate, and rewrites them in
+            // place.
+            let arguments = std::ptr::from_mut(args.as_mut_slice());
+            let link = super::RootLink {
+                stack: arguments,
+                locals: &mut [],
+                parent,
+                marks: Default::default(),
+            };
+            // SAFETY: the chain is suspended until the hook returns.
+            let native_roots = unsafe { link.park() };
             // The side tables (pending reactions, parked frames, timers) are as
             // invisible to that collection as the caller chain is; `self` is not
             // touched again until the scope drops.
@@ -1263,7 +1267,7 @@ impl Interp<'_> {
             // interpreter is nested in a native it cannot see into.
             let parked_chain = super::string_roots::ParkedChain {
                 interp: self as *const Interp<'_> as *const Interp<'static>,
-                args: args.as_slice() as *const [Value],
+                args: arguments.cast_const(),
                 locals: &[] as *const [Value],
                 parent: parent.map(|link| link as *const super::RootLink<'_> as *const super::RootLink<'static>),
                 executing: false,
@@ -1279,20 +1283,12 @@ impl Interp<'_> {
             // Compiled code reaches this interpreter (for a dynamic member access)
             // only through the scope, which lasts exactly as long as the hook call.
             let running = super::dyn_entry::RunningInterpScope::enter(self);
-            let outcome = hook.try_call(method_rid, &args);
+            // SAFETY: nothing else holds the arguments while the hook runs.
+            let outcome = hook.try_call(method_rid, unsafe { &*arguments });
             drop(running);
             drop(string_roots);
             drop(side_tables);
-            // The JIT body may have re-entered the interpreter (a bridged call runs
-            // on a nested `Interp` that knows nothing of this chain) and a
-            // collection there evacuates. The registry rewrote the addresses it
-            // owns; the frames themselves hold copies, so write the relocated
-            // addresses back before this activation runs again.
-            let mut cursor = 0;
-            super::roots::restore_frame_roots(&mut args, &mut [], &native_roots_array, &mut cursor);
-            if let Some(frame) = parent {
-                unsafe { frame.restore_roots(&native_roots_array, &mut cursor) };
-            }
+            drop(native_roots);
             if let Some(result) = outcome {
                 // A hooked (JIT) method may have unwound a throw out of a bridged
                 // call; route it as a thrown value rather than the result.

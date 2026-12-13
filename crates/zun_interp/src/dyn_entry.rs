@@ -182,6 +182,7 @@ impl Interp<'_> {
                 stack: std::ptr::from_mut(stack.as_mut_slice()),
                 locals: std::ptr::from_mut(locals.as_mut_slice()),
                 parent: None,
+                marks: Default::default(),
             };
             let _published = self.publish_native_link(&link);
             match access {

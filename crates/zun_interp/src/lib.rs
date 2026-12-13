@@ -833,6 +833,7 @@ impl Interp<'_> {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
                         parent,
+                        marks: Default::default(),
                     };
                     let _published = self.publish_native_link(&link);
                     let outcome = match instr.opcode {
@@ -1353,6 +1354,7 @@ impl Interp<'_> {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
                         parent,
+                        marks: Default::default(),
                     };
                     let result = match self.dispatch_outcome(callee_rid, args, Some(&link)) {
                         ExecutionOutcome::Complete(value) => value,
@@ -1587,6 +1589,7 @@ impl Interp<'_> {
                             stack: std::ptr::from_mut(stack.as_mut_slice()),
                             locals: std::ptr::from_mut(locals.as_mut_slice()),
                             parent,
+                            marks: Default::default(),
                         };
                         let _native_link = self.publish_native_link(&link);
                         match self.invoke_builtin_with_this(handle, Value::Void, args) {
@@ -1644,6 +1647,7 @@ impl Interp<'_> {
                                 stack: std::ptr::from_mut(stack.as_mut_slice()),
                                 locals: std::ptr::from_mut(locals.as_mut_slice()),
                                 parent,
+                                marks: Default::default(),
                             };
                             let _native_link = self.publish_native_link(&link);
                             match self.invoke_function_value(inner, chain_args) {
@@ -1683,6 +1687,7 @@ impl Interp<'_> {
                             stack: std::ptr::from_mut(stack.as_mut_slice()),
                             locals: std::ptr::from_mut(locals.as_mut_slice()),
                             parent,
+                            marks: Default::default(),
                         };
                         let result = match self.dispatch_outcome(target_rid, call_args, Some(&link))
                         {
@@ -1751,6 +1756,7 @@ impl Interp<'_> {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
                         parent,
+                        marks: Default::default(),
                     };
                     if self.method_contains_yield(handle.method_rid()) {
                         // An `async function*` hands its coroutine to the prelude's
@@ -1802,6 +1808,7 @@ impl Interp<'_> {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
                         parent,
+                        marks: Default::default(),
                     };
                     let _native_link = self.publish_native_link(&link);
                     match self.execute_builtin(id, stack) {
@@ -2136,6 +2143,7 @@ impl Interp<'_> {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
                         parent,
+                        marks: Default::default(),
                     };
                     let result = match self.dispatch_outcome(target, args, Some(&link)) {
                         ExecutionOutcome::Complete(value) => value,
@@ -2205,6 +2213,7 @@ impl Interp<'_> {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
                         parent,
+                        marks: Default::default(),
                     };
                     let result = match self.dispatch_outcome(target, values, Some(&link)) {
                         ExecutionOutcome::Complete(value) => value,
@@ -2422,10 +2431,11 @@ impl Interp<'_> {
                 // While the loop runs natively this activation is parked: offer its
                 // locals, its callers and this interpreter's tables to a string
                 // sweep taken by the compiled body.
+                let parked_locals = std::ptr::from_mut(locals);
                 let parked_chain = string_roots::ParkedChain {
                     interp: self as *const Interp<'_> as *const Interp<'static>,
                     args: &[] as *const [Value],
-                    locals: locals as *const [Value],
+                    locals: parked_locals.cast_const(),
                     parent: parent.map(|link| {
                         link as *const RootLink<'_> as *const RootLink<'static>
                     }),
@@ -2441,31 +2451,24 @@ impl Interp<'_> {
                 };
                 // The loop may call out (a bridged call runs a nested interpreter that
                 // collects and evacuates). This activation and its callers are invisible
-                // to that collection, so publish them as roots for the interval, as
-                // `dispatch` does for a hooked call, and write the relocated addresses
-                // back afterwards.
-                let mut native_roots = Vec::new();
-                if let Some(frame) = parent {
-                    unsafe { frame.append_roots(&mut native_roots) };
-                }
-                roots::collect_frame_roots(&[], locals, &mut native_roots);
-                let native_roots_array = zun_gc::RootArray::from_objects(native_roots);
+                // to that collection, so publish them for the interval, as `dispatch` does
+                // for a hooked call; it rewrites them in place. A loop that did not run
+                // leaves the locals as they are, and one that did overwrites them.
+                let link = RootLink {
+                    stack: &mut [],
+                    locals: parked_locals,
+                    parent,
+                    marks: Default::default(),
+                };
+                // SAFETY: the chain is suspended until the loop returns.
+                let native_roots = unsafe { link.park() };
                 let side_tables = self.park_side_tables();
                 let running = dyn_entry::RunningInterpScope::enter(self);
-                let osr = hook.try_loop_osr(method_rid, target, locals, stack);
+                let osr = hook.try_loop_osr(method_rid, target, unsafe { &mut *parked_locals }, stack);
                 drop(running);
                 drop(side_tables);
                 drop(string_roots);
-                let mut cursor = 0;
-                if let Some(frame) = parent {
-                    unsafe { frame.restore_roots(&native_roots_array, &mut cursor) };
-                }
-                if osr.is_none() {
-                    // A loop that did not run leaves the locals as they were, so the
-                    // relocated copies are the right ones. A loop that ran has already
-                    // overwritten them with its own post-loop values.
-                    roots::restore_frame_roots(&mut [], locals, &native_roots_array, &mut cursor);
-                }
+                drop(native_roots);
                 if let Some(resume) = osr {
                     // `usize::MAX` is no pc: the compiled loop left by a throw (a null
                     // dereference), the locals are already written back, and the

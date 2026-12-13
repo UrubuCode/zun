@@ -108,6 +108,7 @@ pub(super) fn call_builtin(
         stack: std::ptr::from_mut(args.as_mut_slice()),
         locals: std::ptr::from_mut(no_locals.as_mut_slice()),
         parent: interp.published_link(),
+        marks: Default::default(),
     };
     let _arg_scope = interp.publish_native_link(&arg_link);
     if let Some(route) = managed_route(id) {

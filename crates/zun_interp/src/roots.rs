@@ -90,9 +90,8 @@ pub(super) fn collect_and_compact_current(
     })
 }
 
-/// The managed address a frame value holds, if any. The single definition of
-/// which carriers are frame roots, shared by [`collect_frame_roots`] and
-/// [`restore_frame_roots`] so their orders cannot drift apart.
+/// The managed address a frame value holds, if any: which carriers are frame
+/// roots.
 fn managed_address(value: &Value) -> Option<usize> {
     match value {
         Value::Object(object) => Some(object.addr() as usize),
@@ -107,38 +106,6 @@ pub(crate) fn collect_frame_roots(stack: &[Value], locals: &[Value], roots: &mut
     for value in stack.iter().chain(locals.iter()) {
         if let Some(address) = managed_address(value) {
             roots.push(unsafe { zun_gc::Obj::from_addr(address as *mut u64) });
-        }
-    }
-}
-
-/// Write relocated addresses back into a frame whose roots were registered as
-/// a [`zun_gc::RootArray`] built from [`collect_frame_roots`] over the same
-/// values (stack, then locals). `cursor` is the index of the frame's first
-/// root in the array and advances past the frame's last.
-///
-/// A registered array is rewritten by the collector, but a frame is a copy of
-/// those addresses: a native that parks an activation while code it does not
-/// control collects (a JIT body reaching the interpreter through the bridge)
-/// has to copy the answers back, or the activation resumes on stale pointers.
-pub(crate) fn restore_frame_roots(
-    stack: &mut [Value],
-    locals: &mut [Value],
-    roots: &zun_gc::RootArray,
-    cursor: &mut usize,
-) {
-    for value in stack.iter_mut().chain(locals.iter_mut()) {
-        if managed_address(value).is_none() {
-            continue;
-        }
-        let relocated = roots.get(*cursor);
-        *cursor += 1;
-        let Some(object) = relocated else { continue };
-        let address = object.addr() as usize;
-        match value {
-            Value::Object(slot) => *slot = object,
-            Value::Any(any) => *any = any.map_object_address(|_| address),
-            Value::Function(handle) => *handle = handle.relocate_environment(Some(address)),
-            _ => {}
         }
     }
 }
@@ -162,8 +129,8 @@ mod tests {
 }
 
 #[cfg(test)]
-mod restore_tests {
-    use super::{collect_frame_roots, restore_frame_roots};
+mod parked_chain_tests {
+    use crate::state::RootLink;
     use crate::value::Value;
 
     fn obj(address: usize) -> zun_gc::Obj {
@@ -171,31 +138,49 @@ mod restore_tests {
         unsafe { zun_gc::Obj::from_addr(address as *mut u64) }
     }
 
+    fn address(value: &Value) -> usize {
+        match value {
+            Value::Object(object) => object.addr() as usize,
+            Value::Any(any) => any.as_object().expect("an object"),
+            _ => panic!("not a reference"),
+        }
+    }
+
     #[test]
-    fn restore_copies_the_registry_answers_back_in_collection_order() {
-        let mut stack = [Value::Object(obj(0x1000)), Value::Int(1, zun_il::NumKind::I32)];
-        let mut locals = [
-            Value::Any(zun_core::Any::object(0x2000)),
-            Value::Void,
-            Value::Object(obj(0x3000)),
-        ];
-        let mut registered = Vec::new();
-        collect_frame_roots(&stack, &locals, &mut registered);
-        assert_eq!(registered.len(), 3);
-        let roots = zun_gc::RootArray::from_objects(registered);
-
-        // What the collector does to the registry when it moves the objects.
-        roots.set(0, obj(0x1100));
-        roots.set(1, obj(0x2200));
-        roots.set(2, obj(0x3300));
-
-        let mut cursor = 0;
-        restore_frame_roots(&mut stack, &mut locals, &roots, &mut cursor);
-
-        assert_eq!(cursor, 3);
-        assert!(matches!(stack[0], Value::Object(o) if o.addr() as usize == 0x1100));
-        assert!(matches!(stack[1], Value::Int(1, _)));
-        assert!(matches!(locals[0], Value::Any(a) if a.as_object() == Some(0x2200)));
-        assert!(matches!(locals[2], Value::Object(o) if o.addr() as usize == 0x3300));
+    fn a_chain_reached_from_two_calls_is_reported_and_relocated_once() {
+        let mut outer = [Value::Object(obj(0x1000)), Value::Void];
+        let mut inner = [Value::Any(zun_core::Any::object(0x2000))];
+        let caller = RootLink {
+            stack: &mut [],
+            locals: &mut outer,
+            parent: None,
+            marks: Default::default(),
+        };
+        let callee = RootLink {
+            stack: &mut inner,
+            locals: &mut [],
+            parent: Some(&caller),
+            marks: Default::default(),
+        };
+        // SAFETY: the values are not touched while the scopes live.
+        let scopes = unsafe { (caller.park(), callee.park()) };
+        for _ in 0..2 {
+            let mut roots = Vec::new();
+            zun_gc::append_native_roots(&mut roots);
+            let mut seen: Vec<usize> = roots.iter().map(|root| root.addr() as usize).collect();
+            seen.sort_unstable();
+            assert_eq!(seen, [0x1000, 0x2000], "each collection sees each value once");
+        }
+        // The first object moves to where the second was.
+        let mut relocation = zun_gc::RelocationMap::new();
+        relocation.insert_addresses(0x1000, 0x2000);
+        relocation.insert_addresses(0x2000, 0x3000);
+        unsafe {
+            zun_gc::rewrite_native_roots(&relocation);
+            callee.rewrite_managed_references(&relocation);
+        }
+        drop(scopes);
+        assert_eq!(address(&outer[0]), 0x2000);
+        assert_eq!(address(&inner[0]), 0x3000);
     }
 }

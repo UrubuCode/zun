@@ -2,14 +2,24 @@ use crate::fast_hash::HashMap;
 
 use crate::Obj;
 
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Address translations produced by a future compacting collection.
 ///
 /// The map is intentionally separate from collection: building it and using
 /// it to rewrite known reference slots can be tested before relocation is
 /// enabled in the collector.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RelocationMap {
     addresses: HashMap<usize, usize>,
+    /// Unique to this relocation (see [`RelocationMap::id`]).
+    id: u64,
+}
+
+impl Default for RelocationMap {
+    fn default() -> Self {
+        Self::with_capacity(0)
+    }
 }
 
 impl RelocationMap {
@@ -22,7 +32,15 @@ impl RelocationMap {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             addresses: HashMap::with_capacity_and_hasher(capacity, Default::default()),
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    /// A number no other relocation has, never zero. A holder of references that
+    /// several root owners reach records it to be rewritten only once: a new
+    /// address can equal the old one of another object.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn is_empty(&self) -> bool {

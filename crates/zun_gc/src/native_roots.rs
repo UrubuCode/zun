@@ -136,7 +136,7 @@ impl Drop for RootArray {
     fn drop(&mut self) {
         ROOT_ARRAYS.with(|arrays| {
             let mut arrays = arrays.borrow_mut();
-            if let Some(index) = arrays.iter().position(|(id, _)| *id == self.id) {
+            if let Some(index) = arrays.iter().rposition(|(id, _)| *id == self.id) {
                 arrays.remove(index);
             }
         });
@@ -265,7 +265,7 @@ impl<T: RootCarrier> Drop for Rooted<T> {
             let slot = self.slot.get();
             ROOTED_SLOTS.with(|slots| {
                 let mut slots = slots.borrow_mut();
-                if let Some(index) = slots.iter().position(|&s| s == slot) {
+                if let Some(index) = slots.iter().rposition(|&s| s == slot) {
                     slots.remove(index);
                 }
             });
@@ -324,7 +324,13 @@ impl ExternalRootScope {
 
 impl Drop for ExternalRootScope {
     fn drop(&mut self) {
-        EXTERNAL_ROOTS.with(|owners| owners.borrow_mut().retain(|(id, ..)| *id != self.id));
+        EXTERNAL_ROOTS.with(|owners| {
+            let mut owners = owners.borrow_mut();
+            // Scopes nest as calls do: the last one is nearly always this one.
+            if let Some(index) = owners.iter().rposition(|(id, ..)| *id == self.id) {
+                owners.remove(index);
+            }
+        });
     }
 }
 
@@ -343,11 +349,23 @@ macro_rules! root {
     };
 }
 
+thread_local! {
+    static ROOT_PASS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of the current walk over the registered roots, never zero during
+/// one. An owner that shares part of what it reports with other owners (the
+/// caller chains of nested calls do) records it to report that part once.
+pub fn native_root_pass() -> u64 {
+    ROOT_PASS.with(std::cell::Cell::get)
+}
+
 /// Append roots registered by active native frames to a GC root set.
 ///
 /// Reports both registries ([`Rooted`] guards and [`RootArray`] slots), so
 /// every collection path honours both.
 pub fn append_native_roots(roots: &mut Vec<Obj>) {
+    ROOT_PASS.with(|pass| pass.set(pass.get() + 1));
     ROOT_ARRAYS.with(|arrays| {
         for (_, slots) in arrays.borrow().iter() {
             for &address in slots {

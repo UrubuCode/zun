@@ -1,0 +1,4 @@
+// Values held by every level of a deep call chain survive collections taken below.
+const g: any = { r(fn: any, tag: any): any { const keep = { tag }; const v = fn(); return v + (keep.tag === tag ? 1 : 1000); } };
+const down: any = (k: number, seed: any): any => { const own = [k, "s" + k, { k }]; if (k === 0) { let junk: any[] = []; for (let i = 0; i < 400; i++) { junk.push({ i, s: "j" + i }); if (junk.length > 50) junk = []; } return 0; } const v = g.r(() => down(k - 1, { up: seed, k }), own); return v + (own[0] === k && own[1] === "s" + k && (own[2] as any).k === k ? 0 : 100000); };
+for (const n of [1, 20, 120]) console.log(n, down(n, null)); const chain = (k: number): any => (k ? { next: chain(k - 1), f: () => k } : null); const c = chain(100); const walk = (x: any): number => (x ? x.f() + walk(x.next) : 0); console.log(walk(c), [3, 1, 2].sort((a, b) => down(3, a) * 0 + a - b).join());

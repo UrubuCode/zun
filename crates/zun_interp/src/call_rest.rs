@@ -59,6 +59,7 @@ impl Interp<'_> {
             stack: std::ptr::from_mut(stack.as_mut_slice()),
             locals: std::ptr::from_mut(locals.as_mut_slice()),
             parent,
+            marks: Default::default(),
         };
         let result = match self.dispatch_outcome(callee_rid, args, Some(&link)) {
             ExecutionOutcome::Complete(value) => value,
@@ -122,6 +123,7 @@ impl Interp<'_> {
             stack: std::ptr::from_mut(stack.as_mut_slice()),
             locals: std::ptr::from_mut(locals.as_mut_slice()),
             parent,
+            marks: Default::default(),
         };
         let result = match self.dispatch_outcome(callee_rid, args, Some(&link)) {
             ExecutionOutcome::Complete(value) => value,
@@ -185,6 +187,7 @@ impl Interp<'_> {
             stack: std::ptr::from_mut(stack.as_mut_slice()),
             locals: std::ptr::from_mut(locals.as_mut_slice()),
             parent,
+            marks: Default::default(),
         };
         let result = match self.dispatch_outcome(callee_rid, args, Some(&link)) {
             ExecutionOutcome::Complete(value) => value,
@@ -271,6 +274,7 @@ impl Interp<'_> {
             stack: std::ptr::from_mut(stack.as_mut_slice()),
             locals: std::ptr::from_mut(locals.as_mut_slice()),
             parent,
+            marks: Default::default(),
         };
         let result = match self.dispatch_outcome(handle.method_rid(), call_args, Some(&link)) {
             ExecutionOutcome::Complete(value) => value,
@@ -360,6 +364,7 @@ impl Interp<'_> {
             stack: std::ptr::from_mut(stack.as_mut_slice()),
             locals: std::ptr::from_mut(locals.as_mut_slice()),
             parent,
+            marks: Default::default(),
         };
         let result = match self.dispatch_outcome(target, args, Some(&link)) {
             ExecutionOutcome::Complete(value) => value,

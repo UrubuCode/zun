@@ -61,7 +61,12 @@ impl StringRootScope {
 
 impl Drop for StringRootScope {
     fn drop(&mut self) {
-        PROVIDERS.with(|providers| providers.borrow_mut().retain(|entry| entry.0 != self.id));
+        PROVIDERS.with(|providers| {
+            let mut providers = providers.borrow_mut();
+            if let Some(index) = providers.iter().rposition(|entry| entry.0 == self.id) {
+                providers.remove(index);
+            }
+        });
     }
 }
 
