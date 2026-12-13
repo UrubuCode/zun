@@ -520,16 +520,22 @@ impl Interp<'_> {
         } else {
             // Remember how many arguments the caller really passed (a static call
             // site announces it; dynamic calls pass exactly what they carry).
-            let announced = unwind::CALL_ARGC_MARK.with(|mark| mark.take());
-            unwind::CALL_ARGC_CURRENT.with(|current| current.set(announced.unwrap_or(args.len())));
-            unwind::CALL_ARGC_RAW_RID
-                .with(|raw| raw.set(if announced.is_some() { 0 } else { method_rid }));
+            // An async function is entered twice: the start of its coroutine
+            // passes on the arguments the call itself counted and adapted.
+            let adapted = unwind::ASYNC_BYPASS.with(|flag| flag.get());
+            if !adapted {
+                let announced = unwind::CALL_ARGC_MARK.with(|mark| mark.take());
+                unwind::CALL_ARGC_CURRENT
+                    .with(|current| current.set(announced.unwrap_or(args.len())));
+                unwind::CALL_ARGC_RAW_RID
+                    .with(|raw| raw.set(if announced.is_some() { 0 } else { method_rid }));
+            }
             // Dynamic-call argument adaptation (ECMAScript semantics): a
             // closure with a rest parameter (`<closure@..@rest>`) packs its
             // trailing arguments into an array; any other callee drops
             // surplus arguments (missing ones read as `undefined`).
             let declared = body.param_count as usize;
-            if self.module.strings.get(method.name).ends_with("@rest>") && declared > 0 {
+            if !adapted && self.module.strings.get(method.name).ends_with("@rest>") && declared > 0 {
                 let fixed = declared - 1;
                 let rest_values: Vec<Value> = if args.len() > fixed {
                     args.split_off(fixed)

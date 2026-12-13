@@ -330,12 +330,13 @@ impl Checker<'_> {
         args: &[ast::Expr],
         span: Span,
     ) -> hir::Expr {
+        let in_scope = cx.lookup(name).is_some() || cx.captures.contains_key(name);
         // A realm built-in with no static constructor lowering (`Object`,
         // `Symbol`) constructs through its descriptor at run time, the same
         // path `Reflect.construct(Object, [...])` takes: it is a defined
         // global, so reading it back as the "constructed" value would be wrong.
         if self.realm_globals.contains_key(name)
-            && cx.lookup(name).is_none()
+            && !in_scope
             && !self.by_name.contains_key(name)
             && !self.module_globals.contains(name)
         {
@@ -348,7 +349,7 @@ impl Checker<'_> {
         }
         // An undeclared constructor name is a run-time ReferenceError
         // (it may sit in dead code), like an undeclared identifier read.
-        if cx.lookup(name).is_none()
+        if !in_scope
             && !self.by_name.contains_key(name)
             && !self.module_globals.contains(name)
         {
@@ -365,7 +366,7 @@ impl Checker<'_> {
         }
         // `new x(...)` where `x` is a variable holding a class value, or a
         // declared ordinary function: construct through the value at run time.
-        if cx.lookup(name).is_some()
+        if in_scope
             || self.module_globals.contains(name)
             || self.by_name.contains_key(name)
         {

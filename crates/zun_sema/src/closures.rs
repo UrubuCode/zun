@@ -234,7 +234,6 @@ impl Checker<'_> {
         if let Some(slot) = self.injected_arguments_slot(&body) {
             inner.scopes[0].insert("arguments".to_string(), slot);
         }
-        let function_index = self.closures.len() as u32;
         let defaults = function
             .params
             .iter()
@@ -298,6 +297,9 @@ impl Checker<'_> {
         if takes_this {
             defaults.insert(0, None);
         }
+        // Taken here: a function in a default value is a closure of its own,
+        // already in the table.
+        let function_index = self.closures.len() as u32;
         self.closure_spans.push(self.written_function_span(function));
         self.closures.push(hir::ClosureFunction {
             name: {
