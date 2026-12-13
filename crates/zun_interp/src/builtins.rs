@@ -155,12 +155,13 @@ pub(super) fn call_builtin(
     });
     // `charCodeAtNum` / `charAtNum` read one code unit; on the `ZStr` that is
     // O(1) for an ASCII string (see `ZStr::unit_at`).
-    static CHAR_ACCESS_IDS: std::sync::OnceLock<(Option<u32>, Option<u32>)> =
+    static CHAR_ACCESS_IDS: std::sync::OnceLock<(Option<u32>, Option<u32>, Option<u32>)> =
         std::sync::OnceLock::new();
     let char_access_ids = *CHAR_ACCESS_IDS.get_or_init(|| {
         (
             zun_natives::resolve("string", "charCodeAtNum").map(|(id, _)| id),
             zun_natives::resolve("string", "charAtNum").map(|(id, _)| id),
+            zun_natives::resolve("string", "charIndex").map(|(id, _)| id),
         )
     });
     match args.as_slice() {
@@ -183,6 +184,15 @@ pub(super) fn call_builtin(
                 )
             };
             push(stack, from_native_value(native, id));
+            return Ok(());
+        }
+        // `text[index]`: a key that is no position names no property.
+        [Value::Str(text), Value::Float(at, _)] if char_access_ids.2 == Some(id) => {
+            let unit = if *at >= 0.0 && at.fract() == 0.0 { text.unit_at(*at as usize) } else { None };
+            push(stack, match unit {
+                Some(unit) => Value::Str(zun_core::wtf16::from_units(&[unit]).into()),
+                None => from_native_value(zun_natives::NativeValue::Void, id),
+            });
             return Ok(());
         }
         [Value::Str(text)] if string_length_id == Some(id) => {

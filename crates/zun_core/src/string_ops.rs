@@ -49,28 +49,57 @@ pub fn unit_at_number_str(value: &str, index: f64) -> Option<u16> {
 }
 
 /// Where `needle` first occurs in `value` at or after the code unit `from`.
-/// Searches the bytes of an ASCII string, whose units they are, so a match near
-/// the start does not cost the length of the string.
+/// Searches the bytes, so a match near `from` does not cost the length of the
+/// string.
 pub fn index_of(value: &crate::ZStr, needle: &crate::ZStr, from: usize) -> Option<usize> {
-    if value.is_ascii_text() {
-        let rest = value.as_str().get(from..)?;
-        return rest.find(needle.as_str()).map(|at| at + from);
+    if from > value.len16() {
+        return None;
     }
-    let units: Vec<u16> = wtf16::encode(value).collect();
-    let needle: Vec<u16> = wtf16::encode(needle).collect();
-    find_from(&units, &needle, from)
+    if needle.is_empty() {
+        return Some(from);
+    }
+    if needle.matches_halves() {
+        let units: Vec<u16> = wtf16::encode(value).collect();
+        let needle: Vec<u16> = wtf16::encode(needle).collect();
+        return find_from(&units, &needle, from);
+    }
+    let text = value.as_str();
+    let start = whole_character_at(value, from);
+    text[start..].find(needle.as_str()).map(|at| value.unit_of_byte(start + at))
+}
+
+/// The byte of the first character that starts at the code unit `from` or after.
+fn whole_character_at(value: &crate::ZStr, from: usize) -> usize {
+    let place = value.place_of(from);
+    let half = value.as_str()[place.byte..].chars().next().filter(|_| place.second);
+    place.byte + half.map_or(0, char::len_utf8)
+}
+
+/// Whether `needle` is in `value` at exactly the code unit `at`, which is at
+/// most its length.
+pub fn occurs_at(value: &crate::ZStr, needle: &crate::ZStr, at: usize) -> bool {
+    let place = value.place_of(at);
+    if place.second || needle.matches_halves() {
+        let units = wtf16::encode(&value.as_str()[place.byte..]).skip(usize::from(place.second));
+        let mut units = units.fuse();
+        return wtf16::encode(needle).all(|unit| units.next() == Some(unit));
+    }
+    value.as_str()[place.byte..].starts_with(needle.as_str())
 }
 
 /// The code units `start..end` of `value`, both already within it. Costs the
-/// length of the result for an ASCII string.
+/// length of the result.
 pub fn unit_range(value: &crate::ZStr, start: usize, end: usize) -> crate::ZStr {
     if start >= end {
         return crate::ZStr::from("");
     }
-    if value.is_ascii_text() {
-        return crate::ZStr::from(&value.as_str()[start..end]);
+    let text = value.as_str();
+    let (first, last) = (value.place_of(start), value.place_of(end));
+    if !first.second && !last.second {
+        return crate::ZStr::from(&text[first.byte..last.byte]);
     }
-    let units: Vec<u16> = wtf16::encode(value).skip(start).take(end - start).collect();
+    let units = wtf16::encode(&text[first.byte..]).skip(usize::from(first.second));
+    let units: Vec<u16> = units.take(end - start).collect();
     crate::ZStr::from(wtf16::from_units(&units))
 }
 

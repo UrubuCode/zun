@@ -92,6 +92,8 @@ struct Node {
     children: Cell<Option<(ZStr, ZStr)>>,
     byte_len: usize,
     len16: usize,
+    /// Where its code units are, once a position was read (see `unit_index`).
+    units: OnceCell<unit_index::UnitIndex>,
     /// The first scalar stands for a lone low surrogate.
     first_low: bool,
     /// The last scalar stands for a lone high surrogate.
@@ -274,6 +276,7 @@ impl ZStr {
             repr: Repr::Node(Rc::new(Node {
                 len16: wtf16::len16(&text),
                 flat: OnceCell::from(text),
+                units: OnceCell::new(),
                 children: Cell::new(None),
                 byte_len,
                 first_low,
@@ -294,9 +297,9 @@ impl ZStr {
     /// "code unit at an index".
     ///
     /// O(1) for an ASCII string (flat, or a rope node once flattened -- the
-    /// first read of a node flattens it, as every other byte read does). A
-    /// non-ASCII string still walks its code units from the start, so it is
-    /// O(index); an index past the end is rejected in O(1) either way.
+    /// first read of a node flattens it, as every other byte read does). Any
+    /// other string is indexed by its first read, and a read then costs a short
+    /// walk; an index past the end is rejected in O(1) either way.
     pub fn unit_at(&self, index: usize) -> Option<u16> {
         if index >= self.len16() {
             return None;
@@ -305,7 +308,50 @@ impl ZStr {
         if self.is_ascii_text() {
             return text.as_bytes().get(index).map(|&byte| u16::from(byte));
         }
-        wtf16::encode(text).nth(index)
+        let place = self.place_of(index);
+        wtf16::encode(&text[place.byte..]).nth(usize::from(place.second))
+    }
+
+    /// Where the code unit `index` is; the end of the text for one past the end.
+    pub(crate) fn place_of(&self, index: usize) -> unit_index::Place {
+        let text = self.as_str();
+        if index >= self.len16() {
+            return unit_index::Place { byte: text.len(), second: false };
+        }
+        match &self.repr {
+            Repr::Node(node) if !self.is_ascii_text() => {
+                if unit_index::UnitIndex::worth_it(node.len16) {
+                    let units = node.units.get_or_init(|| unit_index::UnitIndex::of(text, node.len16));
+                    units.place(text, index)
+                } else {
+                    unit_index::walk(text, 0, index)
+                }
+            }
+            _ => unit_index::Place { byte: index, second: false },
+        }
+    }
+
+    /// The code unit that the character at `byte` starts at.
+    pub(crate) fn unit_of_byte(&self, byte: usize) -> usize {
+        let text = self.as_str();
+        match &self.repr {
+            Repr::Node(node) if !self.is_ascii_text() => {
+                if unit_index::UnitIndex::worth_it(node.len16) {
+                    let units = node.units.get_or_init(|| unit_index::UnitIndex::of(text, node.len16));
+                    units.unit_of(text, byte)
+                } else {
+                    wtf16::len16(&text[..byte])
+                }
+            }
+            _ => byte,
+        }
+    }
+
+    /// Whether this text may match a half of a character: it begins with a lone
+    /// low surrogate or ends with a lone high one. Any other text occurs in a
+    /// string exactly where its UTF-8 bytes do.
+    pub fn matches_halves(&self) -> bool {
+        self.starts_with_lone_low() || self.ends_with_lone_high()
     }
 
     /// Whether the last scalar stands for a lone high surrogate.
@@ -352,6 +398,7 @@ impl ZStr {
         ZStr {
             repr: Repr::Node(Rc::new(Node {
                 flat: OnceCell::new(),
+                units: OnceCell::new(),
                 len16: self.len16() + other.len16(),
                 children: Cell::new(Some((self.clone(), other.clone()))),
                 byte_len,
@@ -481,6 +528,8 @@ impl fmt::Debug for ZStr {
         fmt::Debug::fmt(self.as_str(), f)
     }
 }
+
+mod unit_index;
 
 #[cfg(test)]
 mod tests;

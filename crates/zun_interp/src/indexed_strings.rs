@@ -3,13 +3,14 @@
 //!
 //! The natives receive a `&str`, and the general dynamic path encodes the whole
 //! receiver to UTF-16 first, so either costs the length of the string for one
-//! character near its start. A `ZStr` knows whether it is ASCII, where a code
-//! unit is a byte. This declines, with `None`, for any other string, a method it
-//! does not know and an argument that needs a conversion running script code.
+//! character near its start. A `ZStr` finds its code units by itself. This
+//! declines, with `None`, for a method it does not know and an argument that
+//! needs a conversion running script code.
 
 use crate::value::Value;
 use zun_core::string_ops::{
-    at_index, clamp_index, index_of, integer_or_infinity, relative_index, unit_range,
+    at_index, clamp_index, code_point_at, index_of, integer_or_infinity, occurs_at, relative_index,
+    unit_range,
 };
 use zun_core::ZStr;
 
@@ -37,19 +38,25 @@ fn search(value: Option<&Value>) -> Option<&ZStr> {
     }
 }
 
+/// The code unit after the one at `at`.
+fn unit_after(text: &ZStr, at: f64) -> Option<u16> {
+    text.unit_at(at as usize + 1)
+}
+
 /// `text.name(...args)`, `args` unboxed.
 pub(crate) fn call(text: &ZStr, name: &str, args: &[Value]) -> Option<Answer> {
-    if !text.is_ascii_text() {
-        return None;
-    }
     let length = text.len16();
     let end = length as f64;
     let (first, second) = (args.first(), args.get(1));
-    let unit = |at: f64| (at >= 0.0 && at < end).then(|| text.as_str().as_bytes()[at as usize]);
+    let unit = |at: f64| (at >= 0.0 && at < end).then(|| text.unit_at(at as usize)).flatten();
     Some(match name {
         "charCodeAt" => Answer::Number(unit(index(first, 0.0)?).map_or(f64::NAN, f64::from)),
         "codePointAt" => match unit(index(first, 0.0)?) {
-            Some(unit) => Answer::Number(f64::from(unit)),
+            Some(unit) => {
+                let next = unit_after(text, index(first, 0.0)?);
+                let point = code_point_at(&[unit, next.unwrap_or(0)], 0);
+                Answer::Number(f64::from(point.unwrap_or(u32::from(unit))))
+            }
             None => Answer::Undefined,
         },
         "charAt" => {
@@ -82,11 +89,13 @@ pub(crate) fn call(text: &ZStr, name: &str, args: &[Value]) -> Option<Answer> {
         }
         "startsWith" => {
             let from = clamp_index(index(second, 0.0)?, length);
-            Answer::Bool(text.as_str()[from..].starts_with(search(first)?.as_str()))
+            Answer::Bool(occurs_at(text, search(first)?, from))
         }
         "endsWith" => {
             let stop = clamp_index(index(second, end)?, length);
-            Answer::Bool(text.as_str()[..stop].ends_with(search(first)?.as_str()))
+            let needle = search(first)?;
+            let start = stop.checked_sub(needle.len16());
+            Answer::Bool(start.is_some_and(|start| occurs_at(text, needle, start)))
         }
         _ => return None,
     })
