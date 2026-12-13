@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn jit_managed_reference_field_matches_interpreter() {
-        let source = "class Leaf { value: int; } class Node { child: Leaf; value: int; } function make(): Node { let leaf = new Leaf(7); return new Node(leaf, 0); } function main(): int { let root = make(); return root.child.value; }";
+        let source = "class Leaf { value: int; } class Node { child: Leaf; value: int; constructor(child: Leaf, value: int) { this.child = child; this.value = value; } } function make(): Node { let leaf = new Leaf(7); return new Node(leaf, 0); } function main(): int { let root = make(); return root.child.value; }";
         let bytes = zun_compiler::compile(source).unwrap().write();
         let module = load(&bytes).expect("load managed-reference module");
 

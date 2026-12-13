@@ -208,6 +208,15 @@ impl<'a> Interp<'a> {
                     if matches!(member.as_ref(), "call" | "apply" | "bind") {
                         match self.callable_ctor_handle(&receiver_concrete) {
                             Some(handle) => Value::Function(handle),
+                            // `Map.call(...)`: a built-in that demands `new`.
+                            None if member.as_ref() != "bind"
+                                && Self::class_token_of(&receiver_concrete)
+                                    .is_some_and(|t| t & zun_natives::USER_CLASS_FLAG == 0) =>
+                            {
+                                let message =
+                                    self.class_call_refusal(&receiver_concrete).unwrap_or_default();
+                                return Err(RunError::Native(format!("TypeError: {message}")));
+                            }
                             None => receiver_concrete,
                         }
                     } else {

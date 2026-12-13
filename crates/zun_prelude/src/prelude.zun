@@ -173,6 +173,67 @@ function __zunSymbolCall(description?: any): any {
     return Symbol(description);
 }
 
+// The other built-in constructors that may be called without `new`, as values
+// (`const O: any = Object; O(1)`, `Reflect.apply(Array, undefined, [3])`).
+function __zunObjectCall(...args: any[]): any {
+    return Reflect.construct(Object, args);
+}
+
+function __zunArrayCall(...args: any[]): any {
+    return Reflect.construct(Array, args);
+}
+
+function __zunErrorCall(...args: any[]): any {
+    return Reflect.construct(Error, args);
+}
+
+function __zunTypeErrorCall(...args: any[]): any {
+    return Reflect.construct(TypeError, args);
+}
+
+function __zunRangeErrorCall(...args: any[]): any {
+    return Reflect.construct(RangeError, args);
+}
+
+function __zunSyntaxErrorCall(...args: any[]): any {
+    return Reflect.construct(SyntaxError, args);
+}
+
+function __zunReferenceErrorCall(...args: any[]): any {
+    return Reflect.construct(ReferenceError, args);
+}
+
+function __zunEvalErrorCall(...args: any[]): any {
+    return Reflect.construct(EvalError, args);
+}
+
+function __zunURIErrorCall(...args: any[]): any {
+    return Reflect.construct(URIError, args);
+}
+
+function __zunAggregateErrorCall(...args: any[]): any {
+    return Reflect.construct(AggregateError, args);
+}
+
+function __zunFunctionCall(...args: any[]): any {
+    return Reflect.construct(Function, args);
+}
+
+function __zunRegExpCall(...args: any[]): any {
+    if (args.length === 1 && args[0] instanceof RegExp) {
+        return args[0];
+    }
+    return Reflect.construct(RegExp, args);
+}
+
+function __zunBigIntCall(value?: any): any {
+    return BigInt(value);
+}
+
+function __zunDateCall(): any {
+    return new Date().toString();
+}
+
 // `new` on a class whose base refuses construction (`class B extends BigInt {}`,
 // `class S extends Symbol {}`): the implicit `super(...)` throws.
 function __zunNotConstructor(name: string): any {

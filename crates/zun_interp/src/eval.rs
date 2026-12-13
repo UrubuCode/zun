@@ -220,20 +220,42 @@ const NATIVE_GLOBAL_FUNCTIONS: &[&str] = &["eval"];
 impl Interp<'_> {
     /// The function a built-in constructor value runs when it is *called*
     /// rather than constructed, for the constructors that are plain functions
-    /// in ECMAScript but class descriptors here. Today that is `Symbol`
-    /// (`const S: any = Symbol; S("d")`, `Symbol.call(undefined, "d")`), which
-    /// the prelude's `__zunSymbolCall` implements. Construction does not come
-    /// through here, so `new Symbol()` keeps throwing its TypeError.
+    /// in ECMAScript but class descriptors here (`const S: any = Symbol;
+    /// S("d")`, `Object.call(undefined, 1)`): the prelude's `__zun<Name>Call`.
+    /// Those that demand `new` (`Map`, `Promise`) have none. Construction does
+    /// not come through here, so `new Symbol()` keeps throwing its TypeError.
     pub(crate) fn callable_ctor_handle(&self, value: &Value) -> Option<zun_core::FunctionHandle> {
         let Value::Any(any) = value else {
             return None;
         };
         let token = any.as_class_descriptor()?;
-        if Self::builtin_ctor_global_name(token) != Some("Symbol") {
-            return None;
+        if token & zun_natives::USER_CLASS_FLAG != 0 {
+            // `Date` is a class of the prelude.
+            let rid = token & !zun_natives::USER_CLASS_FLAG;
+            let of_prelude = self.source_of(rid | zun_module::CLASS_SPAN_FLAG).is_none();
+            if !of_prelude || self.class_value_name(value).as_deref() != Some("Date") {
+                return None;
+            }
         }
-        let rid = self.free_function_rid("__zunSymbolCall")?;
+        let name = match Self::builtin_ctor_global_name(token) {
+            Some(name) => name.to_string(),
+            None => self.class_value_name(value)?,
+        };
+        let rid = self.free_function_rid(&format!("__zun{name}Call"))?;
         Some(zun_core::FunctionHandle::new(rid, None))
+    }
+
+    /// What calling `value` without `new` says when it is a class that cannot
+    /// be called.
+    pub(crate) fn class_call_refusal(&self, value: &Value) -> Option<String> {
+        let name = self.class_value_name(value)?;
+        let built_in =
+            Self::class_token_of(value).is_some_and(|t| t & zun_natives::USER_CLASS_FLAG == 0);
+        Some(match name.as_str() {
+            "Promise" => "Promise constructor cannot be invoked without 'new'".to_string(),
+            _ if built_in => format!("Constructor {name} requires 'new'"),
+            _ => format!("Class constructor {name} cannot be invoked without 'new'"),
+        })
     }
 
     /// Whether `value` is the `Function` constructor (the realm descriptor

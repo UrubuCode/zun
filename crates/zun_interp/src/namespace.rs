@@ -601,10 +601,7 @@ let r: any = await compute(); let n: number = r as number; print(n);";
         assert_eq!(x, Some(3.0));
         assert_eq!(y, Some(4.0));
 
-        // An incomplete argument list is rejected only when the absent trailing
-        // field has no recorded default — `Point` declares none, so dropping `y`
-        // is an error (the default-bearing case is covered by
-        // `construct_namespace_class_fills_field_defaults`).
+        // A field left out is undefined, as in `class Point { x; y }`.
         assert!(construct_namespace_class(
             &loader,
             &namespace,
@@ -612,7 +609,7 @@ let r: any = await compute(); let n: number = r as number; print(n);";
             vec![Value::Float(3.0, zun_il::NumKind::F64)],
             &mut output,
         )
-        .is_err());
+        .is_ok());
         // An unknown class name is not constructible.
         assert!(
             construct_namespace_class(&loader, &namespace, "Missing", vec![], &mut output).is_err()

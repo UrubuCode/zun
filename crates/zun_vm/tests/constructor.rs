@@ -51,6 +51,7 @@ fn constructor_derives_fields_and_validates() {
 
 #[test]
 fn constructor_with_fewer_params_than_fields_keeps_defaults() {
+    // A field the constructor does not set is undefined, as in JavaScript.
     let out = run_source(
         r#"class Counter {
             n: number;
@@ -66,12 +67,12 @@ fn constructor_with_fewer_params_than_fields_keeps_defaults() {
             let c = new Counter(10);
             print(c.n);
             print(c.step);
-            print(c.label === "");
+            print(c.label === undefined);
             print(c.ready);
             print(c.total());
         }"#,
     );
-    assert_eq!(out, ["10", "5", "true", "false", "15"]);
+    assert_eq!(out, ["10", "5", "true", "undefined", "15"]);
 }
 
 #[test]

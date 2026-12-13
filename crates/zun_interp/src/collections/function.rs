@@ -6,6 +6,19 @@
 use super::*;
 
 impl<'a> Interp<'a> {
+    /// The function that calling `callee` runs, or the TypeError it throws.
+    fn call_target(&self, callee: &Value) -> Result<zun_core::FunctionHandle, RunError> {
+        if let Value::Function(handle) = callee {
+            return Ok(*handle);
+        }
+        self.callable_ctor_handle(callee).ok_or_else(|| {
+            let message = self
+                .class_call_refusal(callee)
+                .unwrap_or_else(|| "value is not a function".to_string());
+            RunError::Native(format!("TypeError: {message}"))
+        })
+    }
+
     pub(super) fn col_function(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
             "functionApply" => {
@@ -15,10 +28,7 @@ impl<'a> Interp<'a> {
                 // as a `functionBox` record; restore the callable.
                 let callee = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
                 let callee = zun_gc::with_current_heap(|heap| unbox_function_box(callee, heap));
-                let target = match callee {
-                    Value::Function(handle) => handle,
-                    _ => return Err(RunError::Native("TypeError: value is not a function".into())),
-                };
+                let target = self.call_target(&callee)?;
                 let this_arg = args.get(1).ok_or(RunError::BadToken)?.clone();
                 let array =
                     object(args.get(2).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
@@ -43,10 +53,7 @@ impl<'a> Interp<'a> {
                 // elements as the positional arguments.
                 let callee = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
                 let callee = zun_gc::with_current_heap(|heap| unbox_function_box(callee, heap));
-                let target = match callee {
-                    Value::Function(handle) => handle,
-                    _ => return Err(RunError::Native("TypeError: value is not a function".into())),
-                };
+                let target = self.call_target(&callee)?;
                 let array =
                     object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let spread = self.read_array_values(array)?;

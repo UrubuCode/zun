@@ -1,4 +1,4 @@
-use super::{literal_field_ty, Checker, ClassInfo};
+use super::{literal_field_ty, unset_fields, Checker, ClassInfo};
 use crate::hir;
 use crate::hir::Ty;
 use std::collections::HashMap;
@@ -244,6 +244,13 @@ impl<'a> Checker<'a> {
                         self.inferred_field_decls
                             .insert((index as u32, fname.clone()), f.name.span.start);
                     }
+                }
+                // (`int` and its kin are not JavaScript: they start at zero.)
+                if !matches!(ty, Ty::Any | Ty::Int(_))
+                    && !ty.is_error()
+                    && unset_fields::may_be_unset(self, program, index, f)
+                {
+                    ty = Ty::Any;
                 }
                 own.push((fname, ty, f.is_static, f.is_private));
             }

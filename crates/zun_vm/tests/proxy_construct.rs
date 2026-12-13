@@ -21,7 +21,7 @@ fn run_source(user: &str) -> Vec<String> {
 #[test]
 fn reflect_construct_builds_instance_from_args() {
     let out = run_source(
-        r#"class C { n: number; }
+        r#"class C { n: number; constructor(n: number) { this.n = n; } }
         function main() {
             let o: any = Reflect.construct(C, [7.0]);
             let c = o as C;
@@ -35,7 +35,7 @@ fn reflect_construct_builds_instance_from_args() {
 fn proxy_construct_trap_fires() {
     let out = run_source(
         r#"import { dynamicSetFunction } from "zun:core";
-        class C { n: number; }
+        class C { n: number; constructor(n: number) { this.n = n; } }
         function ctor(target: any, args: any, newTarget: any): any {
             print("trap");
             return Reflect.construct(target, [9.0]);
@@ -55,7 +55,7 @@ fn proxy_construct_trap_fires() {
 #[test]
 fn proxy_construct_defaults_to_target_class() {
     let out = run_source(
-        r#"class C { n: number; }
+        r#"class C { n: number; constructor(n: number) { this.n = n; } }
         function main() {
             let p = new Proxy(C, dynamic_new());
             let o: any = new p(5.0);
@@ -69,7 +69,7 @@ fn proxy_construct_defaults_to_target_class() {
 #[test]
 fn new_on_proxy_from_function_call() {
     let out = run_source(
-        r#"class C { n: number; }
+        r#"class C { n: number; constructor(n: number) { this.n = n; } }
         function getProxy(): Proxy { return new Proxy(C, dynamic_new()); }
         function main() {
             let o: any = new (getProxy())(4.0);
@@ -83,7 +83,7 @@ fn new_on_proxy_from_function_call() {
 #[test]
 fn reflect_construct_applies_field_default() {
     let out = run_source(
-        r#"class C { a: number; b: number = 7.0; }
+        r#"class C { a: number; b: number = 7.0; constructor(a: number) { this.a = a; } }
         function main() {
             let o: any = Reflect.construct(C, [1.0]);
             let c = o as C;

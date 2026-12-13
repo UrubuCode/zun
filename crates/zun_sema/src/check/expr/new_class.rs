@@ -278,7 +278,21 @@ impl Checker<'_> {
                 let Some(initializer) = initializer else {
                     break;
                 };
-                args.push(self.check_expr(cx, initializer));
+                let unset = matches!(
+                    initializer.as_ref(),
+                    ast::Expr::Unary { op: ast::UnaryOp::Void, .. }
+                );
+                // A typed slot has no `undefined`: it starts at zero.
+                let zero = match field_tys[args.len()] {
+                    Ty::Int(_) | Ty::Float(_) => Some((hir::ExprKind::Number(0.0), Ty::F64)),
+                    Ty::Boolean => Some((hir::ExprKind::Boolean(false), Ty::Boolean)),
+                    Ty::String => Some((hir::ExprKind::String(String::new()), Ty::String)),
+                    _ => None,
+                };
+                args.push(match zero.filter(|_| unset) {
+                    Some((kind, ty)) => hir::Expr { kind, ty, span },
+                    None => self.check_expr(cx, initializer),
+                });
             }
         }
         if args.len() != field_tys.len() {

@@ -21,6 +21,8 @@ mod capture_analysis;
 mod class_layout;
 #[path = "../classes.rs"]
 mod classes;
+#[path = "../unset_fields.rs"]
+mod unset_fields;
 #[path = "../closures.rs"]
 mod closures;
 #[path = "../conditions.rs"]
