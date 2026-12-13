@@ -195,10 +195,10 @@ impl<'a> Interp<'a> {
                 }
                 // The held value is an arbitrary immediate `Any` carrier; box a
                 // non-`any` operand into one so an object held value is traced.
+                // `register(target)` holds `undefined`.
                 let held = zun_gc::with_current_heap_mut(|heap| {
-                    args.get(2)
-                        .ok_or(RunError::BadToken)
-                        .and_then(|value| value.clone().box_any(heap).ok_or(RunError::BadToken))
+                    let held = args.get(2).cloned().unwrap_or(Value::Void);
+                    held.box_any(heap).ok_or(RunError::BadToken)
                 })?;
                 // A value with no identity (the surface's sentinel for an
                 // omitted token) leaves the registration permanently

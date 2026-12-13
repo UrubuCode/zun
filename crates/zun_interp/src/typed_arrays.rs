@@ -466,13 +466,22 @@ fn get_any(args: &[Value]) -> Result<Value, RunError> {
     Ok(Value::Any(element.unwrap_or_else(zun_core::Any::void)))
 }
 
+/// The id `call.builtin` names `numberToIndex` by.
+#[inline]
+pub(crate) fn number_to_index_id() -> i32 {
+    static ID: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
+        zun_natives::resolve("typedArrayAny", "numberToIndex").map_or(-1, |(id, _)| id as i32)
+    });
+    *ID
+}
+
 /// `numberToIndex`: a `number` as an element index (see `zun_core::number_to_index`).
 fn number_to_index(args: &[Value]) -> Result<Value, RunError> {
     let index = match args.first().ok_or(RunError::BadToken)? {
         Value::Float(x, _) => zun_core::number_to_index(*x),
         Value::Int(n, _) => *n as u64,
         // `undefined` converts to `NaN`.
-        Value::Void => u64::MAX,
+        Value::Void => zun_core::NOT_AN_INDEX as u64,
         _ => return Err(RunError::BadToken),
     };
     Ok(Value::Int(index as i64, NumKind::U64))

@@ -999,8 +999,12 @@ impl Checker<'_> {
                         }
                         // `this['k']` on a key the class does not declare is an
                         // ordinary dynamic property read, like a computed key.
-                        // So is one gained from a prototype the program relinks.
-                        if self.name_is_bracket_literal(field) || self.relinks_prototypes {
+                        // So is one gained from a prototype the program relinks,
+                        // and one that a built-in class lacks.
+                        if self.name_is_bracket_literal(field)
+                            || self.relinks_prototypes
+                            || self.is_foreign_prelude_class(class, span)
+                        {
                             let key = hir::Expr {
                                 kind: hir::ExprKind::String(fname.clone()),
                                 ty: Ty::String,
@@ -1172,7 +1176,12 @@ impl Checker<'_> {
             // A named read off a Map/Set that no typed path claimed (`map.entries`
             // as a function value, an expando property) is a prototype lookup
             // resolved by name at run time on the boxed collection.
-            Ty::Map | Ty::Set | Ty::WeakMap | Ty::WeakSet => hir::Expr {
+            Ty::Map
+            | Ty::Set
+            | Ty::WeakMap
+            | Ty::WeakSet
+            | Ty::WeakRef
+            | Ty::FinalizationRegistry => hir::Expr {
                 kind: hir::ExprKind::DynamicGet {
                     object: Box::new(Self::box_to_any(object)),
                     name: fname,

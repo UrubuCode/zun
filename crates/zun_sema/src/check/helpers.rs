@@ -255,6 +255,17 @@ impl Checker<'_> {
         value
     }
 
+    /// Whether `class` is one of the prelude's, used at `span` by the program: it
+    /// may give a built-in object properties its class does not have.
+    pub(in crate::check) fn is_foreign_prelude_class(&self, class: u32, span: Span) -> bool {
+        self.prelude_start != u32::MAX
+            && self.span_is_user_code(span)
+            && self
+                .classes
+                .get(class as usize)
+                .is_some_and(|info| info.span_start >= self.prelude_start)
+    }
+
     /// The AST of `void 0`, the `undefined` value.
     pub(in crate::check) fn undefined_ast(&self, span: Span) -> ast::Expr {
         ast::Expr::Unary {

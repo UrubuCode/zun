@@ -346,6 +346,11 @@ impl Interp<'_> {
                     let written = self.source_of(rid | zun_module::CLASS_SPAN_FLAG);
                     return Some(written.unwrap_or_else(|| {
                         let name = self.class_value_name(value).unwrap_or_default();
+                        // The language's own constructor, which the prelude
+                        // happens to write as a class.
+                        if name == "Date" {
+                            return "function Date() { [native code] }".to_owned();
+                        }
                         format!("class {name} {{ [native code] }}")
                     }));
                 }

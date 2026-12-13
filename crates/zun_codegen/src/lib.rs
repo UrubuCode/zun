@@ -2559,7 +2559,11 @@ mod tests {
             Some(zun_core::Any::object(0x1234))
         );
         assert_eq!(zun_jit_array_store_any(array.addr() as i64, 0, 255, 0), 0);
-        assert_eq!(zun_jit_array_store_any(array.addr() as i64, -1, 0, 0), 0);
+        // A negative index names a property; a fraction has no name left.
+        assert_eq!(zun_jit_array_store_any(array.addr() as i64, -1, 3, 0x1234), 1);
+        assert_eq!(heap.dynamic_get(array, "-1"), Some(zun_core::Any::object(0x1234)));
+        assert_eq!(zun_jit_array_store_any(array.addr() as i64, zun_core::NOT_AN_INDEX, 0, 0), 0);
+        assert_eq!(heap.array_len(array), Some(1));
     }
 
     #[test]

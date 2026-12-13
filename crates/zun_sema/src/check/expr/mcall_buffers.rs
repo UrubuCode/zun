@@ -38,11 +38,7 @@ impl Checker<'_> {
                 }
                 let target = self.check_expr(cx, &args[0]);
                 // `register(target)` holds `undefined`.
-                let nothing = ast::Expr::Unary {
-                    op: ast::UnaryOp::Void,
-                    operand: Box::new(ast::Expr::Number { value: 0.0, span }),
-                    span,
-                };
+                let nothing = self.undefined_ast(span);
                 let held = self.check_expr(cx, args.get(1).unwrap_or(&nothing));
                 if held.ty.is_error() {
                     return Ok(self.poison(span));

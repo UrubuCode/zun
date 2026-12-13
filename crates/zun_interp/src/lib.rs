@@ -1861,6 +1861,15 @@ impl Interp<'_> {
                 }
                 Opcode::CallBuiltin => {
                     let id = operand_i32(&instr.operand);
+                    // An index conversion precedes every `a[i]` of a `number`
+                    // and runs no managed code.
+                    if id == typed_arrays::number_to_index_id() {
+                        if let Some(top @ Value::Float(..)) = stack.last_mut() {
+                            let index = zun_core::number_to_index(top.as_number());
+                            *top = Value::Int(index as i64, zun_il::NumKind::U64);
+                            continue;
+                        }
+                    }
                     // Safepoint: a builtin allocates, and many of them re-enter
                     // a managed callee (a callback, or a method reached through
                     // a dynamic member) which has no link of its own to thread.

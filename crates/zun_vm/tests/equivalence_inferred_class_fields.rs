@@ -418,18 +418,17 @@ fn a_refused_field_keeps_the_answer_node_gives() {
     );
 }
 
-/// `delete o.x` on a typed instance does not clear the slot in either
-/// spelling. Node answers `true undefined`; Zun answers `true 1` with the
-/// annotation, and without it both before and after this change.
+/// `delete o.x` on a typed instance clears the slot in either spelling, as in
+/// node.
 #[test]
-fn delete_does_not_reach_a_typed_slot_in_either_spelling() {
+fn delete_reaches_a_typed_slot_in_either_spelling() {
     let src = "//oxc\nclass P { x = 1; }\n\
                const o = new P();\n\
                console.log(delete (o as any).x, o.x);\n";
-    agrees("delete", src, &["true 1"]);
+    agrees("delete", src, &["true undefined"]);
 
     let annotated = src.replace("x = 1;", "x: number = 1;");
-    agrees("delete, annotated", &annotated, &["true 1"]);
+    agrees("delete, annotated", &annotated, &["true undefined"]);
 }
 
 /// `Object.defineProperty` with a value also reaches the typed slot it hides, so
@@ -566,15 +565,9 @@ fn a_computed_store_refuses_every_inferred_field() {
 /// Rule 4: a `delete` of the field's name. The field is refused, so the loop is
 /// interpreted and the property node removes is one Zun can hold.
 ///
-/// **The value after the delete is not node's answer.** node prints
-/// `true undefined`; Zun prints `true 1`, because `deleteStrict` does not reach
-/// a declared instance field in either representation -- the dynamic slot the
-/// refusal leaves behind is still a *declared* field. Measured before and after
-/// this slice, and pinned here so a later change to the delete path is visible.
-/// `tests/classes/inferred-field-foreign-writes.ts` records the divergence
-/// against node directly.
+/// Node answers the same.
 #[test]
-fn a_field_deleted_by_name_is_refused_but_delete_still_misses_it() {
+fn a_field_deleted_by_name_is_refused() {
     refused(
         "delete by name",
         &loop_then(
@@ -582,7 +575,7 @@ fn a_field_deleted_by_name_is_refused_but_delete_still_misses_it() {
             "const o = new P();",
             "const alias: any = o; print(delete alias.x); print(o.x);",
         ),
-        &["3000", "true", "1"],
+        &["3000", "true", "undefined"],
     );
 }
 

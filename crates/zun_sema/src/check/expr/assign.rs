@@ -679,8 +679,9 @@ impl Checker<'_> {
                     let setter = format!("set_{fname}");
                     // `this['k'] = v` on a key the class does not declare is an
                     // ordinary dynamic property store, like a computed key.
+                    // So is a name that one of the built-in classes lacks.
                     if self.method_of(class, &setter).is_none()
-                        && self.name_is_bracket_literal(field)
+                        && (self.name_is_bracket_literal(field) || self.is_foreign_prelude_class(class, span))
                     {
                         let key = hir::Expr {
                             kind: hir::ExprKind::String(fname.clone()),
@@ -883,6 +884,15 @@ impl Checker<'_> {
                     span,
                 }
             }
+            Ty::WeakMap | Ty::WeakSet | Ty::WeakRef | Ty::FinalizationRegistry => hir::Expr {
+                kind: hir::ExprKind::DynamicSet {
+                    object: Box::new(Self::box_to_any(object)),
+                    name: fname,
+                    value: Box::new(Self::box_to_any(value)),
+                },
+                ty: Ty::Any,
+                span,
+            },
             other => {
                 self.error(object.span, format!("type {other:?} has no fields"));
                 self.poison(span)
