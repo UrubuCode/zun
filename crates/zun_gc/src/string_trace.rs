@@ -90,6 +90,7 @@ impl Heap {
             global_object: _,
             statics: _,
             symbol_cells: _,
+            function_cells: _,
         } = self;
 
         // Records: the string-kind slots of a typed object, or every field word

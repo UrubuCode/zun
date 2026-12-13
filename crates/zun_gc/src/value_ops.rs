@@ -9,6 +9,7 @@ pub(super) fn any_same_value_zero(
     b: zun_core::Any,
     strings: &crate::strings::StringTable,
     bigints: &crate::fast_hash::HashMap<usize, zun_core::BigInt>,
+    objects: &crate::HashMap<usize, zun_core::DynamicObject>,
 ) -> bool {
     if a.tag() != b.tag() {
         return false;
@@ -32,6 +33,13 @@ pub(super) fn any_same_value_zero(
             let (left, right) = (a.as_object(), b.as_object());
             if left == right {
                 return true;
+            }
+            // A function is boxed anew each time it enters an `any`.
+            let function = |address: Option<usize>| {
+                address.and_then(|address| objects.get(&address)).and_then(crate::dynamic::boxed_function)
+            };
+            if let Some(function_of_left) = function(left) {
+                return function(right) == Some(function_of_left);
             }
             if bigints.is_empty() {
                 return false;

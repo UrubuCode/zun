@@ -744,21 +744,33 @@ impl Heap {
     /// The dynamic object that stands for `function` inside an `Any` (a
     /// `Set`/`Map` entry, for instance): functions have no `Any` tag, so each
     /// distinct callable (method + environment) is wrapped in a one-entry
-    /// dynamic object. The cell is found by content, never cached by address,
-    /// so it stays valid across moving collections and the same callable always
-    /// maps to the same cell while one is alive.
+    /// dynamic object. The same callable always maps to the same cell while one
+    /// is alive: an index finds it, rebuilt from the cells themselves after a
+    /// collection has moved them.
     pub fn function_cell(&mut self, function: zun_core::FunctionHandle) -> Obj {
-        let existing = self
-            .dynamic_objects
-            .iter()
-            .find_map(|(address, properties)| {
-                (properties.get_function(FUNCTION_CELL_KEY) == Some(function)).then_some(*address)
-            });
+        let objects = &self.dynamic_objects;
+        let cells = self.function_cells.get_or_insert_with(|| {
+            objects
+                .iter()
+                .filter_map(|(address, properties)| {
+                    Some((properties.get_function(FUNCTION_CELL_KEY)?, *address))
+                })
+                .collect()
+        });
+        let existing = cells.get(&function).copied().filter(|address| {
+            // The cell may have died, and its address have been given away.
+            objects
+                .get(address)
+                .is_some_and(|it| it.get_function(FUNCTION_CELL_KEY) == Some(function))
+        });
         if let Some(address) = existing {
             return unsafe { Obj::from_addr(address as *mut u64) };
         }
         let cell = self.alloc_dynamic();
         self.dynamic_set_function(cell, FUNCTION_CELL_KEY, function);
+        if let Some(cells) = &mut self.function_cells {
+            cells.insert(function, cell.addr() as usize);
+        }
         cell
     }
 
@@ -787,6 +799,23 @@ impl Heap {
             return None;
         }
         self.dynamic_get_function(object, FUNCTION_CELL_KEY)
+    }
+}
+
+/// The function that the object with these properties stands for, when it is a
+/// box around one.
+pub(super) fn boxed_function(
+    properties: &zun_core::DynamicObject,
+) -> Option<zun_core::FunctionHandle> {
+    properties
+        .get_function(BOXED_FUNCTION_KEY)
+        .or_else(|| properties.get_function(FUNCTION_CELL_KEY))
+}
+
+impl Heap {
+    /// The function `object` is a box around, if it is one.
+    pub fn boxed_function(&self, object: Obj) -> Option<zun_core::FunctionHandle> {
+        self.dynamic_objects.get(&(object.addr() as usize)).and_then(boxed_function)
     }
 }
 

@@ -304,6 +304,9 @@ impl Interp<'_> {
                 let regex = object
                     .filter(|o| zun_gc::with_current_heap(|heap| heap.regex_source(*o).is_some()))
                     .ok_or_else(|| self.proto_incompatible(class, name, &recv))?;
+                if name == "toString" {
+                    return self.dyn_to_string(&Value::Object(regex)).map(|text| Value::Str(text.into()));
+                }
                 let input = match args.first() {
                     Some(value) => {
                         let value = match value {

@@ -1213,6 +1213,15 @@ pub(super) fn same_value(left: &Value, right: &Value) -> bool {
             .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) }),
         _ => None,
     };
+    // A function is boxed anew each time it enters an `any`.
+    let function = |value: &Value| match value {
+        Value::Function(handle) => Some(*handle),
+        other => as_obj(other)
+            .and_then(|object| zun_gc::with_current_heap(|heap| heap.boxed_function(object))),
+    };
+    if let Some(function_of_left) = function(left) {
+        return function(right) == Some(function_of_left);
+    }
     if let (Some(left), Some(right)) = (as_obj(left), as_obj(right)) {
         if let Some(same) = zun_gc::with_current_heap(|heap| {
             let left = heap.bigint_value(left)?.clone();

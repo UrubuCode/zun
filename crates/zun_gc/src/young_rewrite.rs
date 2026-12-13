@@ -90,6 +90,8 @@ impl Heap {
                 }
             }
         });
+        // It may be a function cell, or a cell whose function moved.
+        self.function_cells = None;
         touch!(dynamic_objects, |properties| {
             properties.rewrite_object_references(map);
         });

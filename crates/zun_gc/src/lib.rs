@@ -312,6 +312,9 @@ pub struct Heap {
     promoted_since_compaction: usize,
     /// Dynamic property bags associated with dynamic objects.
     dynamic_objects: HashMap<usize, zun_core::DynamicObject>,
+    /// Where the function cells are (see [`Heap::function_cell`]), `None` once
+    /// a collection has moved them. Not a root: a hit is checked.
+    function_cells: Option<std::collections::HashMap<zun_core::FunctionHandle, usize>>,
     /// Contiguous array storage associated with array objects.
     arrays: HashMap<usize, zun_core::ArrayStorage>,
     /// Side storage for frozen-layout `any`-typed fields (PLAN §2: the dynamic
@@ -1062,6 +1065,7 @@ impl Heap {
         }
         self.any_fields = mapped_any_fields;
 
+        self.function_cells = None;
         let objects = std::mem::take(&mut self.dynamic_objects);
         let mut mapped_objects = HashMap::with_capacity_and_hasher(objects.len(), Default::default());
         for (address, mut object) in objects {

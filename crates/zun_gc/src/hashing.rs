@@ -28,7 +28,19 @@ impl Heap {
                         return hash_bytes(big.to_string().as_bytes()) ^ 0x77;
                     }
                 }
-                unsafe { Obj::from_addr(address as *mut u64) }.identity_hash() ^ 0x44
+                let identity =
+                    |address: usize| unsafe { Obj::from_addr(address as *mut u64) }.identity_hash();
+                // A function hashes as itself, not as the box around it. The
+                // handle holds the address of its environment, which moves.
+                let function = self.dynamic_objects.get(&address).and_then(crate::dynamic::boxed_function);
+                if let Some(function) = function {
+                    let environment = function
+                        .environment()
+                        .filter(|_| function.builtin_method().is_none())
+                        .map_or(0, identity);
+                    return (u64::from(function.method_rid()) << 32) ^ environment ^ 0xaa;
+                }
+                identity(address) ^ 0x44
             }
             zun_core::AnyTag::String => {
                 self.try_string(value.as_string().unwrap())

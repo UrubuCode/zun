@@ -23,11 +23,12 @@ impl Heap {
         let hash = self.any_hash(key);
         let strings = &self.strings;
         let bigints = &self.bigints;
+        let objects = &self.dynamic_objects;
         let result =
             self.maps
                 .get_mut(&(object.addr() as usize))?
                 .insert(key, value, hash, |candidate| {
-                    any_same_value_zero(candidate, key, strings, bigints)
+                    any_same_value_zero(candidate, key, strings, bigints, objects)
                 });
         if let Some(child) = key.as_object() {
             self.write_barrier(object, child as u64);
@@ -42,10 +43,11 @@ impl Heap {
         let hash = self.any_hash(key);
         let strings = &self.strings;
         let bigints = &self.bigints;
+        let objects = &self.dynamic_objects;
         self.maps
             .get(&(object.addr() as usize))?
             .get(hash, |candidate| {
-                any_same_value_zero(candidate, key, strings, bigints)
+                any_same_value_zero(candidate, key, strings, bigints, objects)
             })
     }
 
@@ -53,11 +55,12 @@ impl Heap {
         let hash = self.any_hash(key);
         let strings = &self.strings;
         let bigints = &self.bigints;
+        let objects = &self.dynamic_objects;
         Some(
             self.maps
                 .get(&(object.addr() as usize))?
                 .contains(hash, |candidate| {
-                    any_same_value_zero(candidate, key, strings, bigints)
+                    any_same_value_zero(candidate, key, strings, bigints, objects)
                 }),
         )
     }
@@ -75,10 +78,11 @@ impl Heap {
         let hash = self.any_hash(key);
         let strings = &self.strings;
         let bigints = &self.bigints;
+        let objects = &self.dynamic_objects;
         self.maps
             .get_mut(&(object.addr() as usize))?
             .remove(hash, |candidate| {
-                any_same_value_zero(candidate, key, strings, bigints)
+                any_same_value_zero(candidate, key, strings, bigints, objects)
             })
     }
 

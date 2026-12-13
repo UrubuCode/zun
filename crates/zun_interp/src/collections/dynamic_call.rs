@@ -931,6 +931,16 @@ impl<'a> Interp<'a> {
                 // A RegExp reached through `any` (a native-backed `RegExp`
                 // subclass instance always is) answers `test` and `exec` with
                 // the natives the typed forms use; the argument runs ToString.
+                if matches!(member.as_ref(), "toString" | "toLocaleString")
+                    && zun_gc::with_current_heap(|heap| {
+                        heap.regex_source(namespace).is_some()
+                            && !heap.dynamic_has_own(namespace, &member)
+                    })
+                {
+                    let text = self.dyn_to_string(&Value::Object(namespace))?;
+                    let text = zun_gc::with_current_heap_mut(|heap| heap.intern_string(&text));
+                    return Ok(Value::Any(zun_core::Any::string(text)));
+                }
                 if matches!(member.as_ref(), "test" | "exec")
                     && zun_gc::with_current_heap(|heap| heap.regex_source(namespace).is_some())
                 {
