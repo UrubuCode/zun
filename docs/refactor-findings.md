@@ -783,3 +783,42 @@ lines above are the only ones that abort, and each is reachable from ordinary
 JS through a single `as any`. The fix is a representation decision (reject like
 `null` and fall back, or widen the slot), which is why it is recorded here
 rather than patched at the panic.
+
+### FIXED 2026-12-12 — `value::slot_fit`
+
+The representation decision taken: a typed slot admits exactly the values its
+type can represent, and refuses everything else with a `TypeError`.
+`unboxed_field_rejects` became `slot_fit`, the one predicate, applied to the
+**unboxed** value at all ten `store_field` call sites (`store_field` now
+reports whether the slot took the value, so none of them can abort).
+
+- An integer slot takes an integral number inside its own range, **stored
+  exactly** -- `(c as any).n = 5` was the worst of the three lines above and now
+  answers node's `5`. A fraction, `NaN`, an infinity, a value past the width, a
+  string, a boolean and an object are a `TypeError`.
+- A reference slot takes an object, or `null`/`undefined` as the null
+  reference. A number, a string, a boolean and a function value are a
+  `TypeError`.
+- The coercing slots are untouched: `f64`/`f32` still ToNumber, `bool` still
+  collapses to `false`, `string` still ToStrings on the dynamic route, and
+  `null`/`undefined` in an unboxed slot still throws on the typed route while
+  falling through to an expando on the dynamic one. Those three remain
+  incoherent on purpose; each is its own representation decision.
+- `tests/classes/int-field-foreign-write.ts` is a `zun_diverge` fixture now,
+  not a `zun_error`: node stores the string, Zun refuses it.
+
+Still open, found while fixing this:
+
+- **Two identical heap probes in the typed `StoreField` arm.** `dynamic_target`
+  and `plain` are the same `with_current_heap(|h| h.is_dynamic_object(obj) &&
+  !h.is_instance_bag(obj))` call, bound twice a few lines apart, both
+  pre-existing. One of the two should go; neither was touched here to keep this
+  change's diff to the abort and the refusal.
+- **A refused write names the wrong constructor.** Every refusal message in the
+  engine says `of object '#<Object>'` (six sites, `integrity.rs` the canonical
+  one); node names the class, `#<F>`. Engine-wide and pre-existing, so it was
+  not fixed at one site here -- that would have made the typed route disagree
+  with the by-name route it was just unified with.
+- A function value in a reference slot is a `TypeError` rather than a store,
+  because a `FunctionHandle` is two words and the slot is one. In JS a function
+  is an object, so this is a layout limit, not a type rule.

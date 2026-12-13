@@ -1844,12 +1844,18 @@ impl Interp<'_> {
                     // threw cleanly. `throw_native!` restores the stack to the
                     // handler, not the values this arm already consumed.
                     let base = stack.len().checked_sub(field_count).ok_or(RunError::BadToken)?;
-                    if let Some((offset, value)) = stack[base..]
-                        .iter()
-                        .enumerate()
-                        .find(|(i, value)| value::unboxed_field_rejects(kinds[*i], value))
-                        .map(|(i, value)| (i as u32, value.clone()))
-                    {
+                    // The message names the value the slot would see, so the
+                    // refusal is judged on the unboxed value, not the carrier.
+                    let misfit = zun_gc::with_current_heap(|h| {
+                        stack[base..]
+                            .iter()
+                            .enumerate()
+                            .find(|(i, value)| {
+                                value::slot_fit(kinds[*i], value, h) != value::SlotFit::Fits
+                            })
+                            .map(|(i, value)| (i as u32, value::unboxed_slot_value(value, h)))
+                    });
+                    if let Some((offset, value)) = misfit {
                         let message = self.field_slot_message(field_start + offset, &value);
                         throw_native!(self, body, stack, pc, next - size, message);
                     }
@@ -1857,7 +1863,8 @@ impl Interp<'_> {
                     let obj = zun_gc::with_current_heap_mut(|h| {
                         let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
                         for (i, arg) in args.iter().enumerate() {
-                            value::store_field(kinds[i], obj, i, arg, h);
+                            let stored = value::store_field(kinds[i], obj, i, arg, h);
+                            debug_assert!(stored, "every argument fit its slot above");
                         }
                         obj
                     });
@@ -2011,10 +2018,14 @@ impl Interp<'_> {
                         let Some(name) = self.public_field_name(token) else {
                             return Err(RunError::BadToken);
                         };
-                        let stored = if self.instance_member_set(obj, &name, &value) {
-                            Ok(true)
-                        } else {
-                            self.instance_member_setter_call(obj, &name, &value)
+                        let stored = match self.instance_member_set(obj, &name, &value) {
+                            metadata::MemberStore::Stored => Ok(true),
+                            metadata::MemberStore::Refused(message) => {
+                                throw_native!(self, body, stack, pc, next - size, message);
+                            }
+                            metadata::MemberStore::Unhandled => {
+                                self.instance_member_setter_call(obj, &name, &value)
+                            }
                         };
                         match stored {
                             Ok(true) => {}
@@ -2058,13 +2069,21 @@ impl Interp<'_> {
                             zun_gc::with_current_heap_mut(|h| h.dynamic_set(obj, &name, any));
                         }
                         None => {
-                            if value::unboxed_field_rejects(kind, &value) {
-                                let message = self.field_slot_message(token.rid(), &value);
+                            // Judged on the value the slot actually sees. This
+                            // used to check the still-boxed carrier and unbox
+                            // afterwards, so an `any` holding a string reached
+                            // `as_int` and aborted the engine on an ordinary
+                            // `i.n = v` with no cast anywhere.
+                            let stored = zun_gc::with_current_heap_mut(|h| {
+                                value::store_field(kind, obj, slot, &value, h)
+                            });
+                            if !stored {
+                                let offered = zun_gc::with_current_heap(|h| {
+                                    value::unboxed_slot_value(&value, h)
+                                });
+                                let message = self.field_slot_message(token.rid(), &offered);
                                 throw_native!(self, body, stack, pc, next - size, message);
                             }
-                            zun_gc::with_current_heap_mut(|h| {
-                                value::store_field(kind, obj, slot, &value, h);
-                            })
                         }
                     }
                     push(stack, value);

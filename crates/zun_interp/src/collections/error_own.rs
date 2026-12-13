@@ -60,9 +60,18 @@ impl<'a> Interp<'a> {
         if self.error_assigned_name(obj).is_none() {
             return false;
         }
-        self.instance_member_set(obj, "hasName", &Value::Bool(false));
-        self.instance_member_set(obj, "nameUndefined", &Value::Bool(false));
-        self.instance_member_set(obj, "nameOverride", &Value::Str("".into()));
+        // Each value matches the prelude class's declared slot, so none can be
+        // refused; a class that ever stopped declaring one of these fields
+        // would make the write unhandled, not wrong.
+        let stored = [
+            self.instance_member_set(obj, "hasName", &Value::Bool(false)),
+            self.instance_member_set(obj, "nameUndefined", &Value::Bool(false)),
+            self.instance_member_set(obj, "nameOverride", &Value::Str("".into())),
+        ];
+        debug_assert!(
+            stored.iter().all(crate::metadata::MemberStore::stored),
+            "the prelude Error class declares these three fields"
+        );
         true
     }
 
@@ -148,7 +157,15 @@ impl<'a> Interp<'a> {
         };
         zun_gc::with_current_heap_mut(|heap| {
             let collection = if is_map { heap.alloc_map() } else { heap.alloc_set() };
-            crate::value::store_field(layout.kind, obj, layout.slot, &Value::Object(collection), heap);
+            // `inner` is declared as a reference, which an object always fits.
+            let stored = crate::value::store_field(
+                layout.kind,
+                obj,
+                layout.slot,
+                &Value::Object(collection),
+                heap,
+            );
+            debug_assert!(stored, "the `inner` slot of a Map/Set carrier is a reference");
         });
     }
 }

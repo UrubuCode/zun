@@ -466,26 +466,47 @@ impl<'a> Interp<'a> {
     }
 }
 
+/// What a dynamic member store found when it reached a typed class instance.
+#[derive(Clone, Debug)]
+pub(crate) enum MemberStore {
+    /// A declared field took the value.
+    Stored,
+    /// The instance declares no field of that name, or the slot has no
+    /// encoding for `null`/`undefined`
+    /// ([`crate::value::SlotFit::NoRepresentation`]). The caller goes on to a
+    /// declared setter and finally an expando.
+    Unhandled,
+    /// A declared field refused the value because it is not of the field's
+    /// type: a `TypeError`, carrying its message.
+    Refused(String),
+}
+
+impl MemberStore {
+    /// Whether a declared field took the value.
+    pub(crate) fn stored(&self) -> bool {
+        matches!(self, MemberStore::Stored)
+    }
+}
+
 impl Interp<'_> {
     /// Assign member `name` of a typed class instance reached through `any`
     /// when it names a declared instance field (searching base classes too).
-    /// Returns whether a declared field took the value.
     pub(crate) fn instance_member_set(
         &mut self,
         object: zun_gc::Obj,
         name: &str,
         value: &Value,
-    ) -> bool {
+    ) -> MemberStore {
         if !self.type_rid_describes_object(object) {
-            return false;
+            return MemberStore::Unhandled;
         }
         let mut current = object.typedef_rid();
         for _ in 0..64 {
             if current == 0 {
-                return false;
+                return MemberStore::Unhandled;
             }
             let Some(type_def) = self.module.tables.type_defs.get(current as usize - 1) else {
-                return false;
+                return MemberStore::Unhandled;
             };
             let base = type_def.base;
             if let Some(layout) = self
@@ -514,27 +535,42 @@ impl Interp<'_> {
                 } else {
                     value
                 };
-                // `null`/`undefined` has no encoding in an unboxed slot, and
-                // writing it anyway aborted the engine (a numeric slot) or
-                // leaked another value (a string slot). Report the store as
-                // unhandled instead: the caller then tries a declared setter
-                // and finally an expando, so a dynamic read answers `null` as
-                // node does. The typed read still sees the old slot -- a layout
-                // divergence, recorded, and strictly better than an abort.
-                if crate::value::unboxed_field_rejects(kind, &value) {
-                    return false;
-                }
-                zun_gc::with_current_heap_mut(|heap| {
-                    crate::value::store_field(kind, object, slot, &value, heap);
+                // The value has to fit the slot. The two refusals are answered
+                // differently, and both are the behaviour the engine already
+                // ships for the cases it already covered:
+                //
+                // * `null`/`undefined` in an unboxed slot reports the store as
+                //   unhandled: the caller then tries a declared setter and
+                //   finally an expando, so a dynamic read answers `null` as
+                //   node does. The typed read still sees the old slot -- a
+                //   layout divergence, recorded, and strictly better than the
+                //   abort this used to be.
+                // * a value of the wrong type is a `TypeError`, the same answer
+                //   the typed `stfld` gives for it.
+                let fit = zun_gc::with_current_heap(|heap| {
+                    crate::value::slot_fit(kind, &value, heap)
                 });
-                return true;
+                match fit {
+                    crate::value::SlotFit::NoRepresentation => return MemberStore::Unhandled,
+                    crate::value::SlotFit::WrongType => {
+                        return MemberStore::Refused(crate::proto_methods::slot_refusal_message(
+                            name, &value,
+                        ));
+                    }
+                    crate::value::SlotFit::Fits => {}
+                }
+                let stored = zun_gc::with_current_heap_mut(|heap| {
+                    crate::value::store_field(kind, object, slot, &value, heap)
+                });
+                debug_assert!(stored, "a value that fits the slot is stored");
+                return MemberStore::Stored;
             }
             if base.is_null() || base.table() != Some(zun_metadata::TableKind::TypeDef) {
-                return false;
+                return MemberStore::Unhandled;
             }
             current = base.rid();
         }
-        false
+        MemberStore::Unhandled
     }
 }
 

@@ -27,10 +27,29 @@ const ARRAY_READ_ONLY: &[&str] = &[
     "toSpliced", "values", "with", "toLocaleString",
 ];
 
+/// The `TypeError` a typed field slot raises when it cannot hold a value: name
+/// the field and what was offered, rather than aborting the engine (see
+/// [`crate::value::slot_fit`]).
+///
+/// One wording for every route, so a refusal reads the same whether it came
+/// from a typed `stfld`, a dynamic store, a constructor argument or a decorator.
+pub(crate) fn slot_refusal_message(name: &str, value: &Value) -> String {
+    // Name what was actually offered: a string slot refuses every non-string,
+    // so "undefined" for a number would misdescribe it.
+    let shown = match value {
+        Value::Null => "null",
+        Value::Void => "undefined",
+        Value::Bool(_) => "a boolean",
+        Value::Int(..) | Value::Float(..) => "a number",
+        Value::Str(_) => "a string",
+        Value::Function(_) => "a function",
+        Value::Object(_) => "an object",
+        Value::Any(_) => "that value",
+    };
+    format!("TypeError: Cannot store {shown} in the typed field `{name}`")
+}
+
 impl Interp<'_> {
-    /// A typed field slot cannot hold `null`/`undefined`: name the field and
-    /// the value rather than aborting the engine (see
-    /// `value::unboxed_field_rejects`).
     /// Whether `object` carries the brand for a **private** field, i.e. its
     /// class chain actually reaches the type that declares the field.
     ///
@@ -136,6 +155,7 @@ impl Interp<'_> {
             .is_some_and(|field| field.is_private)
     }
 
+    /// [`slot_refusal_message`] for the field a token names.
     pub(crate) fn field_slot_message(&self, field_rid: u32, value: &Value) -> String {
         let name = self
             .module
@@ -144,18 +164,7 @@ impl Interp<'_> {
             .get((field_rid as usize).wrapping_sub(1))
             .map(|field| self.module.strings.get(field.name).to_owned())
             .unwrap_or_default();
-        // Name what was actually offered: a string slot now refuses every
-        // non-string, so "undefined" for a number would misdescribe it.
-        let shown = match value {
-            Value::Null => "null".to_owned(),
-            Value::Void => "undefined".to_owned(),
-            Value::Bool(_) => "a boolean".to_owned(),
-            Value::Int(..) | Value::Float(..) => "a number".to_owned(),
-            Value::Str(_) => "a string".to_owned(),
-            Value::Function(_) => "a function".to_owned(),
-            _ => "that value".to_owned(),
-        };
-        format!("TypeError: Cannot store {shown} in the typed field `{name}`")
+        slot_refusal_message(&name, value)
     }
 
     /// The source name of a field token, or `None` when the field is

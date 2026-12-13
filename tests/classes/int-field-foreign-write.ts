@@ -1,11 +1,14 @@
 // A string written through `as any` into a field whose annotation names an
 // *integer* machine type.
 //
-// Isolated in its own fixture on purpose: Zun's integer slot has no coercion
-// for a non-integer value, and the write aborts the engine instead of throwing
-// (`zun_interp::value::as_int`, "expected int, found Str"), which would hide
-// every later probe in the same file. node and Bun strip the annotation and
-// store the string.
+// Isolated in its own fixture on purpose: Zun's integer slot holds one exact
+// integer, so a string has no representative in it and the write is a
+// `TypeError` (`zun_interp::value::slot_fit`), where node and Bun strip the
+// annotation and store the string. The fixture therefore diverges by design,
+// and it is kept apart so the divergence does not hide later probes.
+//
+// It used to *abort the engine* here ("expected int, found Str" in
+// `Value::as_int`); the refusal is what replaced that.
 //
 // `i32` is one of Zun's machine integer types; to node and Bun it is a type
 // name they erase, which is exactly why a program can reach this slot with a

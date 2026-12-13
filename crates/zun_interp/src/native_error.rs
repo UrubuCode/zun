@@ -89,7 +89,9 @@ impl<'a> Interp<'a> {
         Some(zun_gc::with_current_heap_mut(|heap| {
             let object = heap.alloc(rid as u32, zun_gc::RuntimeKind::TypedInstance, field_count);
             for (index, (kind, value)) in slots.iter().enumerate() {
-                value::store_field(*kind, object, index, value, heap);
+                // Each value was built from the slot's own kind just above.
+                let stored = value::store_field(*kind, object, index, value, heap);
+                debug_assert!(stored, "the value was chosen for this slot's kind");
             }
             object
         }))

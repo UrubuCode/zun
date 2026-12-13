@@ -77,7 +77,11 @@ impl<'a> Interp<'a> {
                     if let Some(value) = value.as_ref().filter(|v| {
                         !matches!(v, Value::Void) || kinds[i] == crate::value::FIELD_ANY
                     }) {
-                        crate::value::store_field(kinds[i], obj, i, value, h);
+                        // A recorded default came from the field's own
+                        // initializer, so it fits; a slot that refused one
+                        // keeps its zero rather than aborting.
+                        let stored = crate::value::store_field(kinds[i], obj, i, value, h);
+                        debug_assert!(stored, "a recorded field default fits its own slot");
                     }
                 }
                 obj
@@ -148,12 +152,34 @@ impl<'a> Interp<'a> {
         let kinds: Vec<u8> = (0..field_count as u32)
             .map(|i| self.field_kind_at(field_start + i))
             .collect::<Result<_, _>>()?;
+        // `new (C as any)(...)` puts the arguments straight into the declared
+        // slots, so one of the wrong type is a `TypeError` here, as it is for
+        // `newobj`. Checked before the instance exists, so a refusal cannot
+        // leave a half-initialised object behind.
+        let misfit = zun_gc::with_current_heap(|h| {
+            values
+                .iter()
+                .enumerate()
+                .filter(|(i, value)| {
+                    !matches!(value, Value::Void) || kinds[*i] == crate::value::FIELD_ANY
+                })
+                .find(|(i, value)| {
+                    crate::value::slot_fit(kinds[*i], value, h) != crate::value::SlotFit::Fits
+                })
+                .map(|(i, value)| (i as u32, crate::value::unboxed_slot_value(value, h)))
+        });
+        if let Some((index, offered)) = misfit {
+            return Err(RunError::Native(
+                self.field_slot_message(field_start + index, &offered),
+            ));
+        }
         let obj = zun_gc::with_current_heap_mut(|h| {
             let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
             for (i, value) in values.iter().enumerate() {
                 // A typed slot without a value stays zeroed.
                 if !matches!(value, Value::Void) || kinds[i] == crate::value::FIELD_ANY {
-                    crate::value::store_field(kinds[i], obj, i, value, h);
+                    let stored = crate::value::store_field(kinds[i], obj, i, value, h);
+                    debug_assert!(stored, "every value fit its slot above");
                 }
             }
             obj
