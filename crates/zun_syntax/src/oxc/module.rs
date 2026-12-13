@@ -232,7 +232,7 @@ pub(super) fn convert_top_level_function(
     };
     let span = |span: oxc_span::Span| Span::new(span.start, span.end);
     let function_span = span(function.span);
-    let _scope = enter_function(&function.params, Some(body), function.span, false);
+    let _scope = enter_function(&function.params, Some(body), function.span, false, function.r#async);
     let mut params = Vec::with_capacity(function.params.items.len());
     let mut prologue: Vec<Stmt> =
         keep_new_target(source, span(function.span)).into_iter().collect();

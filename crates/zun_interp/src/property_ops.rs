@@ -2059,7 +2059,7 @@ impl Interp<'_> {
                 let method_name = method_name.strip_suffix("@static").unwrap_or(method_name);
                 if method_name == getter {
                     found_getter = Some((mrid, hidden));
-                } else if method_name == name && !hidden {
+                } else if method_name == name {
                     found_method = Some(mrid);
                 }
             }

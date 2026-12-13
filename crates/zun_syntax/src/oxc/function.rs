@@ -146,7 +146,7 @@ pub(super) fn convert_oxc_function(
     let Some(body) = function.body.as_ref() else {
         return Err("OXC adapter requires an object method body".into());
     };
-    let _scope = enter_function(&function.params, Some(body), function.span, false);
+    let _scope = enter_function(&function.params, Some(body), function.span, false, function.r#async);
     let mut params = Vec::with_capacity(function.params.items.len());
     let mut prologue: Vec<Stmt> =
         keep_new_target(source, span(function.span)).into_iter().collect();
@@ -207,7 +207,7 @@ pub(super) fn convert_arrow(
         oxc_ast::ast::ArrowFunctionBody::FunctionBody(body) => Some(&**body),
         _ => None,
     };
-    let _scope = enter_function(&arrow.params, arrow_body, arrow.span, true);
+    let _scope = enter_function(&arrow.params, arrow_body, arrow.span, true, arrow.r#async);
     let mut params = Vec::with_capacity(arrow.params.items.len());
     let mut prologue = Vec::new();
     for parameter in &arrow.params.items {

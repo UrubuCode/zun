@@ -1,0 +1,2 @@
+// A string read by keys of every kind.
+const s: string = "ab"; const keys: any[] = ["0", "1", "-1", "2", "length", 1, -1, 1.5, "toUpperCase", "nope", Symbol.iterator, Symbol("x"), true]; for (const k of keys) { const v: any = s[k]; console.log(String(k), typeof v, typeof v === "function" ? "" : v); } const k2: string = "1"; console.log(s[k2 as any], (s as any)["toUpperCase"](), [...(s as any)[Symbol.iterator]()].join("-")); let up = 0; for (let i = 0; i < 5; i++) up += s[String(i % 2) as any].charCodeAt(0); console.log(up);

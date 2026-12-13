@@ -322,8 +322,8 @@ impl Interp<'_> {
             Some(handle) => Ok(Self::function_box(handle)),
             None => {
                 // Undecorated class: resolve a plain static method straight
-                // from metadata (a hidden-receiver static needs `.call(Class)`).
-                if let Some((mrid, false)) = self.class_static_method(class, &name) {
+                // from metadata. One that uses `this` takes it from the call.
+                if let Some((mrid, _)) = self.class_static_method(class, &name) {
                     // A static generator method is a generator function like
                     // any other: it owns a `prototype`, lists it, and answers
                     // reflection the way a free `function*` does. It is therefore

@@ -1,0 +1,10 @@
+// yield* in async generators over async and sync iterables; the iterator of a string.
+const t = async (n: string, f: () => any) => { try { console.log(n, await f()); } catch (e: any) { console.log(n, "ERR", String(e)); } }; const all = async (it: any) => { const out: any[] = []; for await (const x of it) out.push(x); return out.join(); };
+async function* g(v: any): any { const r: any = yield* v; return r; } const log: string[] = [];
+const it: any = { async *[Symbol.asyncIterator](): any { try { const a = yield 1; log.push("got " + a); yield 2; } catch (e) { log.push("caught " + e); yield 9; } finally { log.push("closed"); } return "ret"; } };
+(async () => {
+  await t("async", () => all(g(it))); await t("array", () => all(g([1, 2]))); await t("promises", () => all(g([Promise.resolve(5), 6]))); await t("string", () => all(g("ab"))); await t("set", () => all(g(new Set([3, 4]))));
+  await t("send", async () => { const i = g(it); await i.next(); const b = await i.next("x"); const c = await i.next(); return [b.value, c.value, c.done].join(); }); await t("throw", async () => { const i = g(it); await i.next(); const b = await i.throw("boom"); return b.value; }); await t("return", async () => { const i = g(it); await i.next(); const b = await i.return("R"); return [b.value, b.done].join(); }); await t("break", async () => { for await (const x of g(it)) { break; } return "done"; }); console.log(log.join("|"));
+  class S { async *run(x: any) { yield 0; yield* x; yield 3; } } await t("method", () => all(new S().run(it))); const o: any = { async *m(x: any) { yield* x; } }; await t("object", () => all(o.m(g([7])))); function* sync(x: any): any { yield* x; } await t("sync", () => [...sync([1, 2])].join()); await t("nested", () => all(g(g(g(it)))));
+  const s: any = "ab"; console.log(typeof s[Symbol.iterator], [...s[Symbol.iterator]()].join(), s[Symbol.iterator] === String.prototype[Symbol.iterator], s[Symbol.iterator]().next().value); const k: any = Symbol.iterator; console.log(typeof s[k], typeof (5 as any)[Symbol.iterator]);
+})();

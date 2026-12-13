@@ -1245,6 +1245,36 @@ impl Interp<'_> {
                 }
             }
         }
+        // `"ab"[Symbol.iterator]`, `"ab"["trim"]`: a primitive has no table, so
+        // what is not one of its units or its length is of `String.prototype`.
+        let text = match &receiver {
+            Value::Any(any) => any.as_string().is_some(),
+            other => matches!(other, Value::Str(_)),
+        };
+        if text {
+            let inherited = match &key {
+                Value::Str(name) if &**name != "length" && name.parse::<usize>().is_err() => {
+                    let proto = Self::string_prototype_singleton();
+                    zun_gc::with_current_heap(|heap| {
+                        heap.dynamic_get_function(proto, name)
+                            .map(Value::Function)
+                            .or_else(|| heap.dynamic_get(proto, name).map(Value::Any))
+                    })
+                }
+                Value::Any(wanted)
+                    if wanted.as_symbol() == Some(zun_core::WellKnownSymbol::Iterator.id()) =>
+                {
+                    Some(Value::Function(zun_core::FunctionHandle::new_builtin_method(
+                        crate::property_ops::BUILTIN_STRING_ITERATOR,
+                    )))
+                }
+                _ => None,
+            };
+            if let Some(found) = inherited {
+                push(stack, found);
+                return Ok(ArmFlow::Continue);
+            }
+        }
         let function_receiver = Self::is_function_value(&receiver);
         let object_raw = expando_receiver(receiver);
         {

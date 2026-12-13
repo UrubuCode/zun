@@ -784,6 +784,31 @@ impl<'a> Interp<'a> {
                             }
                         }
                         Some(InheritedStatic::Class(class)) => {
+                            // A static that uses `this` is called on the
+                            // subclass, not on the class that declares it.
+                            let declared = class.as_class_descriptor().and_then(|token| {
+                                let replaced = Self::class_expando_peek(token).is_some_and(|bag| {
+                                    zun_gc::with_current_heap(|heap| heap.dynamic_has_own(bag, &member))
+                                });
+                                let rid = self.user_class_rid(token).filter(|_| !replaced)?;
+                                self.class_static_method(rid, &member)
+                            });
+                            if let Some((method, true)) = declared {
+                                let this = zun_gc::with_current_heap_mut(|heap| {
+                                    Value::Function(*handle).box_any_cell(heap)
+                                })
+                                .ok_or(RunError::BadToken)?;
+                                let mut call_args = vec![Value::Any(this)];
+                                for arg in &args[2..] {
+                                    call_args.push(unbox_arg(arg)?);
+                                }
+                                let method = zun_core::FunctionHandle::new(method, None);
+                                let result = self.invoke_function_value(method, call_args)?;
+                                let boxed =
+                                    zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
+                                        .unwrap_or_else(zun_core::Any::void);
+                                return Ok(Value::Any(boxed));
+                            }
                             let mut forwarded = args.to_vec();
                             forwarded[0] = Value::Any(class);
                             return self.col_dynamic_call(name, &forwarded);

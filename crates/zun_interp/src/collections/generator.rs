@@ -101,6 +101,10 @@ impl<'a> Interp<'a> {
                 ))
             }
             "symbolIteratorCall" => {
+                // A string is iterated by its prototype's method.
+                if let Some(Ok(Value::Str(text))) = args.first().map(unbox_arg) {
+                    return self.call_managed_collection("stringIteratorNew", &[Value::Str(text)]);
+                }
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 if zun_gc::with_current_heap(|heap| heap.generator_state(source).is_some()) {

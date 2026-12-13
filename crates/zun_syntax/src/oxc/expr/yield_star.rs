@@ -11,6 +11,9 @@ struct YieldStar {
     sent: Name,
     caught: Name,
     ret_answer: Name,
+    /// Inside an `async function*`: the delegate is an async iterator, and
+    /// every answer of it is awaited.
+    is_async: bool,
 }
 
 impl YieldStar {
@@ -29,6 +32,22 @@ impl YieldStar {
         }
     }
 
+    /// `it.key(...args)`, awaited from an async generator.
+    fn ask(&self, key: &str, args: Vec<Expr>) -> Expr {
+        let call = Expr::ComputedCall {
+            callee: Box::new(self.index(self.it, key)),
+            args,
+            span: self.sp,
+        };
+        if !self.is_async {
+            return call;
+        }
+        Expr::Await {
+            operand: Box::new(call),
+            span: self.sp,
+        }
+    }
+
     fn step(&self, args: Vec<Expr>) -> Expr {
         // IteratorNext requires the result to be an Object. The loop below reads
         // `result["done"]` / `result["value"]`, which on a primitive answer
@@ -36,11 +55,7 @@ impl YieldStar {
         // endless stream of `undefined` instead of throwing at the first pull.
         Expr::Call {
             callee: crate::ast::synthetic_ident("__zunRequireIterResult"),
-            args: vec![Expr::ComputedCall {
-                callee: Box::new(self.index(self.it, "next")),
-                args,
-                span: self.sp,
-            }],
+            args: vec![self.ask("next", args)],
             span: self.sp,
         }
     }
@@ -64,18 +79,26 @@ impl YieldStar {
         let YieldStar { sp, it, result, .. } = *self;
         let index = |name: Name, key: &str| self.index(name, key);
         let step = |args: Vec<Expr>| self.step(args);
-        let get_iterator = Expr::ComputedCall {
-            callee: Box::new(Expr::Index {
-                object: Box::new(operand),
-                index: Box::new(Expr::Field {
-                    object: Box::new(Expr::Ident(crate::ast::synthetic_ident("Symbol"))),
-                    field: crate::ast::synthetic_ident("iterator"),
+        let get_iterator = if self.is_async {
+            Expr::Call {
+                callee: crate::ast::synthetic_ident("__zunAsyncIterOpen"),
+                args: vec![operand],
+                span: sp,
+            }
+        } else {
+            Expr::ComputedCall {
+                callee: Box::new(Expr::Index {
+                    object: Box::new(operand),
+                    index: Box::new(Expr::Field {
+                        object: Box::new(Expr::Ident(crate::ast::synthetic_ident("Symbol"))),
+                        field: crate::ast::synthetic_ident("iterator"),
+                        span: sp,
+                    }),
                     span: sp,
                 }),
+                args: Vec::new(),
                 span: sp,
-            }),
-            args: Vec::new(),
-            span: sp,
+            }
         };
         vec![
             Stmt::Let {
@@ -256,24 +279,21 @@ impl YieldStar {
     /// Forward the return request, validate the answer, and finish when the
     /// delegate did.
     fn return_forwarding(&self) -> Vec<Stmt> {
-        let YieldStar {
-            sp, it, ret_answer, ..
-        } = *self;
+        let YieldStar { sp, ret_answer, .. } = *self;
         let index = |name: Name, key: &str| self.index(name, key);
         let string = |text: &str| self.string(text);
         vec![
             Stmt::Let {
                 name: ret_answer,
                 ty: None,
-                init: Expr::ComputedCall {
-                    callee: Box::new(index(it, "return")),
-                    args: vec![Expr::Call {
+                init: self.ask(
+                    "return",
+                    vec![Expr::Call {
                         callee: crate::ast::synthetic_ident("__generatorReturnValue"),
                         args: Vec::new(),
                         span: sp,
                     }],
-                    span: sp,
-                },
+                ),
                 span: sp,
             },
             Stmt::If {
@@ -319,13 +339,11 @@ impl YieldStar {
     fn advance(&self) -> Stmt {
         let YieldStar {
             sp,
-            it,
             result,
             ok,
             sent,
             ..
         } = *self;
-        let index = |name: Name, key: &str| self.index(name, key);
         let defined = |key: &str| self.defined(key);
         let step = |args: Vec<Expr>| self.step(args);
         Stmt::If {
@@ -352,11 +370,7 @@ impl YieldStar {
                             statements: vec![Stmt::If {
                                 cond: defined("return"),
                                 then_block: Block {
-                                    statements: vec![Stmt::Expr(Expr::ComputedCall {
-                                        callee: Box::new(index(it, "return")),
-                                        args: Vec::new(),
-                                        span: sp,
-                                    })],
+                                    statements: vec![Stmt::Expr(self.ask("return", Vec::new()))],
                                     span: sp,
                                 },
                                 else_block: None,
@@ -369,11 +383,7 @@ impl YieldStar {
                     },
                     Stmt::Expr(Expr::Assign {
                         target: result,
-                        value: Box::new(Expr::ComputedCall {
-                            callee: Box::new(index(it, "throw")),
-                            args: vec![Expr::Ident(sent)],
-                            span: sp,
-                        }),
+                        value: Box::new(self.ask("throw", vec![Expr::Ident(sent)])),
                         span: sp,
                     }),
                 ],
@@ -418,6 +428,7 @@ pub(super) fn convert_yield_star(
         sent,
         caught,
         ret_answer,
+        is_async: super::super::runtime_class::in_async_function(),
     };
     let prelude = state.prelude(operand);
     PENDING_PRELUDE.with(|pending| pending.borrow_mut().extend(prelude));

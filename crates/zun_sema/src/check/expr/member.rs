@@ -291,38 +291,12 @@ impl Checker<'_> {
                     span,
                 };
             }
-            // A non-numeric key keeps the prior dynamic `at` behavior, reusing
-            // the already-checked index (no second `check_expr`): ToNumber is
-            // applied inside the native.
-            let Some((id, _)) = zun_natives::resolve("collections", "stringMethod") else {
-                self.error(span, "missing collection intrinsic `stringMethod`");
-                return self.poison(span);
-            };
-            let undefined = hir::Expr {
-                kind: hir::ExprKind::Unary {
-                    op: ast::UnaryOp::Void,
-                    operand: Box::new(hir::Expr {
-                        kind: hir::ExprKind::Number(0.0),
-                        ty: Ty::F64,
-                        span,
-                    }),
-                },
-                ty: Ty::Any,
-                span,
-            };
+            // Any other key names a property: an index as text, `length`, a
+            // method, `Symbol.iterator`.
             return hir::Expr {
-                kind: hir::ExprKind::CallBuiltin {
-                    id,
-                    args: vec![
-                        object,
-                        hir::Expr {
-                            kind: hir::ExprKind::String("at".to_string()),
-                            ty: Ty::String,
-                            span,
-                        },
-                        Self::box_to_any(index_hir),
-                        undefined,
-                    ],
+                kind: hir::ExprKind::DynamicGetValue {
+                    object: Box::new(Self::box_to_any(object)),
+                    key: Box::new(Self::box_to_any(index_hir)),
                 },
                 ty: Ty::Any,
                 span,

@@ -61,6 +61,7 @@ struct FunctionScope {
     /// Whether this is a compound statement of the module, not a function: it
     /// runs where it stands, so a class in it is static unless it captures.
     is_block: bool,
+    is_async: bool,
 }
 
 /// What `super` and `new.target` mean inside the run-time class member being
@@ -149,6 +150,7 @@ pub(super) fn enter_function(
     body: Option<&oxc_ast::ast::FunctionBody<'_>>,
     whole: oxc_span::Span,
     is_arrow: bool,
+    is_async: bool,
 ) -> FrameGuard {
     let names = super::class_capture::function_bindings(params, body);
     FUNCTION_SCOPES.with(|scopes| {
@@ -159,6 +161,7 @@ pub(super) fn enter_function(
             classes: names.classes,
             lowered: Vec::new(),
             is_block: false,
+            is_async,
         })
     });
     if !is_arrow {
@@ -193,6 +196,7 @@ pub(super) fn enter_module_statement(statement: &Statement<'_>) -> FrameGuard {
                 classes: names.classes,
                 lowered: Vec::new(),
                 is_block: true,
+                is_async: false,
             })
         });
     }
@@ -200,6 +204,15 @@ pub(super) fn enter_module_statement(statement: &Statement<'_>) -> FrameGuard {
         scope,
         frames: false,
     }
+}
+
+/// Whether the innermost function being converted is `async`.
+pub(super) fn in_async_function() -> bool {
+    FUNCTION_SCOPES.with(|scopes| {
+        let scopes = scopes.borrow();
+        let function = scopes.iter().rev().find(|scope| !scope.is_block);
+        function.is_some_and(|scope| scope.is_async)
+    })
 }
 
 /// Start a `this` / `super` context for code that is not a function of its
