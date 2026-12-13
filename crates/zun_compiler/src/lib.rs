@@ -1339,29 +1339,43 @@ mod tests {
             .any(|diagnostic| diagnostic.code == "SEM0001"));
     }
 
+    /// `answer` as two extension modules register it.
+    fn answers_of_two_modules() -> Vec<zun_sema::check::ExternalFunction> {
+        ["core", "other"]
+            .map(|module| zun_sema::check::ExternalFunction {
+                module: module.into(),
+                name: "answer".into(),
+                params: Vec::new(),
+                return_ty: zun_sema::Ty::Int(zun_sema::hir::IntKind::I64),
+            })
+            .into()
+    }
+
     #[test]
-    fn rejects_ambiguous_external_symbol_bindings() {
-        let diagnostics = compile_with_externals(
-            "import { answer } from \"core\"; function main(): i64 { return answer(); }",
-            &[
-                zun_sema::check::ExternalFunction {
-                    module: "core".into(),
-                    name: "answer".into(),
-                    params: Vec::new(),
-                    return_ty: zun_sema::Ty::Int(zun_sema::hir::IntKind::I64),
-                },
-                zun_sema::check::ExternalFunction {
-                    module: "other".into(),
-                    name: "answer".into(),
-                    params: Vec::new(),
-                    return_ty: zun_sema::Ty::Int(zun_sema::hir::IntKind::I64),
-                },
-            ],
-        )
-        .expect_err("ambiguous external symbols must be rejected");
+    fn an_import_says_which_of_two_modules_a_name_is_of() {
+        for module in ["core", "other"] {
+            let source = format!(
+                "import {{ answer }} from \"{module}\"; function main(): i64 {{ return answer(); }}"
+            );
+            let compiled = compile_with_externals(&source, &answers_of_two_modules())
+                .expect("the import settles it");
+            let refs = &compiled.tables.module_refs;
+            assert_eq!(refs.len(), 1);
+            assert_eq!(compiled.strings.get(refs[0].name), module);
+        }
+    }
+
+    #[test]
+    fn rejects_an_ambiguous_external_symbol_where_it_is_used() {
+        let externals = answers_of_two_modules();
+        let diagnostics =
+            compile_with_externals("function main(): i64 { return answer(); }", &externals)
+                .expect_err("nothing says which `answer` is meant");
         assert!(diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code == "SEM0001"));
+            .any(|it| it.code == "SEM0001" && it.message.contains("ambiguous")));
+        compile_with_externals("function main(): int { return 1; }", &externals)
+            .expect("a program that uses neither compiles");
     }
 
     #[test]
