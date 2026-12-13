@@ -160,6 +160,13 @@ impl<'a> Interp<'a> {
                 let key = key.to_string();
                 let mut present = true;
                 for _ in 0..256 {
+                    // A proxy decides for itself and for what it inherits.
+                    if zun_gc::with_current_heap(|heap| heap.proxy_target(current).is_some()) {
+                        return self.call_managed_collection(
+                            "reflectHas",
+                            &[Value::Object(current), Value::Str(key.as_str().into())],
+                        );
+                    }
                     let (is_array, is_dynamic, found) = zun_gc::with_current_heap(|heap| {
                         let array_len = heap.array_len(current);
                         let dynamic = heap.is_dynamic_object(current);

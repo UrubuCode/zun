@@ -86,6 +86,12 @@ impl Checker<'_> {
             _ => None,
         };
         let Some(func) = lexical.or_else(|| self.method_of(class, &mname)) else {
+            // Gained at run time, from a prototype the program relinks.
+            if self.relinks_prototypes && matches!(receiver.ty, Ty::Instance(_)) {
+                return self
+                    .mcall_view_dynamic_forced(cx, receiver, &mname, method, args, span)
+                    .unwrap_or_else(|_| self.poison(span));
+            }
             self.error(method.span, format!("no method `{mname}` on this type"));
             return self.poison(span);
         };

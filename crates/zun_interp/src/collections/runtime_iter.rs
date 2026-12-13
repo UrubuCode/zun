@@ -791,6 +791,9 @@ impl<'a> Interp<'a> {
                 };
             };
             current = next;
+            if zun_gc::with_current_heap(|heap| heap.proxy_target(current).is_some()) {
+                return self.proxy_get_for(current, name, receiver).map(Some);
+            }
             let getter =
                 zun_gc::with_current_heap(|heap| heap.dynamic_accessor_getter(current, name));
             if let Some(getter) = getter {
@@ -966,6 +969,17 @@ impl<'a> Interp<'a> {
         proxy: zun_gc::Obj,
         key: &str,
     ) -> Result<Value, RunError> {
+        self.proxy_get_for(proxy, key, proxy)
+    }
+
+    /// `[[Get]]` of a proxy for a read that began at `receiver`, which inherits
+    /// from it.
+    fn proxy_get_for(
+        &mut self,
+        proxy: zun_gc::Obj,
+        key: &str,
+        receiver: zun_gc::Obj,
+    ) -> Result<Value, RunError> {
         if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
             return Err(self.revoked_proxy_error("get"));
         }
@@ -980,7 +994,7 @@ impl<'a> Interp<'a> {
                 let args = vec![
                     Value::Object(target),
                     Value::Str(key.into()),
-                    Value::Object(proxy),
+                    Value::Object(receiver),
                 ];
                 self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?
             }
@@ -1119,6 +1133,36 @@ impl<'a> Interp<'a> {
         key: &str,
         value: Value,
     ) -> Result<(), RunError> {
+        self.proxy_set_for(proxy, key, value, proxy)
+    }
+
+    /// The proxy with a `set` trap an assignment of `object[name]` reaches
+    /// before any holder of the property, if the prototype chain has one.
+    pub(crate) fn inherited_set_trap(object: zun_gc::Obj, name: &str) -> Option<zun_gc::Obj> {
+        zun_gc::with_current_heap(|heap| {
+            let mut current = object;
+            for _ in 0..256 {
+                if heap.dynamic_has_own(current, name) {
+                    return None;
+                }
+                let link = heap.dynamic_prototype(current)?.as_object()?;
+                current = unsafe { zun_gc::Obj::from_addr(link as *mut u64) };
+                if heap.proxy_target(current).is_some() {
+                    return heap.proxy_trap(current, "set").map(|_| current);
+                }
+            }
+            None
+        })
+    }
+
+    /// `[[Set]]` of a proxy for an assignment that began at `receiver`.
+    pub(crate) fn proxy_set_for(
+        &mut self,
+        proxy: zun_gc::Obj,
+        key: &str,
+        value: Value,
+        receiver: zun_gc::Obj,
+    ) -> Result<(), RunError> {
         if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
             return Err(self.revoked_proxy_error("set"));
         }
@@ -1140,7 +1184,7 @@ impl<'a> Interp<'a> {
                     Value::Object(target),
                     Value::Str(key.into()),
                     boxed,
-                    Value::Object(proxy),
+                    Value::Object(receiver),
                 ];
                 self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
             }

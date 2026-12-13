@@ -292,6 +292,10 @@ fn check_once(
         member_value_reads: std::cell::RefCell::new(None),
         global_stores: HashMap::new(),
         inferred_globals: HashMap::new(),
+        relinks_prototypes: {
+            let own = &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())];
+            ["setPrototypeOf", "__proto__", "inherits("].iter().any(|word| own.contains(word))
+        },
         mentions_bigint: dynamic_arithmetic::mentions_bigint(
             &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())],
         ),
@@ -918,6 +922,9 @@ struct Checker<'a> {
     prelude_start: u32,
     /// Whether the program names BigInt anywhere (see `dynamic_arithmetic`).
     mentions_bigint: bool,
+    /// Whether the program may change a prototype link at run time, so that an
+    /// instance has members its class does not declare.
+    relinks_prototypes: bool,
     /// Prelude functions the program redeclares, as a function or a variable.
     /// Inside the prelude the name is still its own function.
     hidden_prelude_functions: HashMap<String, u32>,

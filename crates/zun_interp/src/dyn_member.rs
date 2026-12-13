@@ -2263,7 +2263,13 @@ impl Interp<'_> {
                         .or_else(|| Self::dynamic_chain_accessor_setter(object, name))
                 };
                 match inherited {
-                    None => return Ok(StoreTaken::No),
+                    None => {
+                        if let Some(proxy) = Self::inherited_set_trap(object, name) {
+                            self.proxy_set_for(proxy, name, value.clone(), object)?;
+                            return Ok(StoreTaken::Yes);
+                        }
+                        return Ok(StoreTaken::No);
+                    }
                     Some(None) => return Ok(StoreTaken::GetterOnly),
                     Some(setter) => setter,
                 }

@@ -999,7 +999,8 @@ impl Checker<'_> {
                         }
                         // `this['k']` on a key the class does not declare is an
                         // ordinary dynamic property read, like a computed key.
-                        if self.name_is_bracket_literal(field) {
+                        // So is one gained from a prototype the program relinks.
+                        if self.name_is_bracket_literal(field) || self.relinks_prototypes {
                             let key = hir::Expr {
                                 kind: hir::ExprKind::String(fname.clone()),
                                 ty: Ty::String,

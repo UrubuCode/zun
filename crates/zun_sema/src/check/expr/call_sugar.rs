@@ -125,14 +125,10 @@ impl Checker<'_> {
                     ty: Ty::Instance(wrapper),
                     span,
                 };
-                // A Symbol object is an ordinary object that takes arbitrary
-                // properties (`Object(sym).extra = 1`), so the static type is
-                // open. The wrapper class only carries the payload.
-                return Some(if wrapper_name == Some("SymbolObject") {
-                    Self::box_to_any(new)
-                } else {
-                    new
-                });
+                // A wrapper is an ordinary object that takes arbitrary properties
+                // (`Object("a").extra = 1`), so the static type is open. The
+                // wrapper class only carries the payload.
+                return Some(Self::box_to_any(new));
             }
             // A dynamic argument may hold a primitive, so it is not "already
             // an object": ToObject is decided at run time, by the same path
