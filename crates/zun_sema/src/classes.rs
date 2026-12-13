@@ -1,5 +1,6 @@
-use super::{Checker, ClassInfo};
+use super::{literal_field_ty, Checker, ClassInfo};
 use crate::hir;
+use crate::hir::Ty;
 use std::collections::HashMap;
 use zun_common::Span;
 use zun_syntax::ast;
@@ -229,7 +230,21 @@ impl<'a> Checker<'a> {
                 } else {
                     self.text(&f.name).to_string()
                 };
-                let ty = self.resolve_annotation(&f.ty);
+                let mut ty = self.resolve_annotation(&f.ty);
+                // `x = 1` means `x: number = 1`, unless an earlier pass of the
+                // fixpoint saw an assignment store another type into it, or one
+                // of the refusals in `literal_field_ty` applies. Without this,
+                // an unannotated field is `Ty::Any`, whose slot kind byte (14,
+                // `FIELD_ANY`) is the one `zun_codegen`'s `field_jit_ok`
+                // refuses, so every loop reading one stayed on Tier 0.
+                if ty == Ty::Any && !self.widened_lets.contains(&f.name.span.start) {
+                    if let Some(inferred) = literal_field_ty::literal_field_ty(self, program, index, f)
+                    {
+                        ty = inferred;
+                        self.inferred_field_decls
+                            .insert((index as u32, fname.clone()), f.name.span.start);
+                    }
+                }
                 own.push((fname, ty, f.is_static, f.is_private));
             }
             self.classes[index].own_fields = own;

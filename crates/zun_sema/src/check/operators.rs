@@ -390,6 +390,27 @@ impl Checker<'_> {
                 };
             }
         };
+        // `delete alias.x`: after it node answers `undefined`, which an `f64`
+        // slot has no representation for at all, while the dynamic slot the
+        // refusal leaves behind has. So an inferred field is refused for the
+        // name (or for every name, when the key is computed).
+        //
+        // Measured: this does **not** by itself make the program answer what
+        // node answers, because `deleteStrict` does not reach a *declared*
+        // field in either representation -- `delete` reports `true` and the
+        // field keeps its value. The refusal is the precondition for fixing
+        // that in the runtime rather than the fix; the divergence that remains
+        // is pinned in `tests/classes/inferred-field-foreign-writes.ts` and in
+        // `zun_vm`'s `equivalence_inferred_class_fields`.
+        if self.span_is_user_code(span) {
+            match &key.kind {
+                hir::ExprKind::String(name) => {
+                    let name = name.clone();
+                    self.widen_inferred_fields_named(&name);
+                }
+                _ => self.widen_every_inferred_field(),
+            }
+        }
         let object = self.check_expr(cx, object_ast);
         let native = match object.ty {
             Ty::Proxy => "proxyDelete",

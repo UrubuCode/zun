@@ -138,12 +138,17 @@ impl<'a> Checker<'a> {
             || methods.contains_key(&format!("set_{name}"))
     }
 
-    pub(super) fn private_field_of(&self, class: u32, name: &str) -> Option<(u16, Ty)> {
-        let owner = self
-            .classes_by_name
+    /// The name a private member of `class` carries in the field layout:
+    /// `#<class>#<name>`, which is what makes one class's `#x` a different slot
+    /// from another's.
+    pub(super) fn private_layout_name(&self, class: u32, name: &str) -> Option<String> {
+        self.classes_by_name
             .iter()
-            .find_map(|(name, &index)| (index == class).then_some(name.as_str()))?;
-        let internal_name = format!("#{owner}#{name}");
+            .find_map(|(owner, &index)| (index == class).then(|| format!("#{owner}#{name}")))
+    }
+
+    pub(super) fn private_field_of(&self, class: u32, name: &str) -> Option<(u16, Ty)> {
+        let internal_name = self.private_layout_name(class, name)?;
         // Internal names (`#owner#field`) are always private, so a name hit in
         // the field index is necessarily the private field we are after.
         self.field_index(class).get(&internal_name).copied()

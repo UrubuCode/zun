@@ -39,6 +39,8 @@ mod inferred_fields;
 mod source_map;
 #[path = "../replaced_methods.rs"]
 mod replaced_methods;
+#[path = "../literal_field_ty.rs"]
+mod literal_field_ty;
 #[path = "../function_context.rs"]
 mod function_context;
 #[path = "../function_reflect.rs"]
@@ -286,6 +288,8 @@ fn check_once(
         hidden_prelude_functions: HashMap::new(),
         user_functions: HashMap::new(),
         retyped_lets: HashSet::new(),
+        inferred_field_decls: HashMap::new(),
+        member_value_reads: std::cell::RefCell::new(None),
         global_stores: HashMap::new(),
         inferred_globals: HashMap::new(),
         mentions_bigint: dynamic_arithmetic::mentions_bigint(
@@ -921,10 +925,21 @@ struct Checker<'a> {
     /// a variable (found through `module_globals`).
     user_functions: HashMap<String, Option<u32>>,
     /// Declarations (by name position) whose inferred type an earlier pass saw
-    /// contradicted: they are `any` (see `check_impl`).
+    /// contradicted: they are `any` (see `check_impl`). Holds unannotated `let`
+    /// declarations and, since `literal_field_ty`, unannotated class fields —
+    /// one set, because a name position is unique in the source and the two
+    /// mechanisms are the same one.
     widened_lets: HashSet<u32>,
     /// The ones this pass saw contradicted.
     retyped_lets: HashSet<u32>,
+    /// Where each field that `literal_field_ty` typed from its initializer is
+    /// declared, keyed by (declaring class, field name as laid out). The write
+    /// sites in `check::expr::assign` look a contradicted write up here to find
+    /// the declaration `retyped_lets` has to name.
+    inferred_field_decls: HashMap<(u32, String), u32>,
+    /// Member names the program reads without calling them, scanned once from
+    /// the program's own source (`member_value_reads`).
+    member_value_reads: std::cell::RefCell<Option<HashSet<String>>>,
     /// The types functions and closures store into each module binding.
     global_stores: HashMap<String, Vec<Ty>>,
     /// Module bindings typed from their initializer alone: where each is
