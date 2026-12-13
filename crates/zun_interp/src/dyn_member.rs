@@ -2515,10 +2515,22 @@ impl Interp<'_> {
             });
             return;
         }
+        if zun_gc::with_current_heap(|heap| heap.dynamic_get(bag, "prototype").is_some()) {
+            return;
+        }
+        // Nor does a method of a class, static or not. (A closure written in a
+        // class body falls in the class's range too.)
+        let rid = handle.method_rid();
+        let tables = &self.module.tables;
+        let method = tables.method_defs.get((rid as usize).wrapping_sub(1));
+        let closure =
+            method.is_some_and(|method| self.module.strings.get(method.name).starts_with('<'));
+        if !closure
+            && tables.type_defs.iter().any(|def| (def.method_start..def.method_end).contains(&rid))
+        {
+            return;
+        }
         zun_gc::with_current_heap_mut(|heap| {
-            if heap.dynamic_get(bag, "prototype").is_some() {
-                return;
-            }
             let proto = heap.alloc_dynamic();
             // `F.prototype.constructor === F`, writable, non-enumerable and
             // configurable. A function value does not box into an `Any`, so
