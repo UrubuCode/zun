@@ -137,14 +137,14 @@ pub extern "C" fn zun_jit_array_load_object(address: i64, index: i64) -> i64 {
 /// being refused. Every typed store thunk funnels through here so the compiled
 /// store cannot disagree with the interpreter about the array's length.
 ///
-/// A negative index is refused (Tier 0 treats it as malformed IL). Integrity
+/// A negative index names a property, not an element, as in Tier 0. Integrity
 /// (`freeze`/`seal`) is not consulted here: Tier 0 raises a `TypeError`, which
 /// this channel cannot signal, and `eligible::may_raise_unsignalled` keeps such a
 /// store out of any protected region.
 #[inline]
 fn store_element(address: i64, index: i64, value: zun_core::Any) -> i32 {
     if index < 0 {
-        return 0;
+        return store_negative(address, index, value);
     }
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
     let index = index as usize;
@@ -157,6 +157,21 @@ fn store_element(address: i64, index: i64, value: zun_core::Any) -> i32 {
             store_element_extending(heap, object, index, value)
         }
     })
+}
+
+/// `a[-1] = value`: a property named `-1`.
+#[cold]
+#[inline(never)]
+fn store_negative(address: i64, index: i64, value: zun_core::Any) -> i32 {
+    if index == zun_core::NOT_AN_INDEX {
+        return 0;
+    }
+    let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+    zun_gc::with_current_heap_mut(|heap| {
+        heap.ensure_dynamic_entry(object);
+        heap.dynamic_set(object, index.to_string(), value);
+    });
+    1
 }
 
 /// The write the array's current length refused: extend, fill the gap with holes,
@@ -389,11 +404,17 @@ pub unsafe extern "C" fn zun_jit_array_load_any(
     index: i64,
     out: *mut JitAnyAbi,
 ) -> i32 {
-    if out.is_null() || index < 0 {
+    if out.is_null() {
         return 0;
     }
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    let Some(value) = zun_gc::with_current_heap(|heap| heap.array_get(object, index as usize))
+    let Some(value) = zun_gc::with_current_heap(|heap| {
+        if index < 0 {
+            heap.dynamic_get(object, &index.to_string())
+        } else {
+            heap.array_get(object, index as usize)
+        }
+    })
     else {
         return 0;
     };

@@ -988,7 +988,7 @@ impl Translator<'_> {
                     self.builder.declare_value_needs_stack_map(array);
                     let index = match clif_ty(index_kind) {
                         types::I64 => index,
-                        ty if ty.is_int() => self.builder.ins().uextend(types::I64, index),
+                        ty if ty.is_int() => self.widen_index(index, index_kind),
                         _ => return Err("array index must be an integer".into()),
                     };
                     // The element is an `any` when it is unboxed next, when the method
@@ -1073,7 +1073,7 @@ impl Translator<'_> {
                         self.builder.declare_value_needs_stack_map(array);
                         let index = match clif_ty(index_kind) {
                             types::I64 => index,
-                            ty if ty.is_int() => self.builder.ins().uextend(types::I64, index),
+                            ty if ty.is_int() => self.widen_index(index, index_kind),
                             _ => return Err("array index must be an integer".into()),
                         };
                         let any = self.any_of((value, value_kind))?;
@@ -1112,7 +1112,7 @@ impl Translator<'_> {
                     self.builder.declare_value_needs_stack_map(array);
                     let index = match clif_ty(index_kind) {
                         types::I64 => index,
-                        ty if ty.is_int() => self.builder.ins().uextend(types::I64, index),
+                        ty if ty.is_int() => self.widen_index(index, index_kind),
                         _ => return Err("array index must be an integer".into()),
                     };
                     let store_value = if store_narrow {

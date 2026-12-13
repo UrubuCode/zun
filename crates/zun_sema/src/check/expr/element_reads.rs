@@ -46,6 +46,19 @@ impl Checker<'_> {
     /// conversion except for `NaN`: the narrowed value of an out-of-range read must
     /// be out of range as an index too, never element 0 (`t[undefined]`, `t[NaN]`
     /// and `t[-1]` all read `undefined`). The shared conversion is left alone.
+    pub(in crate::check) fn names_no_element(index: &hir::Expr) -> bool {
+        let literal = |expr: &hir::Expr| match expr.kind {
+            hir::ExprKind::Number(value) => Some(value),
+            _ => None,
+        };
+        let value = match &index.kind {
+            hir::ExprKind::Unary { op: ast::UnaryOp::Neg, operand, .. } => literal(operand).map(|it| -it),
+            _ => literal(index),
+        };
+        index.ty == Ty::Symbol
+            || value.is_some_and(|it| it < 0.0 || it.fract() != 0.0 || it >= f64::from(u32::MAX))
+    }
+
     pub(in crate::check) fn coerce_index_literal(
         cx: &FunctionCx,
         index: &mut hir::Expr,

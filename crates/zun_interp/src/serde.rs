@@ -532,7 +532,14 @@ impl Interp<'_> {
                 // every method) is dropped. Platform classes -- the prelude's
                 // -- keep the instance encoding below.
                 if self.error_clone_rid(type_rid).is_none() && self.is_program_class(type_rid) {
-                    let fields = self.instance_named_fields(type_rid)?;
+                    let mut fields = self.instance_named_fields(type_rid)?;
+                    let holder = st.node(node);
+                    fields.retain(|(name, slot, kind)| {
+                        let value = zun_gc::with_current_heap(|heap| {
+                            value::load_field(*kind, holder, *slot, heap)
+                        });
+                        !Self::is_deleted_field(holder, name, *kind, &value)
+                    });
                     st.out.push(Tag::Object.to_u8());
                     write_uvarint(&mut st.out, fields.len() as u64);
                     for (name, slot, kind) in fields {

@@ -120,6 +120,16 @@ use state::{ExecutionFrame, ExecutionOutcome, Interp, RootLink};
 /// Read the result of a settled managed Promise for the synchronous await
 /// fast path. Pending promises deliberately return `None` and must be routed
 /// through the future continuation/state-machine path.
+/// Whether a numeric key is a property of an array and not one of its elements
+/// (`a[-1]`, `a[1.5]`, `a[NaN]`).
+fn names_no_element(key: &Value) -> bool {
+    let number = match key {
+        Value::Int(number, _) => *number as f64,
+        other => other.as_number(),
+    };
+    !(number >= 0.0 && number.fract() == 0.0 && number < f64::from(u32::MAX))
+}
+
 /// The property-key string for a numeric computed key on a plain dynamic object
 /// (`obj[2]` reads/writes property `"2"`, matching JS). Integral values render
 /// without a fractional part.
@@ -895,8 +905,22 @@ impl Interp<'_> {
                     let index = pop(stack)?.as_int();
                     let array = pop(stack)?.as_object();
                     if index < 0 {
-                        // A negative index reads `undefined`, as in JS.
-                        push(stack, Value::Void);
+                        // `a[-1]` names a property, not an element.
+                        let held = zun_gc::with_current_heap(|heap| heap.dynamic_has(array, &index.to_string()));
+                        if held {
+                            push(stack, Value::Object(array));
+                            push(stack, Value::Str(index.to_string().into()));
+                            let link = RootLink {
+                                stack: std::ptr::from_mut(stack.as_mut_slice()),
+                                locals: std::ptr::from_mut(locals.as_mut_slice()),
+                                parent,
+                                marks: Default::default(),
+                            };
+                            let _published = self.publish_native_link(&link);
+                            self.op_load_dynamic_value(stack, pc, &body, next, size)?;
+                        } else {
+                            push(stack, Value::Void);
+                        }
                         continue;
                     }
                     // Reading past the end answers `undefined`, as in JS.
@@ -930,7 +954,23 @@ impl Interp<'_> {
                     let index = pop(stack)?.as_int();
                     let array = pop(stack)?.as_object();
                     if index < 0 {
-                        return Err(RunError::Malformed("negative array index".into()));
+                        // As above. (The key of a computed fraction is not kept.)
+                        if index == zun_core::NOT_AN_INDEX {
+                            push(stack, value);
+                            continue;
+                        }
+                        push(stack, Value::Object(array));
+                        push(stack, Value::Str(index.to_string().into()));
+                        push(stack, value);
+                        let link = RootLink {
+                            stack: std::ptr::from_mut(stack.as_mut_slice()),
+                            locals: std::ptr::from_mut(locals.as_mut_slice()),
+                            parent,
+                            marks: Default::default(),
+                        };
+                        let _published = self.publish_native_link(&link);
+                        self.op_store_dynamic_value(stack, pc, &body, next, size)?;
+                        continue;
                     }
                     if let Err(RunError::Native(message)) =
                         self.guard_array(array, integrity::ArrayOp::Write)

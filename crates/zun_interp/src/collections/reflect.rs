@@ -126,6 +126,18 @@ impl<'a> Interp<'a> {
                             .call_managed_collection("proxyHas", &[Value::Object(target), key]);
                     }
                 }
+                // `stack` is an own property of an error, which its class
+                // declares as an accessor: deleted, nothing inherits it.
+                if let (Some(target), Some(Ok(Value::Str(key)))) =
+                    (args.first().and_then(object), args.get(1).map(unbox_arg))
+                {
+                    if key.as_ref() == "stack"
+                        && zun_gc::with_current_heap(|heap| heap.field_is_deleted(target, "stack"))
+                        && self.is_error_instance(target)
+                    {
+                        return Ok(Value::Bool(false));
+                    }
+                }
                 // A symbol key: walk the prototype chain for an own or
                 // inherited symbol-keyed property, mirroring `symbolHas`.
                 if let Some(crate::property_ops::PropKey::Sym(symbol)) =
@@ -479,6 +491,12 @@ impl<'a> Interp<'a> {
                     if verdict == Some(false) {
                         return Ok(Value::Bool(false));
                     }
+                }
+                if !self.member_can_delete(object, name) {
+                    return Ok(Value::Bool(false));
+                }
+                if self.delete_declared_member(object, name)? {
+                    return Ok(Value::Bool(true));
                 }
                 Ok(Value::Bool(zun_gc::with_current_heap_mut(|heap| {
                     // Deleting an absent key succeeds; a non-configurable one is refused.

@@ -3531,12 +3531,14 @@ impl Interp<'_> {
         if name == "name" && self.error_delete_assigned_name(target) {
             return Ok(Value::Bool(true));
         }
-        let allowed = zun_gc::with_current_heap(|heap| heap.dynamic_can_delete(target, &name));
-        if !allowed {
+        if !self.member_can_delete(target, &name) {
             let brand = self.receiver_brand(target);
             return Err(RunError::Native(format!(
                 "TypeError: Cannot delete property '{name}' of {brand}"
             )));
+        }
+        if self.delete_declared_member(target, &name)? {
+            return Ok(Value::Bool(true));
         }
         zun_gc::with_current_heap_mut(|heap| heap.dynamic_delete(target, &name));
         Ok(Value::Bool(true))

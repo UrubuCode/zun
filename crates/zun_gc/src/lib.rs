@@ -94,6 +94,7 @@ mod typed_views;
 mod value_ops;
 mod weak;
 mod collection_watch;
+mod deleted_fields;
 pub use collection_watch::{collection_may_be_requested, CollectionEvent};
 mod native_stack;
 mod weak_state;
@@ -447,6 +448,9 @@ pub struct Heap {
     global_object: Option<Obj>,
     /// Symbols whose properties no listing of keys shows.
     private_symbols: std::collections::HashSet<u64>,
+    /// The hidden key that lists the declared fields a script deleted from an
+    /// instance; made by the first such deletion (see [`deleted_fields`]).
+    deleted_fields_key: Option<zun_core::SymbolId>,
     /// What the host wants to know of collections, and to ask of them.
     pub(crate) collection_watch: collection_watch::CollectionWatch,
     /// The program's own top-level bindings that are looked up by name: they

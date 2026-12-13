@@ -14,7 +14,20 @@ impl Checker<'_> {
         if index.ty.is_int() || index.ty.is_error() {
             return index;
         }
-        if index.ty == Ty::F64 || index.ty == Ty::Any {
+        if index.ty == Ty::F64 {
+            let span = index.span;
+            if let Some((id, _)) = zun_natives::resolve("typedArrayAny", "numberToIndex") {
+                return hir::Expr {
+                    kind: hir::ExprKind::CallBuiltin {
+                        id,
+                        args: vec![index],
+                    },
+                    ty: Ty::Int(IntKind::U64),
+                    span,
+                };
+            }
+        }
+        if index.ty == Ty::Any {
             let span = index.span;
             return hir::Expr {
                 kind: hir::ExprKind::Convert {

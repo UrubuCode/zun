@@ -395,6 +395,9 @@ impl<'a> Interp<'a> {
             let value = zun_gc::with_current_heap(|heap| {
                 crate::value::load_field(layout.kind, object, layout.slot, heap)
             });
+            if Self::is_deleted_field(object, name, layout.kind, &value) {
+                return Ok(None);
+            }
             // An error made without a message owns none: the empty field stands
             // for `Error.prototype.message`, which `get message()` overrides.
             let unowned = name == "message"
@@ -410,6 +413,9 @@ impl<'a> Interp<'a> {
         }
         let getter = format!("get_{name}");
         if let Some(rid) = self.instance_method_rid(object, &getter) {
+            if zun_gc::with_current_heap(|heap| heap.field_is_deleted(object, name)) {
+                return Ok(None);
+            }
             if self.inherited_member_detached(type_rid, rid) {
                 return Ok(None);
             }
@@ -563,6 +569,7 @@ impl Interp<'_> {
                     crate::value::store_field(kind, object, slot, &value, heap)
                 });
                 debug_assert!(stored, "a value that fits the slot is stored");
+                zun_gc::with_current_heap_mut(|heap| heap.restore_field(object, name));
                 return MemberStore::Stored;
             }
             if base.is_null() || base.table() != Some(zun_metadata::TableKind::TypeDef) {
@@ -575,6 +582,43 @@ impl Interp<'_> {
 }
 
 impl Interp<'_> {
+    /// Whether a script deleted the declared field `name`, whose slot holds
+    /// `value`. Code that knows the class stores into a dynamic slot and
+    /// leaves the note, so a value there says the field is back.
+    pub(crate) fn is_deleted_field(object: zun_gc::Obj, name: &str, kind: u8, value: &Value) -> bool {
+        (kind != crate::value::FIELD_ANY || matches!(value, Value::Void))
+            && zun_gc::with_current_heap(|heap| heap.field_is_deleted(object, name))
+    }
+
+    /// Whether `delete object.name` may remove the property: not a fixed one,
+    /// and not a declared field of a sealed instance.
+    pub(crate) fn member_can_delete(&self, object: zun_gc::Obj, name: &str) -> bool {
+        zun_gc::with_current_heap(|heap| heap.dynamic_can_delete(object, name))
+            && !(zun_gc::with_current_heap(|heap| heap.dynamic_is_sealed(object))
+                && self.instance_declared_member(object, name) == Some(true))
+    }
+
+    /// `delete instance.name` for a declared field, or the `stack` of an error;
+    /// whether it was one.
+    pub(crate) fn delete_declared_member(
+        &mut self,
+        object: zun_gc::Obj,
+        name: &str,
+    ) -> Result<bool, RunError> {
+        let own_accessor = name == "stack" && self.is_error_instance(object);
+        if self.instance_declared_member(object, name) != Some(true) && !own_accessor {
+            return Ok(false);
+        }
+        zun_gc::root!(object = object);
+        if own_accessor {
+            self.instance_member_setter_call(object.get(), name, &Value::Void)?;
+        } else {
+            self.instance_member_set(object.get(), name, &Value::Void);
+        }
+        zun_gc::with_current_heap_mut(|heap| heap.delete_field(object.get(), name));
+        Ok(true)
+    }
+
     /// Whether the typed class instance `object` declares member `name`
     /// (searching base classes too): `Some(true)` for an instance field,
     /// `Some(false)` for a `set <name>` accessor, `None` when it declares
@@ -687,6 +731,7 @@ impl Interp<'_> {
                 .unwrap_or(Value::Void),
             other => other.clone(),
         };
+        zun_gc::with_current_heap_mut(|heap| heap.restore_field(object, name));
         self.call(rid, vec![Value::Object(object), value], None)?;
         Ok(true)
     }

@@ -295,6 +295,9 @@ fn check_once(
         assigned_names: assigned_names(
             &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())],
         ),
+        deleted_names: deleted_names(
+            &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())],
+        ),
         sloppy_source: source.contains("function __zun_eval(")
             && !source.contains("'use strict'")
             && !source.contains("\"use strict\""),
@@ -939,6 +942,9 @@ struct Checker<'a> {
     /// The names the program's own text assigns to (`performance = undefined`).
     /// Read from the text, so a name may be here for a `let` or a parameter.
     assigned_names: HashSet<String>,
+    /// The names of the properties the program's own text deletes
+    /// (`delete o.name`): a declared field of one may be without a value.
+    deleted_names: HashSet<String>,
     /// Prelude functions the program redeclares, as a function or a variable.
     /// Inside the prelude the name is still its own function.
     hidden_prelude_functions: HashMap<String, u32>,
@@ -1699,6 +1705,20 @@ fn assigned_member_names(source: &str) -> std::collections::HashSet<String> {
 pub(in crate::check) enum Literal {
     Num(f64),
     Bool(bool),
+}
+
+/// The last name of each `delete a.b.name` in `source` (see [`Checker::deleted_names`]).
+fn deleted_names(source: &str) -> HashSet<String> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    source
+        .match_indices("delete ")
+        .filter_map(|(at, word)| {
+            let operand = &source[at + word.len()..];
+            let end = operand.find([';', '\n', ',', '&', '|', '=', '?', '}']).unwrap_or(operand.len());
+            let name = operand[..end].trim_end_matches(|c: char| !is_word(c)).rsplit(|c| !is_word(c)).next()?;
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
 }
 
 /// The identifiers `source` seems to assign to with a plain `=` (see [`Checker::assigned_names`]).

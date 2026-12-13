@@ -1104,20 +1104,29 @@ impl Translator<'_> {
 }
 
 impl Translator<'_> {
+    /// A narrow index as 64 bits: `-1` stays negative, and so out of range.
+    pub(crate) fn widen_index(&mut self, index: Value, kind: JitKind) -> Value {
+        if matches!(kind, JitKind::Num(NumKind::I8 | NumKind::I16 | NumKind::I32)) {
+            self.builder.ins().sextend(types::I64, index)
+        } else {
+            self.builder.ins().uextend(types::I64, index)
+        }
+    }
+
     /// `numberToIndex`: an `f64` as an unsigned 64-bit element index. The ordinary
-    /// conversion (`fcvt_to_sint_sat`, which is what Tier 0's `as i64` does), except
-    /// that `NaN` becomes `u64::MAX` -- out of range -- instead of 0, so a narrowed
-    /// out-of-range read can never address element 0. Same function as
-    /// `zun_core::number_to_index`.
+    /// conversion (`fcvt_to_sint_sat`, which is what Tier 0's `as i64` does) for a
+    /// whole number, and out of range for anything else, which names no element.
+    /// Same function as `zun_core::number_to_index`.
     pub(crate) fn emit_number_to_index(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
         let (value, kind) = stack.pop().ok_or("numberToIndex operand")?;
         if kind != JitKind::Num(NumKind::F64) {
             return Err(format!("numberToIndex takes an f64, not {kind:?}"));
         }
         let converted = self.builder.ins().fcvt_to_sint_sat(types::I64, value);
-        let is_nan = self.builder.ins().fcmp(FloatCC::Unordered, value, value);
-        let out_of_range = self.builder.ins().iconst(types::I64, -1);
-        let index = self.builder.ins().select(is_nan, out_of_range, converted);
+        let back = self.builder.ins().fcvt_from_sint(types::F64, converted);
+        let whole = self.builder.ins().fcmp(FloatCC::Equal, back, value);
+        let out_of_range = self.builder.ins().iconst(types::I64, zun_core::NOT_AN_INDEX);
+        let index = self.builder.ins().select(whole, converted, out_of_range);
         stack.push((index, JitKind::Num(NumKind::U64)));
         Ok(())
     }

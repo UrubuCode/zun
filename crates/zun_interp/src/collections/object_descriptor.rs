@@ -262,6 +262,17 @@ impl<'a> Interp<'a> {
                         return Ok(Value::Bool(present));
                     }
                 }
+                // A declared field that a script deleted.
+                if let (Some(target), Some(Ok(Value::Str(key)))) =
+                    (args.first().and_then(object), args.get(1).map(unbox_arg))
+                {
+                    let deleted = zun_gc::with_current_heap(|heap| {
+                        heap.field_is_deleted(target, &key) && !heap.dynamic_has_own(target, &key)
+                    });
+                    if deleted && self.instance_member_get(target, &key)?.is_none() {
+                        return Ok(Value::Bool(false));
+                    }
+                }
                 // A user class value owns its statics (not its bases').
                 // A function value: `prototype` is an own key of a plain
                 // function and a generator, which `objectGetOwnPropertyNames`

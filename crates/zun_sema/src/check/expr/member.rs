@@ -407,6 +407,9 @@ impl Checker<'_> {
                 span,
             };
         }
+        if object.ty == Ty::Array && Self::names_no_element(&index) {
+            index = Self::box_to_any(index);
+        }
         Self::coerce_index_literal(cx, &mut index, Ty::INT);
         if object.ty == Ty::Array && matches!(index.ty, Ty::Any | Ty::DynamicObject) {
             return hir::Expr {

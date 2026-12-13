@@ -420,22 +420,16 @@ impl Checker<'_> {
             // expando bag, which the native resolves from the boxed value.
             Ty::Function(_) => "deleteStrict",
             Ty::Error => return self.poison(span),
-            other => {
-                self.error(
-                    object.span,
-                    format!("`delete` requires an object receiver, found {other:?}"),
-                );
-                return self.poison(span);
-            }
+            _ => "deleteStrict",
         };
         let Some((id, _)) = zun_natives::resolve("collections", native) else {
             self.error(span, format!("missing `{native}` intrinsic"));
             return self.poison(span);
         };
-        let object = if matches!(object.ty, Ty::Function(_)) {
-            Self::box_to_any(object)
-        } else {
+        let object = if matches!(object.ty, Ty::Proxy | Ty::DynamicObject | Ty::Any) {
             object
+        } else {
+            Self::box_to_any(object)
         };
         hir::Expr {
             kind: hir::ExprKind::CallBuiltin {

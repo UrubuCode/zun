@@ -248,7 +248,8 @@ impl<'a> Checker<'a> {
                 // (`int` and its kin are not JavaScript: they start at zero.)
                 if !matches!(ty, Ty::Any | Ty::Int(_))
                     && !ty.is_error()
-                    && unset_fields::may_be_unset(self, program, index, f)
+                    && (unset_fields::may_be_unset(self, program, index, f)
+                        || unset_fields::may_be_deleted(self, index, f))
                 {
                     ty = Ty::Any;
                 }

@@ -1448,7 +1448,13 @@ impl Interp<'_> {
         // A numeric key on a dynamic object is the canonical string key, so
         // accessors and the ordinary property path apply (`o[0]` -> "0").
         let key = if matches!(key, Value::Int(..) | Value::Float(..))
-            && zun_gc::with_current_heap(|heap| heap.is_dynamic_object(object))
+            && zun_gc::with_current_heap(|heap| {
+                if heap.array_len(object).is_some() {
+                    names_no_element(&key)
+                } else {
+                    heap.is_dynamic_object(object)
+                }
+            })
         {
             Value::Str(number_index_key(&key).into())
         } else {
@@ -1983,7 +1989,8 @@ impl Interp<'_> {
         let key = match &key {
             Value::Int(..) | Value::Float(..)
                 if crate::typed_arrays::element_of(object).is_none()
-                    && zun_gc::with_current_heap(|heap| heap.array_len(object).is_none()) =>
+                    && (names_no_element(&key)
+                        || zun_gc::with_current_heap(|heap| heap.array_len(object).is_none())) =>
             {
                 Value::Str(number_index_key(&key).into())
             }

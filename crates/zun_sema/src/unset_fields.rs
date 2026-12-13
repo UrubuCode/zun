@@ -65,6 +65,16 @@ pub(crate) fn may_be_unset(
     !constructor.is_some_and(|it| sets(checker, &it.body.statements, name))
 }
 
+/// Whether the program deletes a property of the name of `field`, which is
+/// declared by one of its own classes.
+pub(crate) fn may_be_deleted(checker: &Checker<'_>, class_index: usize, field: &ast::ClassField) -> bool {
+    checker.prelude_start != u32::MAX
+        && checker.classes[class_index].span_start < checker.prelude_start
+        && !field.is_static
+        && !field.is_private
+        && checker.deleted_names.contains(checker.text(&field.name))
+}
+
 /// Whether running `statements` to their end always stores `this.name`.
 fn sets(checker: &Checker<'_>, statements: &[Stmt], name: &str) -> bool {
     statements.iter().any(|statement| match statement {

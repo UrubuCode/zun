@@ -234,7 +234,7 @@ impl<'a> Interp<'a> {
                                     .array_get(array, index as usize)
                                     .is_some_and(|element| element.is_hole())
                         }
-                        _ => false,
+                        _ => heap.dynamic_has_own(array, &key),
                     }
                 });
                 // Then the members `Array.prototype` supplies, which live in

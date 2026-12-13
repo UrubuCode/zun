@@ -26,18 +26,24 @@ impl Checker<'_> {
                 span,
             };
             if mname == "register" {
-                if args.len() != 2 && args.len() != 3 {
+                if args.is_empty() {
                     self.error(
                         span,
                         format!(
-                            "`register` expects 2 or 3 argument(s), found {}",
+                            "`register` expects 1 to 3 argument(s), found {}",
                             args.len()
                         ),
                     );
                     return Ok(self.poison(span));
                 }
                 let target = self.check_expr(cx, &args[0]);
-                let held = self.check_expr(cx, &args[1]);
+                // `register(target)` holds `undefined`.
+                let nothing = ast::Expr::Unary {
+                    op: ast::UnaryOp::Void,
+                    operand: Box::new(ast::Expr::Number { value: 0.0, span }),
+                    span,
+                };
+                let held = self.check_expr(cx, args.get(1).unwrap_or(&nothing));
                 if held.ty.is_error() {
                     return Ok(self.poison(span));
                 }

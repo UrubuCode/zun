@@ -233,6 +233,9 @@ impl<'a> Interp<'a> {
                 let value = zun_gc::with_current_heap(|heap| {
                     crate::value::load_field(layout.kind, obj, layout.slot, heap)
                 });
+                if Self::is_deleted_field(obj, &name, layout.kind, &value) {
+                    continue;
+                }
                 out.push((name, value));
             }
         }

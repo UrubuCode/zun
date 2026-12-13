@@ -90,6 +90,7 @@ impl Heap {
             global_object: _,
             module_scope: _,
             private_symbols: _,
+            deleted_fields_key: _,
             collection_watch: _,
             statics: _,
             symbol_cells: _,

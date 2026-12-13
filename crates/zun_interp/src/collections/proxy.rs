@@ -11,19 +11,18 @@ impl<'a> Interp<'a> {
             "proxyNew" => {
                 let target =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let handler =
-                    object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let proxy = zun_gc::with_current_heap_mut(|heap| heap.alloc_proxy(target, handler));
+                zun_gc::root!(target = target);
+                let handler = self.proxy_handler_object(args)?;
+                let proxy = zun_gc::with_current_heap_mut(|heap| heap.alloc_proxy(target.get(), handler));
                 Ok(Value::Object(proxy))
             }
             "proxyRevocable" => {
                 let target =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let handler =
-                    object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 // Keep-alive: `alloc_proxy`/`alloc_dynamic` allocate while the target and handler
                 // are still being read.
                 zun_gc::root!(target = target);
+                let handler = self.proxy_handler_object(args)?;
                 zun_gc::root!(handler = handler);
                 let result = zun_gc::with_current_heap_mut(|heap| {
                     let proxy = heap.alloc_proxy(target.get(), handler.get());
@@ -167,9 +166,9 @@ impl<'a> Interp<'a> {
                 // proxy. The handler is an ordinary dynamic object.
                 let target =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let handler =
-                    object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let proxy = zun_gc::with_current_heap_mut(|heap| heap.alloc_proxy(target, handler));
+                zun_gc::root!(target = target);
+                let handler = self.proxy_handler_object(args)?;
+                let proxy = zun_gc::with_current_heap_mut(|heap| heap.alloc_proxy(target.get(), handler));
                 Ok(Value::Object(proxy))
             }
             "proxyApply" => {
@@ -383,5 +382,18 @@ impl<'a> Interp<'a> {
             }
             _ => Err(RunError::BadToken),
         }
+    }
+}
+
+impl Interp<'_> {
+    /// The handler of a proxy as an object of the heap: a function goes in the
+    /// record that carries it as a value.
+    fn proxy_handler_object(&mut self, args: &[Value]) -> Result<zun_gc::Obj, RunError> {
+        let handler = args.get(1).ok_or(RunError::BadToken)?;
+        if let Some(function) = super::callback_handle(handler) {
+            let boxed = self.call_managed_collection("functionBox", &[Value::Function(function)])?;
+            return object(&boxed).ok_or(RunError::BadToken);
+        }
+        object(handler).ok_or(RunError::BadToken)
     }
 }

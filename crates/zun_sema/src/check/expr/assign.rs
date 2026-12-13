@@ -435,6 +435,9 @@ impl Checker<'_> {
         let mut index = self.check_expr(cx, index);
         let value = self.check_expr(cx, value);
         let value_ty = value.ty;
+        if object.ty == Ty::Array && Self::names_no_element(&index) {
+            index = Self::box_to_any(index);
+        }
         if object.ty == Ty::Array && matches!(index.ty, Ty::Any | Ty::DynamicObject) {
             // A dynamic key follows ToPropertyKey at run time (objects run
             // toString, canonical index strings address elements).
