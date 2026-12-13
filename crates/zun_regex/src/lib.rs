@@ -86,8 +86,8 @@ impl Match {
 
     /// Span of the named group.
     pub fn named(&self, name: &str) -> Option<(usize, usize)> {
-        let (_, i) = self.names.iter().find(|(n, _)| n == name)?;
-        self.group(*i)
+        let mut groups = self.names.iter().filter(|(n, _)| n == name);
+        groups.find_map(|(_, index)| self.group(*index))
     }
 
     /// Number of groups including group 0.

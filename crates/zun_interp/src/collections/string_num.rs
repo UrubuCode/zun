@@ -104,13 +104,19 @@ impl<'a> Interp<'a> {
                         let object = zun_gc::with_current_heap_mut(|heap| {
                             let object = heap.alloc_dynamic();
                             heap.dynamic_set_prototype(object, Some(zun_core::Any::null()));
-                            for (name, value) in named_groups {
-                                let any = match value {
-                                    Some(text) => zun_core::Any::string(heap.intern_string(text)),
-                                    None => zun_core::Any::void(),
-                                };
-                                heap.dynamic_set(object, name, any);
-                            }
+                            let named = named_groups
+                                .into_iter()
+                                .map(|(name, value)| {
+                                    let any = match value {
+                                        Some(text) => {
+                                            zun_core::Any::string(heap.intern_string(text))
+                                        }
+                                        None => zun_core::Any::void(),
+                                    };
+                                    (name, any)
+                                })
+                                .collect();
+                            heap.set_named_groups(object, named);
                             object
                         });
                         call_args.push(Value::Any(zun_core::Any::object(object.addr() as usize)));

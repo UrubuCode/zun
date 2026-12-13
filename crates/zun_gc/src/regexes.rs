@@ -99,9 +99,7 @@ impl Heap {
         } else {
             let object = self.alloc_dynamic();
             self.dynamic_set_prototype(object, Some(zun_core::Any::null()));
-            for (name, value) in named {
-                self.dynamic_set(object, name, value);
-            }
+            self.set_named_groups(object, named);
             zun_core::Any::object(object.addr() as usize)
         };
         self.dynamic_set(array, "groups".to_owned(), groups_any);
@@ -131,9 +129,7 @@ impl Heap {
             } else {
                 let object = self.alloc_dynamic();
                 self.dynamic_set_prototype(object, Some(zun_core::Any::null()));
-                for (name, value) in named_spans {
-                    self.dynamic_set(object, name, value);
-                }
+                self.set_named_groups(object, named_spans);
                 zun_core::Any::object(object.addr() as usize)
             };
             self.dynamic_set(indices, "groups".to_owned(), indices_groups);
@@ -144,6 +140,17 @@ impl Heap {
             );
         }
         array
+    }
+
+    /// Fill a `groups` object. Groups of one name are in alternatives that
+    /// exclude each other: the one that took part gives the value.
+    pub fn set_named_groups(&mut self, object: Obj, named: Vec<(String, zun_core::Any)>) {
+        for (name, value) in named {
+            let absent = value.tag() == zun_core::AnyTag::Void;
+            if !absent || !self.dynamic_has_own(object, &name) {
+                self.dynamic_set(object, name, value);
+            }
+        }
     }
 
     /// The `lastIndex` value as stored: a number, or whatever user code put there.

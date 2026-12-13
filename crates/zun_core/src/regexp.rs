@@ -366,11 +366,15 @@ pub fn expand_substitution(
             '<' if has_named => {
                 if let Some(close) = chars[i + 2..].iter().position(|c| *c == '>') {
                     let name: String = chars[i + 2..i + 2 + close].iter().collect();
-                    if let Some(index) = names
+                    // Of the groups with this name, the one that took part.
+                    let mut named = names
                         .iter()
-                        .position(|n| n.as_deref() == Some(name.as_str()))
+                        .enumerate()
+                        .filter(|(_, n)| n.as_deref() == Some(name.as_str()));
+                    if let Some(text) =
+                        named.find_map(|(index, _)| groups.get(index).copied().flatten())
                     {
-                        out.push_str(groups.get(index).copied().flatten().unwrap_or(""));
+                        out.push_str(text);
                     }
                     i += close + 3;
                 } else {

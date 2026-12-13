@@ -123,9 +123,14 @@ impl Parser {
         if depth > MAX_DEPTH {
             return Err(self.err("pattern nested too deeply"));
         }
+        // A name may be declared again in another alternative, since the two
+        // groups cannot both take part in a match; not twice in one.
+        let outer = self.name_set.clone();
         let mut alts = vec![self.alternative(depth)?];
         while self.eat('|') {
+            let seen = std::mem::replace(&mut self.name_set, outer.clone());
             alts.push(self.alternative(depth)?);
+            self.name_set.extend(seen);
         }
         Ok(if alts.len() == 1 {
             alts.pop().unwrap()
@@ -425,9 +430,18 @@ impl Parser {
                     return Err(self.err("invalid named reference"));
                 }
                 let name = self.group_name()?;
-                match self.scanned_names.iter().find(|(n, _)| *n == name) {
-                    Some((_, idx)) => (RegexNode::BackRef(*idx), true),
-                    None => return Err(self.err("reference to undefined group name")),
+                // A reference to a group that took no part matches nothing, so
+                // one to each group of the name is one to the group that did.
+                let mut groups: Vec<RegexNode> = self
+                    .scanned_names
+                    .iter()
+                    .filter(|(n, _)| *n == name)
+                    .map(|(_, index)| RegexNode::BackRef(*index))
+                    .collect();
+                match groups.len() {
+                    0 => return Err(self.err("reference to undefined group name")),
+                    1 => (groups.remove(0), true),
+                    _ => (RegexNode::Seq(groups), true),
                 }
             }
             _ => (RegexNode::Char(self.char_escape(false)?), true),
