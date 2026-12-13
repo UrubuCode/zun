@@ -202,6 +202,17 @@ impl Checker<'_> {
         expr: &ast::Expr,
     ) -> hir::Expr {
         let before = self.diagnostics.len();
+        // The methods of a buffer and its views have fixed typed forms, none of
+        // which takes a spread: the call is made by value.
+        if let ast::Expr::MethodCall { receiver, .. } = expr {
+            let ty = self.check_expr(cx, receiver).ty;
+            self.diagnostics.truncate(before);
+            if matches!(ty, Ty::Buffer | Ty::BufferView(_)) {
+                if let Some(call) = self.spread_by_value(cx, expr) {
+                    return call;
+                }
+            }
+        }
         let typed = match expr {
             ast::Expr::Call { .. } => self.check_call(cx, expr),
             ast::Expr::MethodCall { .. } => self.check_method_call(cx, expr),
