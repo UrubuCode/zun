@@ -1305,7 +1305,21 @@ impl Interp<'_> {
                                     &stack[start..],
                                 ) {
                                     stack.truncate(start);
-                                    push(stack, result?);
+                                    match result {
+                                        Ok(value) => push(stack, value),
+                                        // What the extension throws is caught
+                                        // like any other exception.
+                                        Err(RunError::Thrown(exception)) => {
+                                            let at = next - size;
+                                            if !self.route_exception(&body, stack, pc, at, &exception) {
+                                                return Err(RunError::Thrown(exception));
+                                            }
+                                        }
+                                        Err(RunError::Native(message)) => {
+                                            throw_native!(self, body, stack, pc, next - size, message)
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
                                     continue;
                                 }
                             }

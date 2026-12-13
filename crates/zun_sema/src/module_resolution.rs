@@ -64,6 +64,10 @@ impl<'a> Checker<'a> {
                         } else if binding.is_default && import.module == "extended-string" {
                             let local = self.text(&binding.local).to_string();
                             self.type_aliases.insert(local, super::hir::Ty::String);
+                        } else if !binding.is_default {
+                            let local = self.text(&binding.local).to_string();
+                            let imported = self.text(&binding.imported).to_string();
+                            self.named_externals.insert(local, (import.module.clone(), imported));
                         }
                     }
                     continue;

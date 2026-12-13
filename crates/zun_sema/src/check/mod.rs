@@ -262,20 +262,18 @@ fn check_once(
     let program = hoisted.as_ref().unwrap_or(program);
     let mut external_by_name: HashMap<String, ExternalFunction> = HashMap::new();
     let mut external_by_module_name: HashMap<(String, String), ExternalFunction> = HashMap::new();
+    let mut ambiguous_externals: HashMap<String, (String, String)> = HashMap::new();
     for function in external_functions {
         external_by_module_name.insert(
             (function.module.clone(), function.name.clone()),
             function.clone(),
         );
+        // Two modules may register one name: `fs.close`, `net.close`. Only a use
+        // that says neither the module nor an import of it cannot be resolved.
         if let Some(previous) = external_by_name.get(&function.name) {
             if previous.module != function.module {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "external symbol `{}` is ambiguous between `{}` and `{}`",
-                        function.name, previous.module, function.module
-                    ))
-                    .with_code("SEM0001"),
-                );
+                let modules = (previous.module.clone(), function.module.clone());
+                ambiguous_externals.entry(function.name.clone()).or_insert(modules);
                 continue;
             }
         }
@@ -325,6 +323,8 @@ fn check_once(
         core_namespaces: HashMap::new(),
         external_functions: external_by_name,
         external_namespace_functions: external_by_module_name,
+        ambiguous_externals,
+        named_externals: HashMap::new(),
         type_aliases: HashMap::new(),
         closures: Vec::new(),
         realm_globals: crate::realm::registry().into_iter().collect(),
@@ -1015,6 +1015,11 @@ struct Checker<'a> {
     external_functions: HashMap<String, ExternalFunction>,
     /// Export signatures indexed by module and name for namespace imports.
     external_namespace_functions: HashMap<(String, String), ExternalFunction>,
+    /// Extension functions two modules register, with two of the modules.
+    ambiguous_externals: HashMap<String, (String, String)>,
+    /// `import { name as local } from "module"` of an extension: the local name
+    /// to the module and the name in it.
+    named_externals: HashMap<String, (String, String)>,
     /// Imported default type bindings over the frozen runtime floor.
     type_aliases: HashMap<String, Ty>,
     closures: Vec<hir::ClosureFunction>,

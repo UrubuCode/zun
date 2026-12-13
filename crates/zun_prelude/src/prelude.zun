@@ -240,6 +240,11 @@ function __zunDateCall(): any {
 
 // `new` on a class whose base refuses construction (`class B extends BigInt {}`,
 // `class S extends Symbol {}`): the implicit `super(...)` throws.
+// A call of a member an extension module does not have.
+function __zunNotCallable(name: string): any {
+    throw new TypeError(name + " is not a function");
+}
+
 function __zunNotConstructor(name: string): any {
     throw new TypeError(name + " is not a constructor");
 }

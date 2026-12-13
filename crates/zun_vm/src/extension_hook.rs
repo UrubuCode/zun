@@ -376,4 +376,61 @@ mod tests {
             "got {result:?}"
         );
     }
+
+    /// Run a TypeScript program, prelude included, against `demo` and, with the
+    /// same names, `other`; the printed lines.
+    fn run_program(source: &str) -> Vec<String> {
+        let external = |module: &str, name: &str, params, return_ty| zun_sema::check::ExternalFunction {
+            module: module.into(),
+            name: name.into(),
+            params,
+            return_ty,
+        };
+        let i64_ty = zun_sema::Ty::Int(zun_sema::hir::IntKind::I64);
+        let externals = [
+            external("demo", "echoLen", vec![zun_sema::Ty::String], i64_ty),
+            external("demo", "boom", vec![], zun_sema::Ty::String),
+            external("other", "boom", vec![], zun_sema::Ty::String),
+        ];
+        let bytes = zun_compiler::compile_with_oxc_and_externals(source, true, &externals)
+            .expect("compiles")
+            .write();
+        let mut output = zun_interp::CaptureOutput::default();
+        let hook = ExtensionCallHook::new(registry());
+        crate::execute_with_extensions(&bytes, &mut output, &hook).expect("runs");
+        output.lines
+    }
+
+    #[test]
+    fn a_failing_call_is_caught_by_the_program() {
+        let lines = run_program(
+            r#"import * as demo from "demo";
+            function f(): string { try { demo.boom(); return "no"; } catch (e: any) { return "caught " + String(e); } finally { console.log("finally"); } }
+            console.log(f());
+            try { demo.boom(); } catch (e: any) { console.log("top " + String(e)); }"#,
+        );
+        assert_eq!(lines, ["finally", "caught ENOENT: boom", "top ENOENT: boom"]);
+    }
+
+    #[test]
+    fn two_modules_may_register_one_name() {
+        let lines = run_program(
+            r#"import { echoLen as size, boom, absent } from "demo";
+            try { absent(); } catch (e: any) { console.log(e.name, e.message); }
+            console.log(Number(size("four")));
+            try { boom(); } catch (e: any) { console.log(String(e)); }"#,
+        );
+        assert_eq!(lines, ["TypeError absent is not a function", "4", "ENOENT: boom"]);
+    }
+
+    #[test]
+    fn a_member_the_module_lacks_is_a_type_error() {
+        let lines = run_program(
+            r#"import * as demo from "demo";
+            try { (demo as any).nope(1); } catch (e: any) { console.log("any", e.name); }
+            try { demo.nope(1); } catch (e: any) { console.log(e.name, e.message); }
+            console.log(Number(demo.echoLen("ab")));"#,
+        );
+        assert_eq!(lines[1..], ["TypeError demo.nope is not a function", "2"]);
+    }
 }

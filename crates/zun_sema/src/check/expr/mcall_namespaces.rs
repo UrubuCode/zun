@@ -574,6 +574,20 @@ impl Checker<'_> {
                     span,
                 });
             }
+            // The namespace is there and the member is not: a TypeError when
+            // the call runs, as for a member of any other object.
+            let known = self.external_namespace_functions.keys().any(|(owner, _)| *owner == module);
+            if let Some(&helper) = self.by_name.get("__zunNotCallable").filter(|_| known) {
+                let label = format!("{class_name}.{}", self.text(method));
+                return Some(hir::Expr {
+                    kind: hir::ExprKind::Call {
+                        func: helper,
+                        args: vec![Self::string_literal(label, span)],
+                    },
+                    ty: Ty::Any,
+                    span,
+                });
+            }
         }
         None
     }

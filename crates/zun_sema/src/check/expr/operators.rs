@@ -31,9 +31,22 @@ impl Checker<'_> {
             unreachable!()
         };
         let mut checked = self.check_expr(cx, specifier);
+        // Any expression may name the module; it is converted to a string.
         if !checked.ty.is_error() && checked.ty != Ty::String {
-            self.error(checked.span, "import() specifier must be a string");
-            checked = self.poison(span);
+            checked = match self.by_name.get("__coerceString") {
+                Some(&func) => hir::Expr {
+                    kind: hir::ExprKind::Call {
+                        func,
+                        args: vec![Self::box_to_any(checked)],
+                    },
+                    ty: Ty::String,
+                    span,
+                },
+                None => {
+                    self.error(checked.span, "import() specifier must be a string");
+                    self.poison(span)
+                }
+            };
         }
         // v1 types every dynamic import as `Promise<any>`; the resolved
         // namespace is an opt-in DynamicObject accessed dynamically.

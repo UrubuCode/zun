@@ -106,7 +106,31 @@ impl Interp<'_> {
             Value::Str(specifier) => specifier,
             _ => return Err(RunError::BadToken),
         };
-        push(stack, namespace::zun_dynamic_import(self.loader, &specifier)?);
+        let promise = namespace::zun_dynamic_import(self.loader, &specifier)?;
+        // The heap only marks the promise: what waits for it is told here.
+        let Value::Object(object) = promise else {
+            return Err(RunError::BadToken);
+        };
+        if zun_gc::with_current_heap(|heap| heap.promise_error(object).is_some()) {
+            let message = format!("Cannot find module '{specifier}'");
+            let error = self.make_error_value("Error", &message);
+            let rejected = zun_gc::with_current_heap_mut(|heap| heap.alloc_promise());
+            if let Some(Value::Object(error)) = error {
+                zun_gc::with_current_heap_mut(|heap| {
+                    let code = zun_core::Any::string(heap.intern_string("ERR_MODULE_NOT_FOUND"));
+                    heap.ensure_instance_bag(error);
+                    heap.dynamic_set(error, "code".to_owned(), code);
+                });
+                let reason = zun_core::Any::object(error.addr() as usize);
+                self.settle_promise_reject_value(rejected, reason, message);
+            } else {
+                // A module compiled without the prelude has no `Error`.
+                self.settle_promise_reject(rejected, message);
+            }
+            push(stack, Value::Object(rejected));
+            return Ok(ArmFlow::Next);
+        }
+        push(stack, promise);
         Ok(ArmFlow::Next)
     }
 }

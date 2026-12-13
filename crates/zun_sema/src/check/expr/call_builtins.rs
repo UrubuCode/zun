@@ -549,7 +549,38 @@ impl Checker<'_> {
             });
         }
 
-        if let Some(external) = self.external_functions.get(name).cloned() {
+        let external = match self.named_externals.get(name) {
+            Some(imported) => {
+                let found = self.external_namespace_functions.get(imported).cloned();
+                let known = self
+                    .external_namespace_functions
+                    .keys()
+                    .any(|(owner, _)| *owner == imported.0);
+                if let (None, true, Some(&helper)) =
+                    (&found, known, self.by_name.get("__zunNotCallable"))
+                {
+                    return Some(hir::Expr {
+                        kind: hir::ExprKind::Call {
+                            func: helper,
+                            args: vec![Self::string_literal(name.to_string(), span)],
+                        },
+                        ty: Ty::Any,
+                        span,
+                    });
+                }
+                found
+            }
+            None => {
+                if let Some((first, second)) = self.ambiguous_externals.get(name) {
+                    let message =
+                        format!("external symbol `{name}` is ambiguous between `{first}` and `{second}`");
+                    self.error(callee.span, message);
+                    return Some(self.poison(span));
+                }
+                self.external_functions.get(name).cloned()
+            }
+        };
+        if let Some(external) = external {
             if args.len() != external.params.len() {
                 self.error(
                     span,
