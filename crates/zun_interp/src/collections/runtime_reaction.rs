@@ -210,7 +210,11 @@ impl<'a> Interp<'a> {
                     Err(RunError::Thrown(thrown)) => Err(thrown),
                     Err(other) => return Err(other),
                 };
-                self.async_step(generator, target.get(), input)?;
+                let result = self.bridge_pid(target.get());
+                self.async_state.resumed.push(result);
+                let outcome = self.async_step(generator, target.get(), input);
+                self.async_state.resumed.pop();
+                outcome?;
             }
             ReactionKind::ThenableJob { thenable, then } => {
                 if matches!(then, Value::Void) {

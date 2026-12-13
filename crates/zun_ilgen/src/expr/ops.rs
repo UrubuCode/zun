@@ -2,8 +2,12 @@ use super::*;
 
 impl<'a, 'b> FnLowerer<'a, 'b> {
     /// An await: suspends like a yield inside async bodies, else a plain await.
-    pub(super) fn lower_await(&mut self, operand: &hir::Expr) {
+    pub(super) fn lower_await(&mut self, operand: &hir::Expr, span: Span) {
         self.expr(operand);
+        // A stack names the place of the `await`, not of what it waits for.
+        if !span.is_empty() {
+            self.points.push((self.code.len() as u32, span));
+        }
         if self.is_async {
             // Inside an `async` body an await suspends like a yield: the
             // coroutine driver parks the frame on the awaited value and

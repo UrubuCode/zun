@@ -11,7 +11,7 @@ impl Checker<'_> {
         };
         let checked = self.check_expr(cx, operand);
         // `await` accepts any value: a non-Promise resumes on the next tick.
-        let span = checked.span;
+        let span = expr.span();
         hir::Expr {
             kind: hir::ExprKind::Await {
                 operand: Box::new(checked),

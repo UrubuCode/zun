@@ -1,5 +1,6 @@
 //! The frame lines of `Error.stack`, and where in the program a frame is.
 
+use crate::state::{CombinatorKind, ReactionKind};
 use crate::{Interp, RunError, Value};
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -16,6 +17,11 @@ pub fn set_script_path(path: impl Into<String>) {
 
 /// How many frames a stack has at most, as `Error.stackTraceLimit` in Node.
 const STACK_FRAMES: usize = 10;
+
+/// The `await` a suspended frame stopped at: it resumes after it.
+fn awaiting_pc(pc: usize) -> u32 {
+    pc.saturating_sub(1) as u32
+}
 
 fn script_path() -> String {
     let path = SCRIPT_PATH.read().ok().and_then(|slot| slot.clone());
@@ -105,31 +111,87 @@ impl Interp<'_> {
                 })
                 .collect()
         } else {
-            let path = script_path();
-            frames
-                .filter_map(|frame| {
-                    let rid = frame.method_rid;
-                    if self.is_generated_method(rid) {
-                        return Some("    at eval (<anonymous>)".to_string());
-                    }
-                    let name = self.method_name(rid);
-                    let of_module = name == "<main>";
-                    if !of_module && !index.spans.contains_key(&rid) {
-                        return None;
-                    }
-                    let (line, column) = index.position(rid, frame.pc)?;
-                    Some(match self.frame_name(rid, name) {
-                        Some(name) => format!("    at {name} ({path}:{line}:{column})"),
-                        None if of_module => {
-                            format!("    at <anonymous> ({path}:{line}:{column})")
-                        }
-                        None => format!("    at {path}:{line}:{column}"),
-                    })
-                })
+            let mut lines: Vec<String> = frames
+                .filter_map(|frame| self.frame_line(frame.method_rid, frame.pc, ""))
                 .take(STACK_FRAMES)
-                .collect()
+                .collect();
+            self.push_awaiting_frames(&mut lines);
+            lines
         };
         lines.join("\n")
+    }
+
+    /// The line of one frame, `None` for code the program did not write.
+    fn frame_line(&self, rid: u32, pc: u32, mark: &str) -> Option<String> {
+        if self.is_generated_method(rid) {
+            return Some("    at eval (<anonymous>)".to_string());
+        }
+        let index = self.source_index();
+        let name = self.method_name(rid);
+        let of_module = name == "<main>";
+        if !of_module && !index.spans.contains_key(&rid) {
+            return None;
+        }
+        let (line, column) = index.position(rid, pc)?;
+        let path = script_path();
+        Some(match self.frame_name(rid, name) {
+            Some(name) => format!("    at {mark}{name} ({path}:{line}:{column})"),
+            None if of_module && mark.is_empty() => {
+                format!("    at <anonymous> ({path}:{line}:{column})")
+            }
+            None => format!("    at {mark}{path}:{line}:{column}"),
+        })
+    }
+
+    /// `at async f`: the functions that await the one being resumed, each found
+    /// through the only reaction its callee's promise has.
+    fn push_awaiting_frames(&self, lines: &mut Vec<String>) {
+        let state = &self.async_state;
+        let mut next = state.resumed.last().copied();
+        // Functions of the prelude have no line, so the hops are bounded apart.
+        for _ in 0..STACK_FRAMES * 8 {
+            let Some(waiter) = next.filter(|_| lines.len() < STACK_FRAMES) else {
+                return;
+            };
+            let Some(waiter) = state.promises.sole_waiter(waiter) else {
+                return;
+            };
+            if let Some(parked) = state.parked.get(&waiter) {
+                let frame = &parked.frame;
+                lines.extend(self.frame_line(frame.method_rid, awaiting_pc(frame.pc), "async "));
+                return;
+            }
+            let Some(reaction) = state.reactions.get(&waiter) else {
+                return;
+            };
+            let target = match &reaction.kind {
+                ReactionKind::AsyncStep { generator } => {
+                    let at = crate::collections::object(generator).and_then(|generator| {
+                        zun_gc::with_current_heap(|heap| {
+                            let frame = heap.generator_state(generator)?.frame.as_ref()?;
+                            Some((frame.method_rid, awaiting_pc(frame.pc)))
+                        })
+                    });
+                    lines.extend(at.and_then(|(rid, pc)| self.frame_line(rid, pc, "async ")));
+                    &reaction.target
+                }
+                ReactionKind::Combinator { aggregate, index } => {
+                    let Some(aggregate) = state.aggregates.get(*aggregate) else {
+                        return;
+                    };
+                    let name = match aggregate.kind {
+                        CombinatorKind::All => "all",
+                        CombinatorKind::AllSettled => "allSettled",
+                        CombinatorKind::Any => "any",
+                        CombinatorKind::Race => return,
+                    };
+                    lines.push(format!("    at async Promise.{name} (index {index})"));
+                    &aggregate.target
+                }
+                _ => return,
+            };
+            next = crate::collections::object(target).and_then(|target| self.bridged_pid(target));
+        }
     }
 
     fn method_name(&self, rid: u32) -> &str {

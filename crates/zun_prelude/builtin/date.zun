@@ -21,22 +21,22 @@
 import { date, time } from "zun:core";
 
 class Date {
-    t: number = 0;
+    #t: number = 0;
 
     // `new Date()` (now), `new Date(number | string | Date)`, and
     // `new Date(year, month, ...)` (local time, years 0-99 mean 19xx).
     constructor(...args: any[]) {
         const n: number = args.length as number;
         if (n == 0) {
-            this.t = time.nowMillis() as number;
+            this.#t = time.nowMillis() as number;
         } else if (n == 1) {
             const v: any = args[0];
             if (v instanceof Date) {
-                this.t = (v as Date).t;
+                this.#t = (v as Date).#t;
             } else if (typeof v === "string") {
-                this.t = date.parseDate(v as string);
+                this.#t = date.parseDate(v as string);
             } else {
-                this.t = date.clip(Number(v));
+                this.#t = date.clip(Number(v));
             }
         } else {
             const y: number = Number(args[0]);
@@ -46,65 +46,65 @@ class Date {
             const mi: number = n > 4 ? Number(args[4]) : 0;
             const s: number = n > 5 ? Number(args[5]) : 0;
             const ms: number = n > 6 ? Number(args[6]) : 0;
-            this.t = date.utcFromLocal(date.makeUtc(y, mo, d, h, mi, s, ms, true));
+            this.#t = date.utcFromLocal(date.makeUtc(y, mo, d, h, mi, s, ms, true));
         }
     }
 
     setMillis(value: number): Date {
-        this.t = date.clip(value);
+        this.#t = date.clip(value);
         return this;
     }
 
-    isValid(): boolean { return date.valid(this.t); }
-    isBefore(other: Date): boolean { return this.t < other.t; }
-    isAfter(other: Date): boolean { return this.t > other.t; }
-    isEqual(other: Date): boolean { return this.t == other.t; }
+    isValid(): boolean { return date.valid(this.#t); }
+    isBefore(other: Date): boolean { return this.#t < other.#t; }
+    isAfter(other: Date): boolean { return this.#t > other.#t; }
+    isEqual(other: Date): boolean { return this.#t == other.#t; }
 
-    getTime(): number { return this.t; }
-    valueOf(): number { return this.t; }
+    getTime(): number { return this.#t; }
+    valueOf(): number { return this.#t; }
     setTime(...a: any[]): number {
-        this.t = date.clip(a.length > 0 ? Number(a[0]) : NaN);
-        return this.t;
+        this.#t = date.clip(a.length > 0 ? Number(a[0]) : NaN);
+        return this.#t;
     }
 
     // Calendar accessors (1-based month, ISO weekday); the date must be valid.
-    utcYear(): i32 { return date.field(this.t, 0) as i32; }
-    utcMonth(): i32 { return (date.field(this.t, 1) + 1) as i32; }
-    utcDay(): i32 { return date.field(this.t, 2) as i32; }
-    utcHour(): i32 { return date.field(this.t, 3) as i32; }
-    utcMinute(): i32 { return date.field(this.t, 4) as i32; }
-    utcSecond(): i32 { return date.field(this.t, 5) as i32; }
-    utcMillisecond(): i32 { return date.field(this.t, 6) as i32; }
+    utcYear(): i32 { return date.field(this.#t, 0) as i32; }
+    utcMonth(): i32 { return (date.field(this.#t, 1) + 1) as i32; }
+    utcDay(): i32 { return date.field(this.#t, 2) as i32; }
+    utcHour(): i32 { return date.field(this.#t, 3) as i32; }
+    utcMinute(): i32 { return date.field(this.#t, 4) as i32; }
+    utcSecond(): i32 { return date.field(this.#t, 5) as i32; }
+    utcMillisecond(): i32 { return date.field(this.#t, 6) as i32; }
     utcWeekday(): i32 {
-        const w: i32 = date.field(this.t, 7) as i32;
+        const w: i32 = date.field(this.#t, 7) as i32;
         if (w == 0) { return 7; }
         return w;
     }
-    utcDayOfYear(): i32 { return date.dayOfYear(this.t as i64); }
+    utcDayOfYear(): i32 { return date.dayOfYear(this.#t as i64); }
     isoDate(): string { return this.toISOString().slice(0, 10); }
     isoDateTime(): string { return this.toISOString(); }
 
-    getUTCFullYear(): number { return date.field(this.t, 0); }
-    getUTCMonth(): number { return date.field(this.t, 1); }
-    getUTCDate(): number { return date.field(this.t, 2); }
-    getUTCHours(): number { return date.field(this.t, 3); }
-    getUTCMinutes(): number { return date.field(this.t, 4); }
-    getUTCSeconds(): number { return date.field(this.t, 5); }
-    getUTCMilliseconds(): number { return date.field(this.t, 6); }
-    getUTCDay(): number { return date.field(this.t, 7); }
+    getUTCFullYear(): number { return date.field(this.#t, 0); }
+    getUTCMonth(): number { return date.field(this.#t, 1); }
+    getUTCDate(): number { return date.field(this.#t, 2); }
+    getUTCHours(): number { return date.field(this.#t, 3); }
+    getUTCMinutes(): number { return date.field(this.#t, 4); }
+    getUTCSeconds(): number { return date.field(this.#t, 5); }
+    getUTCMilliseconds(): number { return date.field(this.#t, 6); }
+    getUTCDay(): number { return date.field(this.#t, 7); }
     getUTCWeekday(): i32 { return this.utcWeekday(); }
     getUTCDayOfYear(): i32 { return this.utcDayOfYear(); }
 
-    getTimezoneOffset(): number { return date.tzOffset(this.t); }
+    getTimezoneOffset(): number { return date.tzOffset(this.#t); }
 
-    getFullYear(): number { return date.field(date.localTime(this.t), 0); }
-    getMonth(): number { return date.field(date.localTime(this.t), 1); }
-    getDate(): number { return date.field(date.localTime(this.t), 2); }
-    getDay(): number { return date.field(date.localTime(this.t), 7); }
-    getHours(): number { return date.field(date.localTime(this.t), 3); }
-    getMinutes(): number { return date.field(date.localTime(this.t), 4); }
-    getSeconds(): number { return date.field(date.localTime(this.t), 5); }
-    getMilliseconds(): number { return date.field(date.localTime(this.t), 6); }
+    getFullYear(): number { return date.field(date.localTime(this.#t), 0); }
+    getMonth(): number { return date.field(date.localTime(this.#t), 1); }
+    getDate(): number { return date.field(date.localTime(this.#t), 2); }
+    getDay(): number { return date.field(date.localTime(this.#t), 7); }
+    getHours(): number { return date.field(date.localTime(this.#t), 3); }
+    getMinutes(): number { return date.field(date.localTime(this.#t), 4); }
+    getSeconds(): number { return date.field(date.localTime(this.#t), 5); }
+    getMilliseconds(): number { return date.field(date.localTime(this.#t), 6); }
 
     // Shared setter core: replace up to `max` fields starting at field `start`
     // (0 year, 1 month, 2 date, 3 hours, 4 minutes, 5 seconds, 6 ms) with the
@@ -125,12 +125,12 @@ class Date {
         const v2: number = n > 2 ? Number(a[2]) : 0;
         const v3: number = n > 3 ? Number(a[3]) : 0;
         if (local) {
-            const r: number = date.setFields(date.localTime(this.t), start, n, v0, v1, v2, v3);
-            this.t = date.utcFromLocal(r);
+            const r: number = date.setFields(date.localTime(this.#t), start, n, v0, v1, v2, v3);
+            this.#t = date.utcFromLocal(r);
         } else {
-            this.t = date.setFields(this.t, start, n, v0, v1, v2, v3);
+            this.#t = date.setFields(this.#t, start, n, v0, v1, v2, v3);
         }
-        return this.t;
+        return this.#t;
     }
 
     setUTCFullYear(...a: any[]): number { return this.applyFields(0, 3, a, false); }
@@ -150,50 +150,50 @@ class Date {
     setMilliseconds(...a: any[]): number { return this.applyFields(6, 1, a, true); }
 
     toLocaleString(locale: string = ""): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.dateToLocaleString(this.t, locale);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.dateToLocaleString(this.#t, locale);
     }
     toLocaleDateString(locale: string = ""): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.dateToLocaleDateString(this.t, locale);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.dateToLocaleDateString(this.#t, locale);
     }
     toLocaleTimeString(locale: string = ""): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.dateToLocaleTimeString(this.t, locale);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.dateToLocaleTimeString(this.#t, locale);
     }
 
     toISOString(): string {
-        if (!date.valid(this.t)) {
+        if (!date.valid(this.#t)) {
             throw new RangeError("Invalid time value");
         }
-        return date.isoString(this.t);
+        return date.isoString(this.#t);
     }
     toJSON(): any {
-        if (!date.valid(this.t)) { return null; }
-        return date.isoString(this.t);
+        if (!date.valid(this.#t)) { return null; }
+        return date.isoString(this.#t);
     }
     toUTCString(): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.utcString(this.t);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.utcString(this.#t);
     }
     toString(): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.dateString(this.t, 0);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.dateString(this.#t, 0);
     }
     toDateString(): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.dateString(this.t, 1);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.dateString(this.#t, 1);
     }
     toTimeString(): string {
-        if (!date.valid(this.t)) { return "Invalid Date"; }
-        return date.dateString(this.t, 2);
+        if (!date.valid(this.#t)) { return "Invalid Date"; }
+        return date.dateString(this.#t, 2);
     }
 
     // The "number" hint yields the time value; "string" and "default" yield
     // the string form (so `date + ""` concatenates and `date - 0` subtracts).
     [Symbol.toPrimitive](hint: any): any {
         if (hint === "number") {
-            return this.t;
+            return this.#t;
         }
         if (hint === "string" || hint === "default") {
             // OrdinaryToPrimitive calls the receiver's *inherited* `toString`,

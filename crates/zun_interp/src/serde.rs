@@ -1034,6 +1034,8 @@ impl Interp<'_> {
     fn instance_serialized_fields(&self, type_rid: u32) -> Result<Vec<(usize, u8)>, RunError> {
         // A `TypeDef`'s field range already includes the inherited fields (base
         // first), so only the concrete type is walked.
+        // A date is its private time value.
+        let is_date = self.class_chain_has_name(type_rid, "Date");
         let mut out = Vec::new();
         for type_rid in [type_rid] {
             let (field_start, field_end) = {
@@ -1052,7 +1054,7 @@ impl Interp<'_> {
                     .field_defs
                     .get(field_rid as usize - 1)
                     .ok_or(RunError::BadToken)?;
-                if field.is_static || field.is_private {
+                if field.is_static || (field.is_private && !is_date) {
                     continue;
                 }
                 let layout = self.types.get_field(field_rid).ok_or(RunError::BadToken)?;

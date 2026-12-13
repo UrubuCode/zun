@@ -44,7 +44,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             } => self.lower_capture_store(environment_slot, mode, value),
             ExprKind::Sequence { effect, value } => self.lower_sequence(effect, value),
             ExprKind::Assign { slot, value } => self.lower_assign(slot, value),
-            ExprKind::Await { operand } => self.lower_await(operand),
+            ExprKind::Await { operand } => self.lower_await(operand, e.span),
             ExprKind::ImportDynamic { specifier } => {
                 self.expr(specifier);
                 self.emit(Instruction::simple(Opcode::ImportDynamic));

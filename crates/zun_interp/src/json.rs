@@ -550,11 +550,20 @@ impl Interp<'_> {
                 if let Some(next) = as_obj(&value) {
                     ctx.slot_set(slot, next);
                 }
-            } else if !zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj)) {
-                // A typed class instance (e.g. `Date`) with a `toJSON` method.
+            } else if zun_gc::with_current_heap(|heap| {
+                !heap.is_dynamic_object(obj) || heap.is_instance_bag(obj)
+            }) {
+                // A typed class instance (e.g. `Date`) with a `toJSON` method,
+                // whatever properties the program has added to it.
                 if let Some(rid) = self.instance_method_rid(obj, "toJSON") {
                     let this = Value::Object(ctx.slot_get(slot));
-                    value = self.call(rid, vec![this], None)?;
+                    let offset = self.module.tables.method_defs.get(rid as usize - 1);
+                    let params = offset
+                        .and_then(|method| crate::read_body(&self.module.code, method.body_offset).ok())
+                        .map_or(1, |body| usize::from(body.param_count));
+                    let mut args = vec![this, key_value.clone()];
+                    args.truncate(params.max(1));
+                    value = self.call(rid, args, None)?;
                     value = match value {
                         Value::Any(any) => {
                             zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))

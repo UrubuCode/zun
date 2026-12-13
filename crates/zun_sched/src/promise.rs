@@ -144,6 +144,14 @@ impl PromiseTable {
         }
     }
 
+    /// The continuation waiting on a pending promise, when nothing else does.
+    pub fn sole_waiter(&self, id: PromiseId) -> Option<ContinuationId> {
+        match self.cell(id).waiters.as_slice() {
+            [Waiter::Continuation(waiter)] => Some(*waiter),
+            _ => None,
+        }
+    }
+
     /// Makes one promise settle however another does.
     ///
     /// Adoption is not a separate mechanism: the adopting promise becomes an

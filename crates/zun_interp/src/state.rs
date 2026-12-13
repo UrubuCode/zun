@@ -151,6 +151,9 @@ pub(super) struct AsyncState {
     /// Monotonic allocator for timer [`TaskId`]s, which double as the numeric
     /// handles `setTimeout`/`setInterval`/`setImmediate` return.
     pub(super) next_task: u32,
+    /// The result promises of the `async` functions being resumed, innermost
+    /// last: what a stack follows to the functions that await them.
+    pub(super) resumed: Vec<PromiseId>,
     /// `asyncContext`: one value the program sets, carried by every reaction
     /// from where it was registered to where it runs.
     pub(super) context: ContextValue,
@@ -644,7 +647,7 @@ impl<'a> Interp<'a> {
 
     /// The scheduler id bridged to `promise`, if this very promise (not a dead
     /// one that once lived at its address) was bridged.
-    fn bridged_pid(&self, promise: Obj) -> Option<PromiseId> {
+    pub(super) fn bridged_pid(&self, promise: Obj) -> Option<PromiseId> {
         self.async_state
             .pid_by_obj
             .get(&(promise.addr() as usize))
