@@ -292,6 +292,12 @@ fn check_once(
         member_value_reads: std::cell::RefCell::new(None),
         global_stores: HashMap::new(),
         inferred_globals: HashMap::new(),
+        assigned_names: assigned_names(
+            &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())],
+        ),
+        sloppy_source: source.contains("function __zun_eval(")
+            && !source.contains("'use strict'")
+            && !source.contains("\"use strict\""),
         relinks_prototypes: {
             let own = &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())];
             ["setPrototypeOf", "__proto__", "inherits("].iter().any(|word| own.contains(word))
@@ -925,6 +931,12 @@ struct Checker<'a> {
     /// Whether the program may change a prototype link at run time, so that an
     /// instance has members its class does not declare.
     relinks_prototypes: bool,
+    /// Whether this is a body compiled from a string (`new Function`) that does
+    /// not say `"use strict"`.
+    sloppy_source: bool,
+    /// The names the program's own text assigns to (`performance = undefined`).
+    /// Read from the text, so a name may be here for a `let` or a parameter.
+    assigned_names: HashSet<String>,
     /// Prelude functions the program redeclares, as a function or a variable.
     /// Inside the prelude the name is still its own function.
     hidden_prelude_functions: HashMap<String, u32>,
@@ -1680,4 +1692,36 @@ fn assigned_member_names(source: &str) -> std::collections::HashSet<String> {
 pub(in crate::check) enum Literal {
     Num(f64),
     Bool(bool),
+}
+
+/// The identifiers `source` seems to assign to with a plain `=` (see [`Checker::assigned_names`]).
+fn assigned_names(source: &str) -> HashSet<String> {
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    let bytes = source.as_bytes();
+    let mut names = HashSet::new();
+    for (at, _) in source.match_indices('=') {
+        if matches!(bytes.get(at + 1), Some(b'=' | b'>')) {
+            continue;
+        }
+        let mut head = source[..at].trim_end();
+        // `(name as any) = value`
+        if let Some(cast) = head.strip_suffix(')').and_then(|head| head.rsplit_once('(')) {
+            if let Some((name, _)) = cast.1.split_once(" as ") {
+                head = &source[..cast.0.len() + 1 + name.trim_end().len()];
+            }
+        }
+        let head = head.as_bytes();
+        let start = head.iter().rposition(|&byte| !is_word(byte)).map_or(0, |last| last + 1);
+        // What comes before tells an assignment from a declaration
+        // (`let name =`), a type (`let x: name =`) and a member.
+        let gap = head[..start].iter().rposition(|byte| !byte.is_ascii_whitespace());
+        let starts_expression = gap.map_or(true, |last| {
+            matches!(head[last], b';' | b'{' | b'}' | b'(' | b')' | b',' | b'=' | b'>' | b'/')
+                || head[last + 1..start].contains(&b'\n')
+        });
+        if start < head.len() && starts_expression && !head[start].is_ascii_digit() {
+            names.insert(source[start..head.len()].to_string());
+        }
+    }
+    names
 }

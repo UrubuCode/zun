@@ -25,14 +25,20 @@ const BUILTIN_CTORS: &[&str] = &[
     "Function",
 ];
 
+/// Where the scope of the module keeps the built-in constructor `name`, which
+/// the program cannot reach: `globalThis.Map` may be replaced.
+pub(super) fn intrinsic_key(name: &str) -> String {
+    format!("\0intrinsic {name}")
+}
+
 impl<'a> Interp<'a> {
     /// The realm global name of the built-in constructor descriptor `token`
     /// among [`BUILTIN_CTORS`], if it is one of them.
     pub(crate) fn builtin_ctor_global_name(token: u32) -> Option<&'static str> {
         zun_gc::with_current_heap_mut(|heap| {
-            let global = heap.global_object();
+            let scope = heap.module_scope();
             BUILTIN_CTORS.iter().copied().find(|name| {
-                heap.dynamic_get(global, name).and_then(|any| any.as_class_descriptor())
+                heap.dynamic_get(scope, &intrinsic_key(name)).and_then(|any| any.as_class_descriptor())
                     == Some(token)
             })
         })

@@ -683,6 +683,11 @@ impl<'a> Interp<'a> {
                         enumerable,
                         !constant,
                     );
+                    if value.as_class_descriptor().is_some() {
+                        let scope = heap.module_scope();
+                        let key = super::reflect_builtin::intrinsic_key(&name);
+                        heap.dynamic_set(scope, key, value);
+                    }
                 });
                 if name == "Iterator" {
                     if let Some(address) = value.as_object() {

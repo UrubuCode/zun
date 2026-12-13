@@ -74,6 +74,32 @@ impl Checker<'_> {
         cx: &mut FunctionCx,
         expr: &ast::Expr,
     ) -> hir::Expr {
+        let read = self.check_ident_strict(cx, expr);
+        let ast::Expr::Ident(name) = expr else {
+            unreachable!()
+        };
+        // A function of sloppy code called with no receiver has the global
+        // object for `this`.
+        if !self.sloppy_source || cx.this_class.is_some() || self.text(name) != "this" {
+            return read;
+        }
+        let span = expr.span();
+        hir::Expr {
+            kind: hir::ExprKind::Binary {
+                op: ast::BinaryOp::Nullish,
+                lhs: Box::new(Self::box_to_any(read)),
+                rhs: Box::new(Self::box_to_any(hir::Expr {
+                    kind: hir::ExprKind::RealmGlobal,
+                    ty: Ty::DynamicObject,
+                    span,
+                })),
+            },
+            ty: Ty::Any,
+            span,
+        }
+    }
+
+    fn check_ident_strict(&mut self, cx: &mut FunctionCx, expr: &ast::Expr) -> hir::Expr {
         let span = expr.span();
         let ast::Expr::Ident(name) = expr else {
             unreachable!()
@@ -161,6 +187,18 @@ impl Checker<'_> {
                         ty: Ty::Function(func),
                         span,
                     };
+                }
+                if name.span.start < self.prelude_start && self.is_replaced_global(&text) {
+                    if let Some((id, _)) = zun_natives::resolve("collections", "globalRead") {
+                        return hir::Expr {
+                            kind: hir::ExprKind::CallBuiltin {
+                                id,
+                                args: vec![Self::string_literal(text, span)],
+                            },
+                            ty: Ty::Any,
+                            span,
+                        };
+                    }
                 }
                 // A variable of the module hides the built-in of its name:
                 // `const console = new Recorder()`, read in a function. (The name

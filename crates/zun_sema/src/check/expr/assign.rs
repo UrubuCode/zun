@@ -185,6 +185,7 @@ impl Checker<'_> {
                 let known_declaration = self.by_name.contains_key(&text)
                     || self.classes_by_name.contains_key(&text)
                     || self.realm_globals.contains_key(&text);
+                let known_declaration = known_declaration && !self.is_replaced_global(&text);
                 if known_declaration {
                     // Assigning to a class or function declaration's own name
                     // is a run-time TypeError in JS, not a compile error: the
@@ -216,9 +217,7 @@ impl Checker<'_> {
                 }
                 // A module is strict code; a body compiled from a string is
                 // not, unless it says so.
-                let strict = self.prelude_start != u32::MAX
-                    || self.source.contains("'use strict'")
-                    || self.source.contains("\"use strict\"");
+                let strict = !self.sloppy_source;
                 if let Some((id, _)) = zun_natives::resolve("realm", "globalAssign") {
                     return hir::Expr {
                         kind: hir::ExprKind::CallBuiltin {

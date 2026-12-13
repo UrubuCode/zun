@@ -383,6 +383,18 @@ impl Checker<'_> {
         self.poison(span)
     }
 
+    /// Whether `name` is a built-in global the program assigns to
+    /// (`performance = undefined`), so that it is a property of the global
+    /// object like any other rather than the class known at compile time.
+    pub(in crate::check) fn is_replaced_global(&self, name: &str) -> bool {
+        self.assigned_names.contains(name)
+            && !self.module_globals.contains(name)
+            && match self.classes_by_name.get(name) {
+                Some(&class) => self.classes[class as usize].span_start >= self.prelude_start,
+                None => self.realm_globals.contains_key(name),
+            }
+    }
+
     /// Whether `name`, read at `at`, is a variable here that
     /// hides the class or the built-in of that name: `const Foo = registry.Foo`
     /// in a function, a parameter, or a module's own `const Event = ...` over
@@ -394,8 +406,8 @@ impl Checker<'_> {
         name: &str,
     ) -> bool {
         let local = cx.lookup(name).is_some() || cx.captures.contains_key(name);
-        let of_module =
-            at.span.start < self.prelude_start && self.module_globals.contains(name);
+        let of_module = at.span.start < self.prelude_start
+            && (self.module_globals.contains(name) || self.is_replaced_global(name));
         match self.classes_by_name.get(name) {
             // `const C = class { ... }`: the variable is how the class is named,
             // and says with `: any` that nothing is known of its instances.
