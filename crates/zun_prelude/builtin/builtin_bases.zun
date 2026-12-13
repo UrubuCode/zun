@@ -927,6 +927,13 @@ class __BuiltinNumber {
     }
 }
 
+class __BuiltinString extends StringObject {
+    constructor(...args: any[]) {
+        super();
+        this.value = args.length === 0 ? "" : String(args[0]);
+    }
+}
+
 class __BuiltinWeakRef {
     inner: WeakRef<any>;
 

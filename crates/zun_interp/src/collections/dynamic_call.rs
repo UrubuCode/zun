@@ -59,10 +59,14 @@ impl<'a> Interp<'a> {
                 if let (Some(wrapper), Some(Value::Str(member))) =
                     (args.first().and_then(object), args.get(1))
                 {
+                    // (`class X extends String` declares methods too.)
                     let declared = self
                         .class_named_methods
                         .get(&wrapper.typedef_rid())
-                        .is_some_and(|methods| methods.contains_key(&**member));
+                        .is_some_and(|methods| methods.contains_key(&**member))
+                        || self.instance_method_rid(wrapper, member).is_some_and(|rid| {
+                            self.source_index().spans.contains_key(&rid)
+                        });
                     if !declared {
                         if let Some(ctor) = self.wrapper_instance_kind(wrapper) {
                             let own = zun_gc::with_current_heap(|heap| {
@@ -80,6 +84,17 @@ impl<'a> Interp<'a> {
                 }
                 // A string receiver (an `any`-typed string): JS String methods.
                 if let Ok(Value::Str(text)) = unbox_arg(args.first().ok_or(RunError::BadToken)?) {
+                    // `concat` takes any number of values of any kind.
+                    if matches!(args.get(1), Some(Value::Str(member)) if member.as_ref() == "concat") {
+                        // (As code units: two halves of a pair become one.)
+                        let mut units: Vec<u16> = zun_core::wtf16::encode(&text).collect();
+                        for arg in &args[2..] {
+                            let part = unbox_arg(arg)?;
+                            units.extend(zun_core::wtf16::encode(&self.dyn_to_string(&part)?));
+                        }
+                        let joined = zun_core::wtf16::from_units(&units);
+                        return Ok(self.proto_box(Value::Str(joined.into())));
+                    }
                     // A RegExp argument routes the regex-taking String methods
                     // (`replace`/`replaceAll`/`match`/`matchAll`/`search`) to the
                     // regex natives, as the statically typed forms do.
@@ -529,6 +544,21 @@ impl<'a> Interp<'a> {
                         args.get(3..).map(<[Value]>::to_vec).unwrap_or_default()
                     };
                     return self.function_from_strings_boxed(strings);
+                }
+                // ... or through a class that extends one.
+                if let Value::Any(desc) = &receiver_concrete {
+                    let rid = desc.as_class_descriptor().and_then(|token| self.user_class_rid(token));
+                    if let Some(handle) = match rid {
+                        Some(rid) => self.built_in_base_static(rid, &member)?,
+                        None => None,
+                    } {
+                        let result = if handle.builtin_method().is_some() {
+                            self.invoke_builtin_with_this(handle, Value::Void, args[2..].to_vec())?
+                        } else {
+                            self.invoke_function_value(handle, args[2..].to_vec())?
+                        };
+                        return Ok(self.proto_box(result));
+                    }
                 }
                 // A static method called through a built-in constructor value
                 // (`const O: any = Object; O.keys(x)`).

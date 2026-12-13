@@ -806,6 +806,8 @@ const STATIC_METHODS: &[(&str, &[(&str, u32, &str)])] = &[
     ("Float64Array", TYPED_ARRAY_STATICS),
     ("BigInt64Array", TYPED_ARRAY_STATICS),
     ("BigUint64Array", TYPED_ARRAY_STATICS),
+    // Run by the prelude's `__zunMapGroupBy`, as the direct call is.
+    ("Map", &[("groupBy", 2, "")]),
 ];
 
 /// The static methods every typed-array constructor carries.

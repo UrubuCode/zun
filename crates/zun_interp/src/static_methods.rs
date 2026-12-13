@@ -105,6 +105,10 @@ impl Interp<'_> {
             let result = zun_natives::apply_math(name, &numbers).unwrap_or(f64::NAN);
             return Ok(Value::Float(result, zun_il::NumKind::F64));
         }
+        if class == "Map" {
+            let rid = self.free_function_rid("__zunMapGroupBy").ok_or(RunError::BadToken)?;
+            return self.call(rid, vec![arg(0), arg(1)], None);
+        }
         if class == "Array" {
             return self.call_array_static(name, _this, count, &arg);
         }

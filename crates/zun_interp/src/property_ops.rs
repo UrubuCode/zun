@@ -2121,6 +2121,40 @@ impl Interp<'_> {
             heap.try_string(any.as_string()?).cloned()
         })
         .map(|text| text.to_string())
+        .or_else(|| self.built_in_base_of(rid))
+    }
+
+    /// The built-in class behind `class C extends String`, whose place in the
+    /// chain the prelude's `__BuiltinString` takes.
+    fn built_in_base_of(&self, rid: u32) -> Option<String> {
+        let mut current = rid;
+        for _ in 0..64 {
+            let def = self.module.tables.type_defs.get((current as usize).checked_sub(1)?)?;
+            if let Some(name) = self.module.strings.get(def.name).strip_prefix("__Builtin") {
+                return Some(name.to_string());
+            }
+            if def.base.is_null() || def.base.table() != Some(zun_metadata::TableKind::TypeDef) {
+                return None;
+            }
+            current = def.base.rid();
+        }
+        None
+    }
+
+    /// The static method `name` the class `rid` has from a built-in base
+    /// (`class C extends String`, `C.fromCharCode`).
+    pub(crate) fn built_in_base_static(
+        &mut self,
+        rid: u32,
+        name: &str,
+    ) -> Result<Option<zun_core::FunctionHandle>, RunError> {
+        let Some(base) = self.built_in_base_of(rid) else {
+            return Ok(None);
+        };
+        Ok(match self.static_of_runtime_base(&base, name)? {
+            Some(Value::Function(handle)) => Some(handle),
+            _ => None,
+        })
     }
 
     /// Read the static `name` off the run-time value named `base`.
@@ -2134,7 +2168,12 @@ impl Interp<'_> {
             heap.dynamic_get(global, base)
         });
         let Some(token) = value.and_then(|any| any.as_class_descriptor()) else {
-            return Ok(None);
+            // `String`, `Number` and `Boolean` are coercion functions here.
+            let function = zun_gc::with_current_heap_mut(|heap| {
+                let global = heap.global_object();
+                heap.dynamic_get_function(global, base)
+            });
+            return Ok(function.and_then(|handle| self.coerce_ctor_static_value(handle, name)));
         };
         if let Some(rid) = self.user_class_rid(token) {
             return self.class_static_read(rid, name);

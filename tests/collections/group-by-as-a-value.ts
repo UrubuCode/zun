@@ -1,0 +1,3 @@
+// Map.groupBy as a value, and String.prototype.concat with many values.
+const MM: any = Map; console.log(typeof MM.groupBy, MM.groupBy.name, MM.groupBy.length, Map.groupBy([1, 2, 3], (v) => v % 2).size, MM.groupBy([1, 2, 3], (v: number) => v % 2).get(1).join(), Object.getOwnPropertyNames(Map).includes("groupBy")); class M extends Map {} const k: any = M; console.log(typeof k.groupBy, k.groupBy("aab", (c: any) => c).size, Object.hasOwn(M, "groupBy")); const g = Map.groupBy; console.log(g([5], (x) => x).size);
+const pp: any = "q"; const c = pp.concat("\ud83d", "\ude00"); console.log(c.length, c === "q😀", pp.concat(), pp.concat(null, undefined, { toString() { return "o"; } }));

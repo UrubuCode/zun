@@ -272,7 +272,9 @@ class __ZunInspector {
             }
             return name + " { [Uint8Contents]: <" + bytes.join(" ") + ">, byteLength: " + v.byteLength + " }";
         } else if (v instanceof Number || v instanceof String || v instanceof Boolean) {
-            base = "[" + name + ": " + this.primitive((v as any).valueOf()) + "]";
+            const kind = v instanceof Number ? "Number" : v instanceof String ? "String" : "Boolean";
+            const shown = name === kind ? kind : kind + " (" + name + ")";
+            base = "[" + shown + ": " + this.primitive((v as any).valueOf()) + "]";
             named = keys.filter((key: any) => typeof key === "symbol" || !__zunIsIndex(key));
         } else {
             prefix = name === "Object" ? "" : (name === "" ? "[Object: null prototype] " : name + " ");
