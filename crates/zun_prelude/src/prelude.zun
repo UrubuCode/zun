@@ -230,6 +230,10 @@ function __zunBigIntCall(value?: any): any {
     return BigInt(value);
 }
 
+function __zunBufferCall(value?: any, encoding?: any): any {
+    return typeof value === "number" ? Buffer.alloc(value) : Buffer.from(value, encoding);
+}
+
 function __zunDateCall(): any {
     return new Date().toString();
 }

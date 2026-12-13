@@ -2042,6 +2042,16 @@ impl Interp<'_> {
             }
         }
         if let Value::Str(name) = &key {
+            // `__proto__` is not special on an object that does not inherit
+            // the accessor (see the named store).
+            if name.as_ref() == "__proto__" && self.chain_ends_at_null(object) {
+                zun_gc::with_current_heap_mut(|heap| {
+                    let any = value.box_any(heap).unwrap_or_else(zun_core::Any::void);
+                    heap.dynamic_define_data(object, "__proto__".to_owned(), any, true, true, true)
+                });
+                push(stack, value);
+                return Ok(ArmFlow::Next);
+            }
             match self.store_beyond_own_table(object, name, &value) {
                 Ok(StoreTaken::Yes) => {
                     push(stack, value);
