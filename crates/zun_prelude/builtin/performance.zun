@@ -3,12 +3,14 @@
 //   performance.now() -> number   milliseconds from the engine's clock
 //
 // Self-contained over the `time` group of `zun:core`. v1 resolution is whole
-// milliseconds (the epoch-based `nowMillis` clock); `timeOrigin` and marks are
-// deferred.
+// milliseconds (the epoch-based `nowMillis` clock), so `timeOrigin` is the epoch
+// and `timeOrigin + now()` the current time; marks are deferred.
 
 import { time as perfTime } from "zun:core";
 
 class performance {
+    static timeOrigin: number = 0;
+
     static now(): number {
         return perfTime.nowMillis() as number;
     }

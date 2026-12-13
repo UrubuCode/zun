@@ -41,10 +41,14 @@ pub const MODULE: crate::Module = crate::Module {
 /// real objects and need no entry. `crypto` is listed too: in Node it is an
 /// instance of `Crypto`, and a namespace class is the one model that keeps the
 /// bare identifier and `globalThis.crypto` the same value.
-pub const NAMESPACE_CLASSES: &[&str] = &["JSON", "Atomics", "crypto"];
+pub const NAMESPACE_CLASSES: &[&str] = &["JSON", "Atomics", "crypto", "console", "performance"];
 
 /// The `Object.prototype.toString` brand of a [`NAMESPACE_CLASSES`] member: its
 /// own name, except `crypto`, whose brand is its interface name.
 pub fn namespace_class_tag(name: &str) -> &str {
-    if name == "crypto" { "Crypto" } else { name }
+    match name {
+        "crypto" => "Crypto",
+        "performance" => "Performance",
+        other => other,
+    }
 }

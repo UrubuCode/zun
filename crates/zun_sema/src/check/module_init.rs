@@ -588,6 +588,8 @@ const PLATFORM_CLASSES: &[&str] = &[
     "Date",
     "Atomics",
     "crypto",
+    "console",
+    "performance",
     "DOMException",
     "TextEncoder",
     "TextDecoder",
@@ -631,6 +633,7 @@ impl Checker<'_> {
                 | "atob"
                 | "btoa"
                 | "crypto"
+                | "performance"
         )
     }
 }

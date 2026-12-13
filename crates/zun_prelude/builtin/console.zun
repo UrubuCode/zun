@@ -31,6 +31,34 @@ class console {
     static warn(...args: any[]): void {
         ConsoleFormat2.err(args);
     }
+
+    static dir(...args: any[]): void {
+        ConsoleFormat2.log(args);
+    }
+
+    static group(...args: any[]): void {
+        ConsoleFormat2.group(args);
+    }
+
+    static groupCollapsed(...args: any[]): void {
+        ConsoleFormat2.group(args);
+    }
+
+    static groupEnd(...args: any[]): void {
+        ConsoleFormat2.groupEnd(args);
+    }
+
+    static count(...args: any[]): void {
+        ConsoleFormat2.count(args);
+    }
+
+    static countReset(...args: any[]): void {
+        ConsoleFormat2.countReset(args);
+    }
+
+    static assert(...args: any[]): void {
+        ConsoleFormat2.assert(args);
+    }
 }
 
 class ConsoleFormat {

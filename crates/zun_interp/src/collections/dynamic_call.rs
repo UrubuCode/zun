@@ -1569,6 +1569,7 @@ impl<'a> Interp<'a> {
                         })
                     });
                     if let Some(handle) = element.as_ref().and_then(super::callback_handle) {
+                        let call_args = self.with_this_arg(handle, namespace, call_args);
                         let result = self.invoke_function_value(handle, call_args)?;
                         let boxed = zun_gc::with_current_heap_mut(|heap| {
                             result.box_any_cell(heap)

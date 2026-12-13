@@ -1,0 +1,3 @@
+// console and performance as global objects and as values.
+const t = (n: string, g: () => any) => { try { console.log(n, g()); } catch (e) { console.log(n, String(e)); } }; const g: any = globalThis;
+t("1", () => typeof performance + typeof g.performance + (g.performance === performance)); t("2", () => "performance" in g); t("3", () => typeof g.console + (g.console === console) + typeof console); t("4", () => typeof performance.now() + typeof (performance as any).timeOrigin + typeof g.performance.now()); t("5", () => Object.prototype.toString.call(performance)); const p: any = performance; t("6", () => typeof p.now + typeof p.now() + (p.now() >= 0)); const { now } = performance; t("7", () => typeof now);

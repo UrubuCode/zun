@@ -1848,11 +1848,8 @@ impl Interp<'_> {
             Value::Function(handle) => Some(*handle),
             _ => None,
         };
-        let any = if fn_value.is_some() {
-            zun_core::Any::void()
-        } else {
-            zun_gc::with_current_heap_mut(|heap| value.box_any(heap)).ok_or(RunError::BadToken)?
-        };
+        let any =
+            zun_gc::with_current_heap_mut(|heap| value.box_any(heap)).ok_or(RunError::BadToken)?;
         let key = pop(stack)?;
         let key = match key {
             Value::Any(any) if any.as_symbol().is_none() => {
@@ -1960,6 +1957,17 @@ impl Interp<'_> {
                 Err(error) => return Err(error),
             }
         }
+        // A number names an element of an array and, as text, a property of
+        // anything else: `o[2] = f` is `o["2"] = f`, setters and all.
+        let key = match &key {
+            Value::Int(..) | Value::Float(..)
+                if crate::typed_arrays::element_of(object).is_none()
+                    && zun_gc::with_current_heap(|heap| heap.array_len(object).is_none()) =>
+            {
+                Value::Str(number_index_key(&key).into())
+            }
+            _ => key,
+        };
         {
             let key_name: Option<String> = match &key {
                 Value::Str(text) => Some(text.to_string()),
