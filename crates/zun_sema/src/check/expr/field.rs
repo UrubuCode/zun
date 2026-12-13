@@ -958,6 +958,23 @@ impl Checker<'_> {
         span: Span,
     ) -> hir::Expr {
         match object.ty {
+            // An error class with `get message()`: whether the instance owns a
+            // message of its own is known only at run time.
+            Ty::Instance(class)
+                if fname == "message"
+                    && self.field_of(class, "hasMessage").is_some()
+                    && self.method_of(class, "get_message").is_some() =>
+            {
+                let key = Self::string_literal(fname, field.span);
+                hir::Expr {
+                    kind: hir::ExprKind::DynamicGetValue {
+                        object: Box::new(object),
+                        key: Box::new(key),
+                    },
+                    ty: Ty::Any,
+                    span,
+                }
+            }
             Ty::Instance(class) => match self.field_of(class, &fname) {
                 Some((slot, ty)) => hir::Expr {
                     kind: hir::ExprKind::FieldGet {

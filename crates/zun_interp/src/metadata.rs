@@ -395,7 +395,18 @@ impl<'a> Interp<'a> {
             let value = zun_gc::with_current_heap(|heap| {
                 crate::value::load_field(layout.kind, object, layout.slot, heap)
             });
-            return Ok(Some(value));
+            // An error made without a message owns none: the empty field stands
+            // for `Error.prototype.message`, which `get message()` overrides.
+            let unowned = name == "message"
+                && matches!(&value, Value::Str(text) if text.is_empty())
+                && self.instance_method_rid(object, "get_message").is_some()
+                && !matches!(
+                    self.instance_member_get(object, "hasMessage"),
+                    Ok(Some(Value::Bool(true)))
+                );
+            if !unowned {
+                return Ok(Some(value));
+            }
         }
         let getter = format!("get_{name}");
         if let Some(rid) = self.instance_method_rid(object, &getter) {

@@ -140,13 +140,15 @@ class Error {
     // "Error", not "Error: ", and an explicitly empty name prints the message.
     toString(): string {
         const name = this.nameUndefined ? "Error" : this.name;
-        if (this.message == "") {
+        // Through `any`: a subclass may declare `get message()`.
+        const message = String((this as any).message);
+        if (message == "") {
             return name;
         }
         if (name == "") {
-            return this.message;
+            return message;
         }
-        return name + ": " + this.message;
+        return name + ": " + message;
     }
 
     // `err.stack`: the JS-shaped header line followed by the captured frames.

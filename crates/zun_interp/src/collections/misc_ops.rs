@@ -130,18 +130,11 @@ impl<'a> Interp<'a> {
                 // is not read after it (it rides in `call_args`).
                 zun_gc::root!(source = source);
                 let async_id = zun_core::WellKnownSymbol::AsyncIterator.id();
-                let handle = zun_gc::with_current_heap(|heap| {
-                    heap.dynamic_get_symbol_function(source.get(), async_id)
-                })
-                .or_else(|| {
-                    self.class_symbol_methods
-                        .get(&(source.get().typedef_rid(), async_id.get()))
-                        .copied()
-                });
+                let handle = self.iteration_method(source.get(), async_id)?;
                 let Some(handle) = handle else {
                     return Ok(Value::Void);
                 };
-                let call_args = self.with_this_arg(handle, source.get(), Vec::new());
+                let call_args = self.inherited_method_args(handle, source.get(), Vec::new());
                 let result = self.invoke_function_value(handle, call_args)?;
                 match object(&unbox_arg(&result)?) {
                     Some(obj) => Ok(Value::Any(zun_core::Any::object(obj.addr() as usize))),

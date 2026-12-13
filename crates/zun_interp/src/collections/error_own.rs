@@ -85,7 +85,8 @@ impl<'a> Interp<'a> {
             Ok(Some(Value::Bool(true)))
         );
         if let Ok(Some(Value::Str(message))) = self.instance_member_get(obj, "message") {
-            if has_message || !message.is_empty() {
+            let inherited = self.instance_method_rid(obj, "get_message").is_some();
+            if has_message || (!message.is_empty() && !inherited) {
                 out.push(("message".to_string(), Value::Str(message)));
             }
         }

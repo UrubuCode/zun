@@ -497,7 +497,7 @@ fn bigint_division_by_zero_is_a_runtime_error() {
         }"#,
     );
     assert!(
-        error.contains("division by zero"),
+        error.contains("RangeError: Division by zero"),
         "unexpected error: {error}"
     );
 }

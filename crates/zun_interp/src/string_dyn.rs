@@ -491,6 +491,55 @@ impl<'a> Interp<'a> {
         Ok(None)
     }
 
+    /// `GetMethod(source, @@iterator)`, or of `@@asyncIterator`: like
+    /// [`Self::symbol_method`], over class instances too, whose methods are in
+    /// the class tables or on the class prototype, wherever in the chain the
+    /// instance is.
+    pub(crate) fn iteration_method(
+        &mut self,
+        source: zun_gc::Obj,
+        symbol: zun_core::SymbolId,
+    ) -> Result<Option<zun_core::FunctionHandle>, RunError> {
+        let mut current = source;
+        for _ in 0..256 {
+            let (getter, function, value) = zun_gc::with_current_heap(|heap| {
+                (
+                    heap.dynamic_symbol_getter(current, symbol),
+                    heap.dynamic_get_symbol_function(current, symbol),
+                    heap.dynamic_get_symbol(current, symbol),
+                )
+            });
+            if let Some(getter) = getter {
+                let args = self.with_this_arg(getter, source, Vec::new());
+                let value = self.invoke_function_value(getter, args)?;
+                return self.callable_or_nullish(&value);
+            }
+            if function.is_some() {
+                return Ok(function);
+            }
+            if let Some(value) = value {
+                return self.callable_or_nullish(&Value::Any(value));
+            }
+            if current == source || self.type_rid_describes_object(current) {
+                let declared =
+                    self.class_symbol_methods.get(&(current.typedef_rid(), symbol.get()));
+                if let Some(&declared) = declared {
+                    return Ok(Some(declared));
+                }
+            }
+            let next = self.instance_class_prototype(current).or_else(|| {
+                zun_gc::with_current_heap(|heap| heap.dynamic_prototype(current))
+                    .and_then(|link| link.as_object())
+                    .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
+            });
+            match next {
+                Some(next) => current = next,
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     fn callable_or_nullish(
         &self,
         value: &Value,
