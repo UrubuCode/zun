@@ -88,6 +88,7 @@ impl Heap {
             // Rooted objects (dynamic objects, so their values are covered
             // through `dynamic_objects`) and weak-key cells.
             global_object: _,
+            module_scope: _,
             statics: _,
             symbol_cells: _,
             function_cells: _,

@@ -818,6 +818,8 @@ impl<'a> Interp<'a> {
             "globalDefineBuiltin" => self.col_object_core(name, args),
             "globalGet" => self.col_object_core(name, args),
             "globalRead" => self.col_object_core(name, args),
+            "globalAssign" => self.col_object_core(name, args),
+            "moduleSet" => self.col_object_core(name, args),
             "realmDescriptor" => self.col_object_core(name, args),
             "classDescriptorToken" => self.col_object_core(name, args),
             "symbolNew" => self.col_object_core(name, args),

@@ -214,19 +214,24 @@ impl Checker<'_> {
                     self.error(target.span, format!("unknown variable `{text}`"));
                     return self.poison(span);
                 }
-                if let Some((id, _)) = zun_natives::resolve("collections", "globalRead") {
-                    let throw = hir::Expr {
+                // A module is strict code; a body compiled from a string is
+                // not, unless it says so.
+                let strict = self.prelude_start != u32::MAX
+                    || self.source.contains("'use strict'")
+                    || self.source.contains("\"use strict\"");
+                if let Some((id, _)) = zun_natives::resolve("realm", "globalAssign") {
+                    return hir::Expr {
                         kind: hir::ExprKind::CallBuiltin {
                             id,
-                            args: vec![Self::string_literal(text.clone(), span)],
-                        },
-                        ty: Ty::Any,
-                        span,
-                    };
-                    return hir::Expr {
-                        kind: hir::ExprKind::Sequence {
-                            effect: Box::new(value),
-                            value: Box::new(throw),
+                            args: vec![
+                                Self::string_literal(text.clone(), span),
+                                Self::box_to_any(value),
+                                hir::Expr {
+                                    kind: hir::ExprKind::Boolean(strict),
+                                    ty: Ty::Boolean,
+                                    span,
+                                },
+                            ],
                         },
                         ty: Ty::Any,
                         span,

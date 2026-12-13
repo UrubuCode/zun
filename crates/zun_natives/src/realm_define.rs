@@ -31,6 +31,26 @@ pub const MODULE: crate::Module = crate::Module {
             effects: Effects::DEFAULT,
             imp: unavailable,
         },
+        // `globalAssign(name, value, strict)`: `name = value` where no binding
+        // of that name is in scope. An existing property of the realm global is
+        // written; a missing one is a ReferenceError in strict code and is
+        // created otherwise.
+        NativeFn {
+            name: "globalAssign",
+            params: &[Str, Opaque, Bool],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
+        // `moduleSet(name, value, readonly)`: store a top-level binding of the
+        // program that functions read by name (`globalGet`).
+        NativeFn {
+            name: "moduleSet",
+            params: &[Str, Opaque, Bool],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
     ],
 };
 

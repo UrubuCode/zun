@@ -573,30 +573,37 @@ impl<'a> Interp<'a> {
                 }
                 Ok(Value::Object(target))
             }
-            "globalSet" => {
+            "globalSet" | "moduleSet" => {
                 // `global.set(name, value, readonly)` — register `name -> value`
                 // on the realm global singleton, non-writable when `readonly`.
+                // `moduleSet` is the store of a top-level binding.
+                let of_module = name == "moduleSet";
                 let name = match args.first().ok_or(RunError::BadToken)? {
                     Value::Str(name) => name.to_string(),
                     _ => return Err(RunError::BadToken),
                 };
-                // A name the realm does not hold yet is a module-level lexical
-                // binding being created: generated global code must not see it.
-                let fresh = zun_gc::with_current_heap_mut(|heap| {
+                // A binding of the module is no property of `globalThis`; only
+                // one the realm already holds (a built-in the program
+                // reassigns) is stored there.
+                let scope = zun_gc::with_current_heap_mut(|heap| {
                     let global = heap.global_object();
-                    heap.dynamic_descriptor(global, &name).is_none()
-                        && heap.dynamic_get_function(global, &name).is_none()
+                    let module = heap.module_scope();
+                    let holds = |object| {
+                        heap.dynamic_descriptor(object, &name).is_some()
+                            || heap.dynamic_get_function(object, &name).is_some()
+                    };
+                    if of_module && (holds(module) || !holds(global)) {
+                        module
+                    } else {
+                        global
+                    }
                 });
-                if fresh {
-                    self.global_code.module_bindings.insert(name.clone());
-                }
                 // Function values do not box to `Any`; they ride the global
                 // object's function slot.
                 if let Some(Value::Function(handle)) = args.get(1) {
                     let handle = *handle;
                     zun_gc::with_current_heap_mut(|heap| {
-                        let global = heap.global_object();
-                        heap.dynamic_set_function(global, name, handle);
+                        heap.dynamic_set_function(scope, name, handle);
                     });
                     return Ok(Value::Function(handle));
                 }
@@ -604,20 +611,19 @@ impl<'a> Interp<'a> {
                     any(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let readonly = matches!(args.get(2), Some(Value::Bool(true)));
                 zun_gc::with_current_heap_mut(|heap| {
-                    let global = heap.global_object();
                     // Storing to a binding the realm already holds (a built-in
                     // global the program mirrors, such as a prelude function
                     // it reassigns) is an assignment: the property keeps its
                     // enumerable and configurable attributes rather than being
                     // redefined as an ordinary enumerable one.
-                    match heap.dynamic_descriptor(global, &name) {
+                    match heap.dynamic_descriptor(scope, &name) {
                         Some(zun_core::PropertyDescriptor::Data {
                             enumerable,
                             configurable,
                             ..
                         }) => {
                             heap.dynamic_define_data(
-                                global,
+                                scope,
                                 name.clone(),
                                 value,
                                 !readonly,
@@ -626,7 +632,7 @@ impl<'a> Interp<'a> {
                             );
                         }
                         _ => {
-                            heap.dynamic_define(global, name.clone(), value, !readonly);
+                            heap.dynamic_define(scope, name.clone(), value, !readonly);
                         }
                     }
                 });
@@ -728,51 +734,25 @@ impl<'a> Interp<'a> {
                     Value::Str(name) => name.to_string(),
                     _ => return Err(RunError::BadToken),
                 };
-                // `typeof name` in generated global code: a module binding is
-                // out of scope there, so it reads as undeclared.
-                if self.hidden_from_global_code(&name) {
-                    return Ok(Value::Void);
-                }
-                let value = zun_gc::with_current_heap_mut(|heap| {
-                    let global = heap.global_object();
-                    heap.dynamic_get(global, &name)
-                });
-                if value.is_none() {
-                    let function = zun_gc::with_current_heap_mut(|heap| {
-                        let global = heap.global_object();
-                        heap.dynamic_get_function(global, &name)
-                    });
-                    if let Some(handle) = function {
-                        return Ok(Value::Function(handle));
-                    }
-                }
-                Ok(value.map(Value::Any).unwrap_or(Value::Void))
+                Ok(self.read_free_name(&name)?.unwrap_or(Value::Void))
             }
             "globalRead" => {
                 let name = match args.first().ok_or(RunError::BadToken)? {
                     Value::Str(name) => name.to_string(),
                     _ => return Err(RunError::BadToken),
                 };
-                if self.hidden_from_global_code(&name) {
-                    return Err(RunError::Native(format!(
-                        "ReferenceError: {name} is not defined"
-                    )));
-                }
-                let found = zun_gc::with_current_heap_mut(|heap| {
-                    let global = heap.global_object();
-                    if let Some(any) = heap.dynamic_get(global, &name) {
-                        Some(Value::Any(any))
-                    } else {
-                        heap.dynamic_get_function(global, &name)
-                            .map(Value::Function)
-                    }
-                });
-                match found {
-                    Some(value) => Ok(value),
-                    None => Err(RunError::Native(format!(
-                        "ReferenceError: {name} is not defined"
-                    ))),
-                }
+                self.read_free_name(&name)?.ok_or_else(|| {
+                    RunError::Native(format!("ReferenceError: {name} is not defined"))
+                })
+            }
+            "globalAssign" => {
+                let name = match args.first().ok_or(RunError::BadToken)? {
+                    Value::Str(name) => name.to_string(),
+                    _ => return Err(RunError::BadToken),
+                };
+                let value = args.get(1).ok_or(RunError::BadToken)?.clone();
+                let strict = matches!(args.get(2), Some(Value::Bool(true)));
+                self.assign_free_name(&name, value, strict)
             }
             "realmDescriptor" => {
                 // Box a base-type metadata token into an opaque class-descriptor

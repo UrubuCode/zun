@@ -1,3 +1,4 @@
+use crate::RunError;
 use super::{CallHook, Output, Value};
 use std::collections::HashMap;
 use zun_gc::Obj;
@@ -1231,21 +1232,81 @@ mod bridge_tests {
 pub(super) struct GlobalCodeScope {
     /// The rid of the first method ever linked from a compiled string.
     pub(super) first_generated_rid: Option<u32>,
-    /// Module-level bindings created through `globalSet`.
-    pub(super) module_bindings: std::collections::HashSet<String>,
 }
 
 impl Interp<'_> {
-    /// Whether an identifier lookup for `name` issued by the innermost running
-    /// method must skip the realm global's entry: the method is generated
-    /// global code and `name` is one of the module's lexical bindings.
-    pub(super) fn hidden_from_global_code(&self, name: &str) -> bool {
-        let Some(first) = self.global_code.first_generated_rid else {
-            return false;
-        };
-        self.call_stack
-            .last()
-            .is_some_and(|frame| frame.method_rid >= first)
-            && self.global_code.module_bindings.contains(name)
+    /// Whether the innermost running method was compiled from a string: the
+    /// module's bindings are out of its scope.
+    fn runs_generated_code(&self) -> bool {
+        self.global_code.first_generated_rid.is_some_and(|first| {
+            self.call_stack
+                .last()
+                .is_some_and(|frame| frame.method_rid >= first)
+        })
+    }
+
+    /// The value of a name no enclosing function binds: a binding of the
+    /// module, or a property of the realm global, whose accessor runs.
+    pub(super) fn read_free_name(&mut self, name: &str) -> Result<Option<Value>, RunError> {
+        let of_module = !self.runs_generated_code();
+        let (found, accessor) = zun_gc::with_current_heap_mut(|heap| {
+            let global = heap.global_object();
+            let module = heap.module_scope();
+            let own = |object| {
+                heap.dynamic_get(object, name)
+                    .map(Value::Any)
+                    .or_else(|| heap.dynamic_get_function(object, name).map(Value::Function))
+            };
+            let found = of_module.then(|| own(module)).flatten();
+            let accessor = found.is_none() && heap.dynamic_is_accessor(global, name);
+            let found = if accessor { None } else { found.or_else(|| own(global)) };
+            (found, accessor.then_some(global))
+        });
+        match accessor {
+            Some(global) => self.dynamic_member_get(global, name).map(Some),
+            None => Ok(found),
+        }
+    }
+
+    /// `name = value` where no enclosing scope binds `name`.
+    pub(super) fn assign_free_name(
+        &mut self,
+        name: &str,
+        value: Value,
+        strict: bool,
+    ) -> Result<Value, RunError> {
+        let (global, exists) = zun_gc::with_current_heap_mut(|heap| {
+            let global = heap.global_object();
+            let exists = heap.dynamic_descriptor(global, name).is_some()
+                || heap.dynamic_get_function(global, name).is_some();
+            (global, exists)
+        });
+        if !exists && strict {
+            return Err(RunError::Native(format!("ReferenceError: {name} is not defined")));
+        }
+        if let Some(message) = self.member_store_refusal(global, name) {
+            return if strict {
+                Err(RunError::Native(message))
+            } else {
+                Ok(value)
+            };
+        }
+        match self.store_beyond_own_table(global, name, &value)? {
+            crate::dyn_member::StoreTaken::No => {}
+            crate::dyn_member::StoreTaken::Refused(message) if strict => {
+                return Err(RunError::Native(message));
+            }
+            _ => return Ok(value),
+        }
+        if let Value::Function(handle) = value {
+            zun_gc::with_current_heap_mut(|heap| {
+                heap.dynamic_set_function(global, name.to_owned(), handle);
+            });
+            return Ok(value);
+        }
+        let stored = zun_gc::with_current_heap_mut(|heap| value.box_any(heap))
+            .ok_or(RunError::BadToken)?;
+        zun_gc::with_current_heap_mut(|heap| heap.dynamic_assign(global, name.to_owned(), stored));
+        Ok(value)
     }
 }

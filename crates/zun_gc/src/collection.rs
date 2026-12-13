@@ -204,7 +204,10 @@ impl Heap {
         // Heap-owned persistent roots: the realm global and the class-statics
         // object outlive any single frame, so they are always live (their stored
         // references are then traced through the work list like any other object).
-        for persistent in [self.global_object, self.statics].into_iter().flatten() {
+        for persistent in [self.global_object, self.module_scope, self.statics]
+            .into_iter()
+            .flatten()
+        {
             mark(&mut self.records, &self.addr_index, &mut work, persistent.0 as usize);
         }
         // Symbol weak-key cells: a symbol owns no heap object, so this table is what

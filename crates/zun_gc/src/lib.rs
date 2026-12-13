@@ -441,6 +441,9 @@ pub struct Heap {
     allocated_since_compaction: usize,
     /// Per-heap realm singleton used by `globalThis`/`global` bindings.
     global_object: Option<Obj>,
+    /// The program's own top-level bindings that are looked up by name: they
+    /// are not properties of the realm global.
+    module_scope: Option<Obj>,
     /// Per-heap store for class-static field values, keyed by
     /// `(owner type RID, field RID)`. A single dynamic object whose properties
     /// are the static slots, so both the interpreter and JIT reach the same
@@ -464,6 +467,16 @@ impl Heap {
         }
         let object = self.alloc_dynamic();
         self.global_object = Some(object);
+        object
+    }
+
+    /// The object holding the program's top-level bindings, allocated lazily.
+    pub fn module_scope(&mut self) -> Obj {
+        if let Some(object) = self.module_scope {
+            return object;
+        }
+        let object = self.alloc_dynamic();
+        self.module_scope = Some(object);
         object
     }
 
@@ -1521,6 +1534,13 @@ impl Heap {
             let mapped = relocation.relocate(object);
             if mapped != object {
                 self.global_object = Some(mapped);
+                rewritten += 1;
+            }
+        }
+        if let Some(object) = self.module_scope {
+            let mapped = relocation.relocate(object);
+            if mapped != object {
+                self.module_scope = Some(mapped);
                 rewritten += 1;
             }
         }

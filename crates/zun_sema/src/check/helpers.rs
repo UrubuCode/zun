@@ -339,8 +339,8 @@ impl Checker<'_> {
                 span,
             };
         }
-        let (id, _) = zun_natives::resolve("collections", "globalSet")
-            .expect("globalSet intrinsic must exist");
+        let (id, _) = zun_natives::resolve("realm", "moduleSet")
+            .expect("moduleSet intrinsic must exist");
         hir::Expr {
             kind: hir::ExprKind::CallBuiltin {
                 id,

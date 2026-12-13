@@ -897,7 +897,7 @@ pub(crate) fn managed_object_ext_builtin(id: u32) -> Option<&'static str> {
 /// Recognize the `realm` intrinsics (built-in global definitions), serviced on
 /// the interpreter floor because they write the realm global object.
 pub(crate) fn managed_realm_builtin(id: u32) -> Option<&'static str> {
-    ["globalDefineBuiltin"]
+    ["globalDefineBuiltin", "globalAssign", "moduleSet"]
         .into_iter()
         .find(|&name| zun_natives::resolve("realm", name).map(|(candidate, _)| candidate) == Some(id))
 }

@@ -16,24 +16,18 @@ mod common;
 use common::*;
 
 #[test]
-fn a_folded_module_binding_is_still_mirrored_onto_globalthis() {
-    // The fold replaces the *read*; the declaration still writes the realm
-    // mirror, so `globalThis.K` answers what it did before.
-    //
-    // Node answers `undefined` for both of these -- a module `let`/`const` is
-    // not a property of the global object. That leak is the `module bindings
-    // still leak onto globalThis` entry in the known-drift list and predates
-    // the fold; this test exists so the fold cannot be blamed for it, and so
-    // closing the leak shows up as a diff here.
+fn a_folded_module_binding_is_not_a_property_of_globalthis() {
+    // A module `let`/`const` is not a property of the global object, whatever
+    // its storage. Node: undefined, 7.
     assert_eq!(
         run_source(
             "let K = 7;\n\
              const C = true;\n\
              function read(): number { return K; }\n\
-             print(dynamic_get(globalThis, \"K\") as number);\n\
+             print(typeof (globalThis as any).K);\n\
              print(read());"
         ),
-        ["7", "7"]
+        ["undefined", "7"]
     );
 }
 
