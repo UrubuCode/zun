@@ -1133,7 +1133,7 @@ impl<'a> Interp<'a> {
         key: &str,
         value: Value,
     ) -> Result<(), RunError> {
-        self.proxy_set_for(proxy, key, value, proxy)
+        self.proxy_set_for(proxy, key, value, proxy).map(|_| ())
     }
 
     /// The proxy with a `set` trap an assignment of `object[name]` reaches
@@ -1155,14 +1155,15 @@ impl<'a> Interp<'a> {
         })
     }
 
-    /// `[[Set]]` of a proxy for an assignment that began at `receiver`.
+    /// `[[Set]]` of a proxy for an assignment that began at `receiver`: whether it was
+    /// accepted.
     pub(crate) fn proxy_set_for(
         &mut self,
         proxy: zun_gc::Obj,
         key: &str,
         value: Value,
         receiver: zun_gc::Obj,
-    ) -> Result<(), RunError> {
+    ) -> Result<bool, RunError> {
         if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
             return Err(self.revoked_proxy_error("set"));
         }
@@ -1186,7 +1187,9 @@ impl<'a> Interp<'a> {
                     boxed,
                     Value::Object(receiver),
                 ];
-                self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
+                let answer = self
+                    .invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
+                return Ok(zun_gc::with_current_heap(|heap| super::is_truthy(&answer, heap)));
             }
             None if zun_gc::with_current_heap(|heap| heap.array_len(target).is_some()) => {
                 let key_value = Value::Str(key.into());
@@ -1203,7 +1206,7 @@ impl<'a> Interp<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `length` / `name` of a class symbol-keyed method value (for example

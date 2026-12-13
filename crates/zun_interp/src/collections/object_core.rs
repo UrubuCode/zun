@@ -332,6 +332,11 @@ impl<'a> Interp<'a> {
                         "TypeError: Cannot convert undefined or null to object".into(),
                     ));
                 };
+                if zun_gc::with_current_heap(|heap| {
+                    heap.proxy_target(target).is_some() || heap.proxy_is_revoked(target)
+                }) {
+                    return self.assign_to_proxy(target, args.get(1));
+                }
                 // A Map, Set or RegExp target gains own expando properties.
                 zun_gc::with_current_heap_mut(|heap| {
                     if !heap.is_dynamic_object(target)
@@ -1635,6 +1640,61 @@ impl<'a> Interp<'a> {
     /// instance takes a declared field in place and keeps anything else as an
     /// expando; a receiver with no property table yet gains one, so the copy
     /// lands instead of vanishing.
+    /// `Object.assign(proxy, source)`: what the source gives an ordinary
+    /// object is then written to the proxy key by key, as `proxy[key] = value`.
+    fn assign_to_proxy(
+        &mut self,
+        proxy: zun_gc::Obj,
+        source: Option<&Value>,
+    ) -> Result<Value, RunError> {
+        zun_gc::root!(proxy = proxy);
+        let copy = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
+        zun_gc::root!(copy = copy);
+        let source = source.cloned().unwrap_or(Value::Void);
+        self.call_managed_collection("objectAssign", &[Value::Object(copy.get()), source])?;
+        let (names, symbols) = zun_gc::with_current_heap(|heap| {
+            (
+                heap.dynamic_keys(copy.get()).unwrap_or_default(),
+                heap.dynamic_symbol_keys(copy.get()),
+            )
+        });
+        let names = names.into_iter().map(|name| Value::Str(name.into()));
+        let symbols = symbols.into_iter().map(|id| Value::Any(zun_core::Any::symbol(id)));
+        for key in names.chain(symbols) {
+            let value = zun_gc::with_current_heap(|heap| match &key {
+                Value::Any(any) => any.as_symbol().and_then(|id| {
+                    let value = heap.dynamic_get_symbol(copy.get(), id).map(Value::Any);
+                    value.or_else(|| {
+                        heap.dynamic_get_symbol_function(copy.get(), id).map(Value::Function)
+                    })
+                }),
+                Value::Str(name) => heap.dynamic_get(copy.get(), name).map(Value::Any).or_else(|| {
+                    heap.dynamic_get_function(copy.get(), name).map(Value::Function)
+                }),
+                _ => None,
+            });
+            let value = value.unwrap_or(Value::Void);
+            let accepted = match &key {
+                Value::Str(name) => self.proxy_set_for(proxy.get(), name, value, proxy.get())?,
+                _ => {
+                    let written =
+                        self.reflect_set(&[Value::Object(proxy.get()), key.clone(), value])?;
+                    !matches!(written, Value::Bool(false))
+                }
+            };
+            if !accepted {
+                let label = match &key {
+                    Value::Str(name) => name.to_string(),
+                    _ => "Symbol()".to_string(),
+                };
+                return Err(RunError::Native(format!(
+                    "TypeError: 'set' on proxy: trap returned falsish for property '{label}'"
+                )));
+            }
+        }
+        Ok(Value::Object(proxy.get()))
+    }
+
     fn assign_store(
         &mut self,
         target: zun_gc::Obj,
