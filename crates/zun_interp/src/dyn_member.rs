@@ -2263,13 +2263,21 @@ impl Interp<'_> {
         name: &str,
         value: &Value,
     ) -> Result<StoreTaken, RunError> {
-        let (own_accessor, typed_instance) = zun_gc::with_current_heap(|heap| {
+        let (own_accessor, typed_instance, own_data) = zun_gc::with_current_heap(|heap| {
+            let typed = Self::is_typed_instance(heap, object);
             (
                 heap.dynamic_is_accessor(object, name)
                     .then(|| heap.dynamic_accessor_setter(object, name)),
-                Self::is_typed_instance(heap, object),
+                typed,
+                typed && heap.dynamic_has_own(object, name),
             )
         });
+        // `Object.defineProperty(instance, "name", ...)` made an own property
+        // of it, which hides the declared field or setter of that name.
+        if own_data && own_accessor.is_none() {
+            self.sync_declared_member(object, name, value);
+            return Ok(StoreTaken::No);
+        }
         let setter = match own_accessor {
             // Without a setter the write is dropped.
             Some(None) => return Ok(StoreTaken::Yes),

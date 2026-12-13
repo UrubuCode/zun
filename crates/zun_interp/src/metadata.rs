@@ -585,7 +585,12 @@ impl Interp<'_> {
                 && heap.array_len(object).is_none()
                 && object.has_typed_layout()
         });
-        if !typed || !self.type_rid_describes_object(object) {
+        // An own property (`Object.defineProperty(instance, ...)`) hides the
+        // declaration.
+        if !typed
+            || !self.type_rid_describes_object(object)
+            || zun_gc::with_current_heap(|heap| heap.dynamic_has_own(object, name))
+        {
             return None;
         }
         let mut current = object.typedef_rid();
@@ -631,6 +636,20 @@ impl Interp<'_> {
                 crate::integrity::named_store_refusal(heap, object, name)
             })
             .or_else(|| self.getter_only_refusal(object, name)),
+        }
+    }
+
+    /// Give the declared field `name` the value of the own property that hides
+    /// it, since code that knows the class reads the field directly; `name` of
+    /// an error is kept by the setter its prelude class declares.
+    pub(crate) fn sync_declared_member(&mut self, object: zun_gc::Obj, name: &str, value: &Value) {
+        if let MemberStore::Stored = self.instance_member_set(object, name, value) {
+            return;
+        }
+        let setter = self.instance_method_rid(object, &format!("set_{name}"));
+        if setter.is_some_and(|rid| !self.source_index().spans.contains_key(&rid)) {
+            // The prelude's setter only stores; it has nothing to throw.
+            let _ = self.instance_member_setter_call(object, name, value);
         }
     }
 

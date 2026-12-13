@@ -3334,7 +3334,18 @@ impl Interp<'_> {
             ));
         };
         let desc = self.normalize_descriptor(desc)?;
-        let ok = self.define_own_property(target, &key, desc);
+        zun_gc::root!(target = target);
+        let ok = self.define_own_property(target.get(), &key, desc);
+        if let (true, PropKey::Str(name)) = (ok, &key) {
+            let own = zun_gc::with_current_heap(|heap| {
+                let typed = heap.is_instance_bag(target.get());
+                typed.then(|| heap.dynamic_get(target.get(), name)).flatten()
+            });
+            if let Some(value) = own {
+                self.sync_declared_member(target.get(), name, &Value::Any(value));
+            }
+        }
+        let target = target.get();
         if strict {
             if !ok {
                 let shown = match &key {
@@ -3389,6 +3400,29 @@ impl Interp<'_> {
         let Some(target) = function_bag.or_else(|| args.first().and_then(object)) else {
             return Ok(Value::Bool(true));
         };
+        if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(target)) {
+            return Err(self.revoked_proxy_error("deleteProperty"));
+        }
+        // A proxy answers through its trap; refusing is a TypeError here.
+        if zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some()) {
+            let key = match args.get(1) {
+                Some(raw) if prop_key(raw).is_none() => Value::Str(self.dyn_to_string(raw)?.into()),
+                Some(key) => key.clone(),
+                None => return Err(RunError::BadToken),
+            };
+            let label = match prop_key(&key) {
+                Some(PropKey::Str(name)) => name,
+                _ => "Symbol()".to_string(),
+            };
+            let removed =
+                self.call_managed_collection("reflectDelete", &[Value::Object(target), key])?;
+            return match removed {
+                Value::Bool(false) => Err(RunError::Native(format!(
+                    "TypeError: 'deleteProperty' on proxy: trap returned falsish for property '{label}'"
+                ))),
+                _ => Ok(Value::Bool(true)),
+            };
+        }
         let key = args.get(1).and_then(prop_key).or_else(|| {
             // An `any` key that is not a string, number or symbol (a boolean,
             // an object, ...) names the property its string form spells.
