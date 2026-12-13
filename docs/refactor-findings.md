@@ -960,3 +960,36 @@ rest array, a `JitKind::Object` slot that `slot_fit` guarantees).
   one is refused compilation, and Tier 1's array ops have no null check
   (`emit_null_check` is used only for field access and calls). Verified with
   `ZUN_JIT_TRACE=1`. When `Array` is admitted, those ops need the check first.
+
+## Optional class fields (`a?: T`) — stage notes
+
+Found while carrying a class field's `?` from the OXC front end into sema, and
+deliberately **not** fixed in that stage:
+
+- **`obj.m?.()` fails verification.** An optional call of a method raises
+  `verification failed: in method '<main>' at offset N: StackUnderflow`. It has
+  nothing to do with `?` on a field: the same program with a **non-optional**
+  method, `class C { m(): string { ... } }` and `c.m?.()`, fails identically.
+  So the optional-call lowering drops a stack entry; measured with
+  `target/release/zun.exe run` on a three-line program.
+- **`obj.m!()` reports a bogus arity.** A non-null assertion on a method
+  reference, then a call, gives
+  `error: [SEM0001] function value expects 1 to 1 argument(s), found 0` — sema
+  appears to treat `m!` as a bare function value that still wants the receiver
+  as its first argument. Also reproduces with a non-optional method, so it is
+  independent of `?`. `obj.field!.member` (the same assertion on a *field*) is
+  fine, so this is specific to a method reference.
+  Both are why `tests/classes/optional-field-slots.ts` and
+  `crates/zun_vm/tests/equivalence_optional_class_fields.rs` call an optional
+  method through a `meth.m ? meth.m() : "absent"` guard rather than either
+  idiomatic spelling.
+- **`a?: C` for a class `C` answers `null`, node answers `undefined`.** An
+  optional field of class type keeps a typed, null-capable reference slot, so
+  an unassigned read decodes as `Value::Null`: `String(x) + "|" + typeof x`
+  prints `null|object` where node and Bun print `undefined|undefined`. This is
+  the layout divergence already recorded above for `C | null`, reached by a new
+  spelling; `== null`, which all three runtimes answer `true`, is what the
+  fixture compares, and the exact Zun strings are pinned by
+  `equivalence_optional_class_fields.rs`. Giving node's answer would mean
+  widening every optional class-typed field to `Ty::Any`, which is the trade
+  `C | null` already settled the other way.

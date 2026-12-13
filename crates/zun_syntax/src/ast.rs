@@ -189,6 +189,12 @@ pub struct ClassField {
     pub is_static: bool,
     /// Whether the field uses the `#private` spelling.
     pub is_private: bool,
+    /// Whether the field was declared with `?` (`a?: number`). This is kept
+    /// apart from `TypeAnnotation::nullable` because the two mean different
+    /// values in JavaScript: `?` admits `undefined`, `| null` admits `null`.
+    /// They do coincide on the only question a slot asks — can it hold an
+    /// absent value — so sema answers both through `Checker::widen_for_absent`.
+    pub is_optional: bool,
     /// Optional instance-field initializer, evaluated during construction.
     pub initializer: Option<Box<Expr>>,
 }

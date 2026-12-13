@@ -231,6 +231,12 @@ impl<'a> Checker<'a> {
                     self.text(&f.name).to_string()
                 };
                 let mut ty = self.resolve_annotation(&f.ty);
+                // `a?: number` must hold `undefined`; the `?` is the whole
+                // declaration of that, so it is answered here rather than left
+                // to `may_be_unset` to guess from the assignments.
+                if f.is_optional {
+                    ty = Self::widen_for_absent(ty);
+                }
                 // `x = 1` means `x: number = 1`, unless an earlier pass of the
                 // fixpoint saw an assignment store another type into it, or one
                 // of the refusals in `literal_field_ty` applies. Without this,

@@ -367,6 +367,9 @@ fn convert_computed_field(
             },
             is_static: false,
             is_private: true,
+            // A computed key is defined with `Object.defineProperty`, never
+            // through a typed slot, so optionality cannot apply to it.
+            is_optional: false,
             initializer: Some(Box::new(define(
                 Expr::Ident(crate::ast::synthetic_ident("this")),
                 Expr::Ident(key_temp),
@@ -438,6 +441,9 @@ fn declare_parameter_properties(
             ty,
             is_static: false,
             is_private: false,
+            // `constructor(private a?: number)`: the parameter property declares
+            // a field that the caller may leave absent.
+            is_optional: parameter.optional,
             initializer: undefined_initializer(span),
         });
     }
@@ -512,6 +518,7 @@ fn convert_field(
         ty: type_annotation,
         is_static: property.r#static,
         is_private,
+        is_optional: property.optional,
         // A field without an initializer defaults to
         // `undefined` (`void 0`), so the implicit
         // constructor always has a value for every slot.
@@ -571,6 +578,8 @@ fn convert_static_block(
         },
         is_static: true,
         is_private: false,
+        // A synthetic field for a `static { ... }` block: not a declaration.
+        is_optional: false,
         initializer: Some(Box::new(Expr::ComputedCall {
             callee: Box::new(arrow),
             args: Vec::new(),
@@ -666,6 +675,9 @@ fn infer_constructor_fields(
                 },
                 is_static: false,
                 is_private: false,
+                // Recovered from `this.x = ...` in the constructor; there is
+                // no declaration to carry a `?`.
+                is_optional: false,
                 initializer: Some(Box::new(Expr::Unary {
                     op: crate::ast::UnaryOp::Void,
                     operand: Box::new(Expr::Number {

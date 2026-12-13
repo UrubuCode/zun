@@ -104,16 +104,27 @@ impl<'a> Checker<'a> {
 
     pub(super) fn resolve_annotation(&mut self, annotation: &ast::TypeAnnotation) -> Ty {
         let ty = self.resolve_annotation_member(annotation);
-        // `C | null`: a class reference stays a typed (null-capable) reference.
-        // Every other `T | null` keeps the dynamic type, because a value slot of
-        // another kind has no null representation.
         if annotation.nullable {
-            return match ty {
-                Ty::Instance(_) => ty,
-                _ => Ty::Any,
-            };
+            return Self::widen_for_absent(ty);
         }
         ty
+    }
+
+    /// The type of a slot that must also be able to hold an absent value —
+    /// `null` from a `T | null` annotation, or `undefined` from a `?` on a
+    /// class field. `a?: number` with `constructor(a?: number)` is idiomatic,
+    /// strict-clean TypeScript, and before this widening `new C()` threw
+    /// "Cannot store undefined in the typed field `a`" where node answers
+    /// `undefined`.
+    ///
+    /// A class reference stays a typed (null-capable) reference. Every other
+    /// type becomes dynamic, because a value slot of another kind has no
+    /// representation for an absent value.
+    pub(super) fn widen_for_absent(ty: Ty) -> Ty {
+        match ty {
+            Ty::Instance(_) => ty,
+            _ => Ty::Any,
+        }
     }
 
     fn resolve_annotation_member(&mut self, annotation: &ast::TypeAnnotation) -> Ty {
