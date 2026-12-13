@@ -14,69 +14,73 @@ class StringObject {
 
     // The wrapper's method surface. A `StringObject` is an ordinary typed
     // prelude class, so sema resolves these through its method table; each one
-    // forwards to the primitive it boxes, which is where the real semantics
-    // (and the `zun:core` natives behind them) live. Declaring them here is
-    // what makes `new String(x).toUpperCase()` work without any prototype
-    // machinery. Methods whose JS form has optional arguments are declared
-    // with the same required arity the primitive's checker accepts today.
-    toUpperCase(): string { return this.value.toUpperCase(); }
+    // forwards to the primitive it boxes. They go through `any`, where every
+    // argument may be left out and takes the conversions of the specification.
+    toUpperCase(): string { return (this.value as any).toUpperCase(); }
 
-    toLowerCase(): string { return this.value.toLowerCase(); }
+    toLowerCase(): string { return (this.value as any).toLowerCase(); }
 
-    toLocaleUpperCase(): string { return this.value.toUpperCase(); }
+    toLocaleUpperCase(locales?: any): string { return (this.value as any).toLocaleUpperCase(locales); }
 
-    toLocaleLowerCase(): string { return this.value.toLowerCase(); }
+    toLocaleLowerCase(locales?: any): string { return (this.value as any).toLocaleLowerCase(locales); }
 
-    trim(): string { return this.value.trim(); }
+    trim(): string { return (this.value as any).trim(); }
 
-    trimStart(): string { return this.value.trimStart(); }
+    trimStart(): string { return (this.value as any).trimStart(); }
 
-    trimEnd(): string { return this.value.trimEnd(); }
+    trimEnd(): string { return (this.value as any).trimEnd(); }
 
-    charAt(index: number): string { return this.value.charAt(index); }
+    charAt(index?: any): string { return (this.value as any).charAt(index); }
 
-    charCodeAt(index: number): number { return this.value.charCodeAt(index); }
+    charCodeAt(index?: any): number { return (this.value as any).charCodeAt(index); }
 
-    // `codePointAt` is `undefined` past the end, so its result stays dynamic.
-    codePointAt(index: number): any { return this.value.codePointAt(index); }
+    codePointAt(index?: any): any { return (this.value as any).codePointAt(index); }
 
-    indexOf(needle: string): number { return this.value.indexOf(needle); }
+    at(index?: any): any { return (this.value as any).at(index); }
 
-    lastIndexOf(needle: string): number { return this.value.lastIndexOf(needle); }
+    indexOf(needle?: any, from?: any): number { return (this.value as any).indexOf(needle, from); }
 
-    includes(needle: string): boolean { return this.value.includes(needle); }
+    lastIndexOf(needle?: any, from?: any): number { return (this.value as any).lastIndexOf(needle, from); }
 
-    startsWith(prefix: string): boolean { return this.value.startsWith(prefix); }
+    includes(needle?: any, from?: any): boolean { return (this.value as any).includes(needle, from); }
 
-    endsWith(suffix: string): boolean { return this.value.endsWith(suffix); }
+    startsWith(needle?: any, from?: any): boolean { return (this.value as any).startsWith(needle, from); }
 
-    concat(other: string): string { return this.value.concat(other); }
+    endsWith(needle?: any, end?: any): boolean { return (this.value as any).endsWith(needle, end); }
 
-    repeat(count: number): string { return this.value.repeat(count); }
+    repeat(count?: any): string { return (this.value as any).repeat(count); }
 
-    slice(start: number, end: number): string { return this.value.slice(start, end); }
+    slice(start?: any, end?: any): string { return (this.value as any).slice(start, end); }
 
-    substring(start: number, end: number): string { return this.value.substring(start, end); }
+    substring(start?: any, end?: any): string { return (this.value as any).substring(start, end); }
 
-    split(separator: string): any[] { return this.value.split(separator); }
+    substr(start?: any, length?: any): string { return (this.value as any).substr(start, length); }
 
-    padStart(targetLength: number, fill: string): string {
-        return this.value.padStart(targetLength, fill);
+    split(separator?: any, limit?: any): any { return (this.value as any).split(separator, limit); }
+
+    padStart(targetLength?: any, fill?: any): string { return (this.value as any).padStart(targetLength, fill); }
+
+    padEnd(targetLength?: any, fill?: any): string { return (this.value as any).padEnd(targetLength, fill); }
+
+    replace(pattern?: any, replacement?: any): string { return (this.value as any).replace(pattern, replacement); }
+
+    replaceAll(pattern?: any, replacement?: any): string { return (this.value as any).replaceAll(pattern, replacement); }
+
+    match(pattern?: any): any { return (this.value as any).match(pattern); }
+
+    matchAll(pattern?: any): any { return (this.value as any).matchAll(pattern); }
+
+    search(pattern?: any): number { return (this.value as any).search(pattern); }
+
+    localeCompare(other?: any, locales?: any, options?: any): number { return (this.value as any).localeCompare(other, locales, options); }
+
+    normalize(form?: any): string { return (this.value as any).normalize(form); }
+
+    concat(...parts: any[]): string {
+        let text: string = this.value;
+        for (const part of parts) {
+            text = text + String(part);
+        }
+        return text;
     }
-
-    padEnd(targetLength: number, fill: string): string {
-        return this.value.padEnd(targetLength, fill);
-    }
-
-    replace(needle: string, replacement: string): string {
-        return this.value.replace(needle, replacement);
-    }
-
-    replaceAll(needle: string, replacement: string): string {
-        return this.value.replaceAll(needle, replacement);
-    }
-
-    localeCompare(other: string): number { return this.value.localeCompare(other); }
-
-    normalize(): string { return this.value.normalize(); }
 }

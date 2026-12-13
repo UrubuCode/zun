@@ -11,5 +11,18 @@ class NumberObject {
 
     valueOf(): number { return this.value; }
 
-    toString(): string { return numberObjectCore.toString(this.value); }
+    toString(radix?: any): string {
+        if (radix === undefined) {
+            return numberObjectCore.toString(this.value);
+        }
+        return (this.value as any).toString(radix);
+    }
+
+    toFixed(digits?: any): string { return (this.value as any).toFixed(digits); }
+
+    toExponential(digits?: any): string { return (this.value as any).toExponential(digits); }
+
+    toPrecision(digits?: any): string { return (this.value as any).toPrecision(digits); }
+
+    toLocaleString(locales?: any, options?: any): string { return (this.value as any).toLocaleString(locales, options); }
 }

@@ -1,0 +1,6 @@
+// The methods of String and Number objects, with optional arguments left out.
+const s = new String("a-b-c"), n = new Number(255.5), a: any = new String("xyx"), b: any = Object(7);
+console.log(s.slice(1), s.slice(-1), s.slice(1, 3), s.substring(2), s.split("-").join("|"), s.split("-", 2).length, s.repeat(2), s.padStart(7), s.padEnd(7, "*"), s.at(-1), s.indexOf("-"), s.indexOf("-", 2), s.lastIndexOf("-"), s.includes("b", 3), s.startsWith("b", 2), s.endsWith("b", 3), s.concat("1", 2 as any, "3"), s.charAt(), s.codePointAt(0), s.substr(2, 1));
+console.log(s.replace("-", "+"), s.replace(/-/g, "."), s.replaceAll("-", ""), s.match(/b/)!.index, s.search(/c/), [...s.matchAll(/-/g)].length, s.localeCompare("a-b-d"), s.normalize("NFC"), s.toUpperCase(), s.trim().length, s.replace(/b/, (m: string) => m + m));
+console.log(n.toFixed(2), n.toFixed(), n.toString(16), n.toString(), n.toPrecision(2), n.toExponential(1), n + 1, n.valueOf());
+console.log(a.slice(1), a.replaceAll("x", "q"), a.length, a[1], a.split("y").length, b.toFixed(1), b.toString(2), b + 1); a.extra = 1; console.log(a.extra, Object.keys(a).join(), (new String("a")).repeat(5), typeof s, s instanceof String, `${s}`, JSON.stringify(s));
