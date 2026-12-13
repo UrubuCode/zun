@@ -951,7 +951,10 @@ impl Checker<'_> {
         name: &str,
         init: &ast::Expr,
     ) -> bool {
-        if cx.is_module_scope || matches!(init, ast::Expr::Function(_)) {
+        // A module's own bindings live on the realm global; those of a block in
+        // it are locals like any other.
+        let of_module = cx.is_module_scope && cx.scopes.len() == 2;
+        if of_module || matches!(init, ast::Expr::Function(_)) {
             return false;
         }
         // Probe with a throwaway binding so the collector resolves the name.

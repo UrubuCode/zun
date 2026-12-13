@@ -1,0 +1,3 @@
+// `var` in a block of the module is a variable of the module.
+function f() { var s = 1; { let x = 0; var s = 2; } return s; } console.log(f()); function g() { { let x = 0; var t = 2; } return t; } console.log(g()); var a = 1; { let x = 0; var a = 2; } console.log(a); { let y = 0; var b = 3; } console.log(b); var c = 1; if (true) { let z = 1; var c = 5; } console.log(c);
+for (var i = 0; i < 2; i++) { var last = i; } console.log(i, last); var d = "t"; function rd() { return d; } { const k = 1; var d = "b" + k; } console.log(d, rd()); try { var e = 1; throw 0; } catch { let q = 1; var e = 2; } console.log(e); class TS { toString(x: any = 3) { return "TS" + x; } valueOf(y?: any) { return 4; } } const ts: any = new TS(); console.log(`${ts}`, ts + 1, String(ts));

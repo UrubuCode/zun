@@ -347,22 +347,7 @@ fn convert_bare_block(
     statements: &mut Vec<Stmt>,
 ) -> Result<(), String> {
     let span = |span: oxc_span::Span| Span::new(span.start, span.end);
-    let shadows_top_level = TOP_LEVEL_BLOCK.with(|cell| cell.get()) == block.span.start
-        && block.body.iter().any(|inner| {
-            matches!(
-                inner,
-                Statement::VariableDeclaration(decl)
-                    if !matches!(decl.kind, oxc_ast::ast::VariableDeclarationKind::Var)
-                        && decl.declarations.iter().any(|d| matches!(
-                            &d.id,
-                            BindingPattern::BindingIdentifier(id)
-                                if TOP_LEVEL_NAMES.with(|names| names.borrow().contains(id.name.as_str()))
-                        ))
-            )
-        });
-    let declares_lexical = (TOP_LEVEL_BLOCK.with(|cell| cell.get()) != block.span.start
-        || shadows_top_level)
-        && block.body.iter().any(|inner| {
+    let declares_lexical = block.body.iter().any(|inner| {
             matches!(
                 inner,
                 Statement::VariableDeclaration(decl)

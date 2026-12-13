@@ -29,10 +29,12 @@ pub(super) fn hoist_module_vars(body: &[Statement<'_>]) -> Vec<Stmt> {
     }
     let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for site in &sites {
-        let top_declared = sites
-            .iter()
-            .any(|other| other.name == site.name && (!other.nested || other.in_head))
-            || TOP_LEVEL_NAMES.with(|names| names.borrow().contains(&site.name));
+        // `var x` at the top as well as in a block is one variable: both become
+        // assignments to it. A loop head keeps its own declaration.
+        let same = || sites.iter().filter(|other| other.name == site.name);
+        let top_var = same().any(|other| !other.nested && !other.in_head);
+        let top_declared = same().any(|other| other.in_head)
+            || (!top_var && TOP_LEVEL_NAMES.with(|names| names.borrow().contains(&site.name)));
         if site.nested && !site.in_head && !top_declared && names.insert(site.name.clone()) {
             module_hoisted_lets.push(Stmt::Let {
                 name: Name {

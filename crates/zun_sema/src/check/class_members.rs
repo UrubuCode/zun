@@ -343,7 +343,8 @@ impl Checker<'_> {
                         continue;
                     };
                     let sig = &self.signatures[func as usize];
-                    if sig.is_static || sig.params.len() != 1 {
+                    // Called with no argument, whatever it could take.
+                    if sig.is_static || sig.params.len() != 1 + sig.optional_count {
                         continue;
                     }
                     // A routed (decorator-replaceable) method is already
