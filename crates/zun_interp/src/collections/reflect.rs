@@ -221,9 +221,9 @@ impl<'a> Interp<'a> {
                 if let Ok(Value::Str(key)) = unbox_arg(args.get(1).ok_or(RunError::BadToken)?) {
                     let accessors: &[&str] = zun_gc::with_current_heap(|heap| {
                         if heap.data_view_len(object).is_some() {
-                            &["buffer", "byteLength", "byteOffset"]
+                            &["buffer", "byteLength", "byteOffset"][..]
                         } else if heap.buffer_len(object).is_some() {
-                            &["byteLength", "maxByteLength", "resizable", "detached"]
+                            &["byteLength", "maxByteLength", "resizable", "detached"][..]
                         } else {
                             &[]
                         }
