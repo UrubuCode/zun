@@ -229,17 +229,19 @@ pub fn trim_module_with_roots(module: &Module, roots: &[u32]) -> Result<Module, 
         );
         tables.method_defs[index].body_offset = new_offset;
     }
-    Ok(Module {
-        entry_point: module.entry_point,
-        module_initializer: module.module_initializer,
-        code,
-        strings: module.strings.clone(),
-        blobs: module.blobs.clone(),
-        tables,
-        sequence_points: module.sequence_points.clone(),
-        requires_codegen: module.requires_codegen,
-        codegen_sites: module.codegen_sites.clone(),
-    })
+    // Built field by field rather than as a struct literal: `Module` also holds
+    // a private lazily built span index, which a fresh module starts without.
+    let mut trimmed = Module::new();
+    trimmed.entry_point = module.entry_point;
+    trimmed.module_initializer = module.module_initializer;
+    trimmed.code = code;
+    trimmed.strings = module.strings.clone();
+    trimmed.blobs = module.blobs.clone();
+    trimmed.tables = tables;
+    trimmed.sequence_points = module.sequence_points.clone();
+    trimmed.requires_codegen = module.requires_codegen;
+    trimmed.codegen_sites = module.codegen_sites.clone();
+    Ok(trimmed)
 }
 
 /// Compile source text with the standard prelude into a `.zm` module.
