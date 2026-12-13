@@ -7,7 +7,8 @@ use zun_interp::value::Value;
 fn int_recursion() {
     std::thread::Builder::new()
         .name("int-recursion-equivalence".into())
-        .stack_size(8 * 1024 * 1024)
+        // An interpreter frame takes some 80 KiB in a debug build.
+        .stack_size(64 * 1024 * 1024)
         .spawn(|| {
             assert_equivalent(
                 "function sumTo(n: int): int { if (n == 0) { return 0; } return n + sumTo(n - 1); }\n\

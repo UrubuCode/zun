@@ -432,18 +432,18 @@ fn delete_does_not_reach_a_typed_slot_in_either_spelling() {
     agrees("delete, annotated", &annotated, &["true 1"]);
 }
 
-/// `Object.defineProperty` likewise does not redefine a typed instance slot.
-/// Node answers `9`; Zun answers `1` in both spellings, before and after.
+/// `Object.defineProperty` with a value also reaches the typed slot it hides, so
+/// a typed read sees what Node answers.
 #[test]
-fn define_property_does_not_reach_a_typed_slot_in_either_spelling() {
+fn define_property_reaches_a_typed_slot_in_either_spelling() {
     let src = "//oxc\nclass P { x = 1; }\n\
                const o = new P();\n\
                Object.defineProperty(o, \"x\", { value: 9, writable: true });\n\
                console.log(o.x);\n";
-    agrees("defineProperty", src, &["1"]);
+    agrees("defineProperty", src, &["9"]);
 
     let annotated = src.replace("x = 1;", "x: number = 1;");
-    agrees("defineProperty, annotated", &annotated, &["1"]);
+    agrees("defineProperty, annotated", &annotated, &["9"]);
 }
 
 /// Reads that go round the slot — `JSON.stringify`, `Object.keys`,
