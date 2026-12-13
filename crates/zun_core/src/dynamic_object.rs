@@ -723,7 +723,10 @@ impl DynamicObject {
         let name = name.into();
         // Register the key in the ordered property table so own-key
         // enumeration sees function-valued properties in insertion order.
-        if !self.index.contains_key(&name) && !self.non_extensible {
+        // A key that holds a data value keeps its place and loses the value.
+        if let Some(&at) = self.index.get(&name) {
+            self.properties[at].1 = Any::void();
+        } else if !self.non_extensible {
             self.insert_new(name.clone(), Any::void());
         }
         self.string_functions.insert(name, function)

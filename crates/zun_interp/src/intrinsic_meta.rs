@@ -112,13 +112,7 @@ pub(crate) fn is_error_family(name: &str) -> bool {
 /// the same global under the same descriptor and must not rename it.
 pub(crate) fn builtin_class_name_in(heap: &mut zun_gc::Heap, token: u32) -> Option<String> {
     let global = heap.global_object();
-    let keys: Vec<String> = heap
-        .dynamic_keys(global)?
-        .into_iter()
-        .filter(|key| {
-            heap.dynamic_get(global, key).and_then(|any| any.as_class_descriptor()) == Some(token)
-        })
-        .collect();
+    let keys = builtin_class_names_in(heap, token);
     keys.iter()
         .find(|key| !heap.dynamic_is_writable(global, key))
         .or_else(|| keys.first())
@@ -128,16 +122,34 @@ pub(crate) fn builtin_class_name_in(heap: &mut zun_gc::Heap, token: u32) -> Opti
 /// Every realm global key bound to the class descriptor `token`. Several
 /// function-like globals share the `Object` descriptor, so a lookup that needs
 /// a specific one (statics) must consider all of them.
-fn builtin_class_names_in(heap: &mut zun_gc::Heap, token: u32) -> Vec<String> {
+///
+/// The global object holds every class and module binding of the program, and
+/// this is asked for each `instanceof` and static read on a constructor held in
+/// a value. The last answer for a token stands while the global has as many keys
+/// and the names still hold the token.
+fn builtin_class_names_in(heap: &mut zun_gc::Heap, token: u32) -> std::rc::Rc<Vec<String>> {
+    type Known = std::collections::HashMap<u32, (usize, std::rc::Rc<Vec<String>>)>;
+    thread_local! {
+        static KNOWN: std::cell::RefCell<Known> = std::cell::RefCell::default();
+    }
     let global = heap.global_object();
-    let Some(keys) = heap.dynamic_keys(global) else {
-        return Vec::new();
+    let holds = |key: &str| {
+        heap.dynamic_get(global, key).and_then(|any| any.as_class_descriptor()) == Some(token)
     };
-    keys.into_iter()
-        .filter(|key| {
-            heap.dynamic_get(global, key).and_then(|any| any.as_class_descriptor()) == Some(token)
-        })
-        .collect()
+    let count = heap.dynamic_key_count(global).unwrap_or(0);
+    let known = KNOWN.with(|known| known.borrow().get(&token).cloned());
+    if let Some((_, names)) = known.filter(|(at, _)| *at == count) {
+        if names.iter().all(|name| holds(name)) {
+            return names;
+        }
+    }
+    let mut names = heap.dynamic_keys(global).unwrap_or_default();
+    names.retain(|key| holds(key));
+    let names = std::rc::Rc::new(names);
+    if !names.is_empty() {
+        KNOWN.with(|known| known.borrow_mut().insert(token, (count, names.clone())));
+    }
+    names
 }
 
 /// Built-in constructors the specification gives no `prototype` property

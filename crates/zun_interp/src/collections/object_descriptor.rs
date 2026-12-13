@@ -1704,6 +1704,20 @@ impl<'a> Interp<'a> {
                     {
                         false
                     }
+                    // Until a prototype is relinked, an instance's chain is its
+                    // class's as compiled. Only a yes is certain: a subclass of
+                    // `Number` derives from a wrapper class of another name.
+                    Some(obj)
+                        if !crate::metadata::PROTOTYPE_RELINKED
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            && self.instance_class_prototype(obj).is_some()
+                            && self.types.is_assignable(obj.typedef_rid(), class_rid)
+                            && zun_gc::with_current_heap(|heap| {
+                                !heap.is_instance_bag(obj) || heap.dynamic_prototype(obj).is_none()
+                            }) =>
+                    {
+                        true
+                    }
                     // A typed instance answers through its prototype chain, so a
                     // relinked class prototype (`Object.setPrototypeOf(C.prototype, ..)`)
                     // changes the answer; typed code that statically knows the

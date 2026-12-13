@@ -653,6 +653,13 @@ impl Heap {
             .map(|properties| properties.keys().map(str::to_owned).collect())
     }
 
+    /// How many own string keys a dynamic object has.
+    pub fn dynamic_key_count(&self, object: Obj) -> Option<usize> {
+        self.dynamic_objects
+            .get(&(object.addr() as usize))
+            .map(zun_core::DynamicObject::len)
+    }
+
     /// Own string data-property entries of a dynamic object, in insertion order.
     pub fn dynamic_entries(&self, object: Obj) -> Option<Vec<(String, zun_core::Any)>> {
         self.dynamic_objects

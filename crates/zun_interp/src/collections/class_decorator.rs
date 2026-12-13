@@ -304,6 +304,12 @@ impl<'a> Interp<'a> {
                 }
                 let found = match operand {
                     Value::Function(_) => ctor == "Function" || ctor == "Object",
+                    // A primitive, though carried on the heap.
+                    Value::Object(obj)
+                        if zun_gc::with_current_heap(|heap| heap.bigint_value(obj).is_some()) =>
+                    {
+                        false
+                    }
                     // A `Buffer` is a byte view with the Node brand; a plain
                     // `Uint8Array` is not one.
                     Value::Object(obj) if ctor == "Buffer" => {
@@ -429,6 +435,24 @@ impl<'a> Interp<'a> {
                     } else {
                         handle
                     };
+                    // `String`, `Number` and `Boolean` read as values are their
+                    // coercion functions; their objects are of wrapper classes,
+                    // or of a class extending the built-in.
+                    if let Some(name) = self.coerce_ctor_name(handle) {
+                        if let Some(rid) = self.type_rid_of(&format!("{name}Object")) {
+                            let of_wrapper = self.call_managed_collection(
+                                "instanceofClass",
+                                &[value.clone(), Value::Int(i64::from(rid), zun_il::NumKind::I32)],
+                            )?;
+                            if matches!(of_wrapper, Value::Bool(true)) {
+                                return Ok(of_wrapper);
+                            }
+                        }
+                        return self.call_managed_collection(
+                            "instanceofBuiltin",
+                            &[value, Value::Str(name.into())],
+                        );
+                    }
                     // A function's own `[Symbol.hasInstance]` decides membership
                     // before the prototype-chain walk.
                     let bag = crate::function_expando_bag(handle);

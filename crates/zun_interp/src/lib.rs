@@ -2659,6 +2659,20 @@ pub(crate) fn function_of_linked_bag(bag: zun_gc::Obj) -> Option<zun_core::Any> 
 
 /// Map a function-valued receiver to its expando bag; other values pass through.
 pub(crate) fn expando_receiver(value: Value) -> Value {
+    // An array holds a function in a box of its own, which is not where the
+    // function keeps its properties.
+    let boxed = match &value {
+        Value::Object(object) => Some(*object),
+        Value::Any(any) => any
+            .as_object()
+            .filter(|address| *address != 0)
+            .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) }),
+        _ => None,
+    }
+    .and_then(|object| zun_gc::with_current_heap(|heap| heap.boxed_function(object)));
+    if let Some(handle) = boxed {
+        return Value::Object(function_expando_bag(handle));
+    }
     match value {
         Value::Function(handle) => Value::Object(function_expando_bag(handle)),
         // A function in its `any` cell is the same function.

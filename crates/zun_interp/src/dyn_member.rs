@@ -899,9 +899,6 @@ impl Interp<'_> {
                 }
             });
             zun_gc::with_current_heap_mut(|heap| {
-                if heap.dynamic_get_function(object, &name).is_none() {
-                    heap.dynamic_remove(object, &name);
-                }
                 heap.dynamic_set_function(object, name, handle);
             });
             push(stack, Value::Function(handle));
@@ -2039,9 +2036,6 @@ impl Interp<'_> {
                         } else {
                             heap.ensure_dynamic_entry(object);
                         }
-                    }
-                    if heap.dynamic_get_function(object, key).is_none() {
-                        heap.dynamic_remove(object, key);
                     }
                     heap.dynamic_set_function(object, key.as_ref().to_owned(), handle);
                 });
