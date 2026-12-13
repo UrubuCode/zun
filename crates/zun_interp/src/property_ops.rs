@@ -2393,6 +2393,7 @@ impl Interp<'_> {
         }
         let name = match key {
             PropKey::Sym(symbol) => {
+                Self::note_symbol_replaced(obj);
                 // Symbol-keyed data properties carry only an enumerable flag.
                 let value = desc.value.unwrap_or_else(zun_core::Any::void);
                 let enumerable = desc.enumerable.unwrap_or_else(|| {
@@ -3391,6 +3392,7 @@ impl Interp<'_> {
             self.dyn_to_string(raw).ok().map(PropKey::Str)
         });
         if let Some(PropKey::Sym(symbol)) = key {
+            Self::note_symbol_replaced(target);
             let removed =
                 zun_gc::with_current_heap_mut(|heap| heap.dynamic_delete_symbol(target, symbol));
             if !removed {

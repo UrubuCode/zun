@@ -777,9 +777,7 @@ impl<'a> Interp<'a> {
         let tp = zun_core::WellKnownSymbol::ToPrimitive.id();
         let handle = zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol_function(obj, tp))
             .or_else(|| {
-                self.class_symbol_methods
-                    .get(&(obj.typedef_rid(), tp.get()))
-                    .copied()
+                self.class_symbol_method(obj, tp)
             });
         // GetMethod returns undefined only for undefined/null. A hook that is
         // present but not callable is a TypeError, before any fallback: the
@@ -1032,9 +1030,7 @@ impl<'a> Interp<'a> {
         if let Some(handle) =
             zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol_function(target, symbol))
                 .or_else(|| {
-                    self.class_symbol_methods
-                        .get(&(target.typedef_rid(), symbol.get()))
-                        .copied()
+                    self.class_symbol_method(target, symbol)
                 })
         {
             return Ok(Value::Function(handle));

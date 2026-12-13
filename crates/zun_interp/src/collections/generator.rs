@@ -118,19 +118,11 @@ impl<'a> Interp<'a> {
                 if builtin {
                     return Ok(Value::Object(self.resolve_iterator(source)?));
                 }
-                let handle = zun_gc::with_current_heap(|heap| {
-                    heap.dynamic_get_symbol_function(source, iterator_id)
-                })
-                .or_else(|| {
-                    self.class_symbol_methods
-                        .get(&(source.typedef_rid(), iterator_id.get()))
-                        .copied()
-                })
-                .or_else(|| super::iterator_helpers::symbol_function_in_chain(source, iterator_id));
+                let handle = self.iteration_method(source, iterator_id)?;
                 let Some(handle) = handle else {
                     return Err(RunError::Native("TypeError: value is not iterable".into()));
                 };
-                let call_args = self.with_this_arg(handle, source, Vec::new());
+                let call_args = self.inherited_method_args(handle, source, Vec::new());
                 self.invoke_function_value(handle, call_args)
             }
             "generatorIteratorClose" => {

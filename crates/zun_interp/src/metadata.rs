@@ -637,6 +637,53 @@ impl Interp<'_> {
     }
 }
 
+/// Set by the first store, definition or deletion of a symbol-keyed property on
+/// the prototype of a class: until then the methods a class declares under
+/// symbols are the ones its instances have.
+static CLASS_SYMBOLS_CHANGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl Interp<'_> {
+    /// A script is changing a symbol-keyed property of `object`.
+    pub(crate) fn note_symbol_replaced(object: zun_gc::Obj) {
+        let of_class = zun_gc::with_current_heap(|heap| heap.dynamic_get(object, "constructor"))
+            .is_some_and(|constructor| constructor.as_class_descriptor().is_some());
+        if of_class {
+            CLASS_SYMBOLS_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The method the class of `object` supplies under `symbol`: what it or a
+    /// base declares, or what a script has put on a prototype since.
+    pub(crate) fn class_symbol_method(
+        &self,
+        object: zun_gc::Obj,
+        symbol: zun_core::SymbolId,
+    ) -> Option<zun_core::FunctionHandle> {
+        let declared = self.class_symbol_methods.get(&(object.typedef_rid(), symbol.get()));
+        if !CLASS_SYMBOLS_CHANGED.load(std::sync::atomic::Ordering::Relaxed) {
+            return declared.copied();
+        }
+        let Some(mut holder) = self.instance_class_prototype(object) else {
+            return declared.copied();
+        };
+        for _ in 0..256 {
+            let (found, next) = zun_gc::with_current_heap(|heap| {
+                let found = heap.dynamic_get_symbol_function(holder, symbol).or_else(|| {
+                    let held = heap.dynamic_get_symbol(holder, symbol)?.as_object()?;
+                    heap.boxed_function(unsafe { zun_gc::Obj::from_addr(held as *mut u64) })
+                });
+                (found, heap.dynamic_prototype(holder).and_then(|link| link.as_object()))
+            });
+            if found.is_some() {
+                return found;
+            }
+            holder = unsafe { zun_gc::Obj::from_addr(next? as *mut u64) };
+        }
+        None
+    }
+}
+
 /// Set by the first `Object.setPrototypeOf` / `Reflect.setPrototypeOf` of the
 /// program; until then no class prototype chain can differ from the metadata.
 pub(crate) static PROTOTYPE_RELINKED: std::sync::atomic::AtomicBool =

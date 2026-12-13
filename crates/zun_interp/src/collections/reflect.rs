@@ -334,6 +334,7 @@ impl<'a> Interp<'a> {
                         if let Some(answer) = self.proxy_symbol_key_op(target, symbol, true)? {
                             return Ok(Value::Bool(answer));
                         }
+                        Self::note_symbol_replaced(target);
                         zun_gc::with_current_heap_mut(|heap| {
                             heap.dynamic_delete_symbol(target, symbol)
                         });

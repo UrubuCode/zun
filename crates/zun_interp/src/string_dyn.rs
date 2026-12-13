@@ -534,9 +534,7 @@ impl<'a> Interp<'a> {
                 return self.callable_or_nullish(&Value::Any(value));
             }
             if current == source || self.type_rid_describes_object(current) {
-                let declared =
-                    self.class_symbol_methods.get(&(current.typedef_rid(), symbol.get()));
-                if let Some(&declared) = declared {
+                if let Some(declared) = self.class_symbol_method(current, symbol) {
                     return Ok(Some(declared));
                 }
             }

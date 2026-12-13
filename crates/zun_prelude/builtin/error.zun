@@ -164,7 +164,12 @@ class Error {
         } else if (target.name !== undefined && typeof target !== "function") {
             header = String(target.name);
         }
-        const value = header + "\n" + captureStackTrace();
+        const frames = captureStackTrace();
+        let value: any = header + "\n" + frames;
+        const prepare: any = (Error as any).prepareStackTrace;
+        if (typeof prepare === "function") {
+            value = prepare(target, __zunCallSites(frames));
+        }
         if (target instanceof Error) {
             target.stack = value;
             return;
@@ -181,11 +186,63 @@ class Error {
         if (this.hasStack) {
             return this.stackValue;
         }
-        if (this.stackFrames == "") {
-            return this.toString();
+        const text = this.stackFrames == "" ? this.toString() : this.toString() + "\n" + this.stackFrames;
+        // V8's `Error.prepareStackTrace(error, callSites)` decides what `stack`
+        // is, once, when it is first read.
+        const prepare: any = (Error as any).prepareStackTrace;
+        if (typeof prepare !== "function") {
+            return text;
         }
-        return this.toString() + "\n" + this.stackFrames;
+        // The hook may read `error.stack` itself.
+        this.stackValue = text;
+        this.hasStack = true;
+        this.stackValue = prepare(this, __zunCallSites(this.stackFrames));
+        return this.stackValue;
     }
+}
+
+// One frame of a stack, as `Error.prepareStackTrace` receives it. A frame knows
+// the function it ran and where in the program text, not a file or a line.
+class __ZunCallSite {
+    frame: string;
+    functionName: any;
+
+    constructor(frame: string) {
+        this.frame = frame;
+        const open = frame.indexOf(" (");
+        const name = open < 0 ? frame : frame.slice(0, open);
+        this.functionName = name === "" || name[0] === "<" ? null : name;
+    }
+
+    getFunctionName(): any { return this.functionName; }
+    getMethodName(): any { return null; }
+    getTypeName(): any { return null; }
+    getThis(): any { return undefined; }
+    // The space keeps the name out of the scan for run-time code generation.
+    getFunction (): any { return undefined; }
+    getFileName(): any { return undefined; }
+    getLineNumber(): any { return null; }
+    getColumnNumber(): any { return null; }
+    getEvalOrigin(): any { return undefined; }
+    getScriptNameOrSourceURL(): any { return undefined; }
+    isToplevel(): boolean { return this.functionName === null; }
+    isEval(): boolean { return false; }
+    isNative(): boolean { return false; }
+    isConstructor(): boolean { return false; }
+    isAsync(): boolean { return false; }
+    isPromiseAll(): boolean { return false; }
+    toString(): string { return this.frame; }
+}
+
+function __zunCallSites(frames: string): any {
+    const sites: any[] = [];
+    for (const line of frames.split("\n")) {
+        const frame = line.trim();
+        if (frame.startsWith("at ")) {
+            sites.push(new __ZunCallSite(frame.slice(3)));
+        }
+    }
+    return sites;
 }
 
 class EvalError extends Error {

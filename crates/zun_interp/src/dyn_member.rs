@@ -1576,9 +1576,7 @@ impl Interp<'_> {
                                 heap.dynamic_get_symbol_function(object, symbol)
                             })
                             .or_else(|| {
-                                self.class_symbol_methods
-                                    .get(&(object.typedef_rid(), symbol.get()))
-                                    .copied()
+                                self.class_symbol_method(object, symbol)
                             })
                             .or_else(|| {
                                 crate::collections::iterator_helpers::symbol_function_in_chain(
@@ -2091,6 +2089,7 @@ impl Interp<'_> {
                     push(stack, value);
                     return Ok(ArmFlow::Next);
                 }
+                Self::note_symbol_replaced(object);
                 zun_gc::with_current_heap_mut(|heap| {
                     if heap.array_len(object).is_some() || heap.regex_source(object).is_some() {
                         heap.ensure_dynamic_entry(object);

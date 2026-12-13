@@ -1,0 +1,5 @@
+// Error.prepareStackTrace decides what `stack` is.
+const E: any = Error; const t = (n: string, g: () => any) => { try { const v = g(); console.log(n, typeof v === "string" ? v.split("\n")[0] : JSON.stringify(v)); } catch (e) { console.log(n, String(e)); } };
+E.prepareStackTrace = (err: any, trace: any) => "custom:" + err.message + ":" + Array.isArray(trace); t("hook", () => new Error("m").stack); t("type", () => new TypeError("n").stack); t("cached", () => { const e: any = new Error("c"); const a = e.stack; E.prepareStackTrace = () => "other"; return a + "|" + e.stack; });
+E.prepareStackTrace = (_: any, trace: any) => trace; t("sites", () => { const s: any = (function here() { return new Error("q").stack; })(); return [Array.isArray(s), s.length > 0, typeof s[0].getFileName, typeof s[0].getLineNumber, typeof s[0].getFunctionName, typeof s[0].toString()]; }); t("capture", () => { const o: any = {}; E.captureStackTrace(o); return [Array.isArray(o.stack)]; });
+E.prepareStackTrace = undefined; t("off", () => new Error("z").stack); t("set", () => { const e: any = new Error("s"); e.stack = "mine"; return e.stack; });
