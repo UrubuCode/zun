@@ -24,12 +24,22 @@ fn aot_runtime_library() -> Option<std::path::PathBuf> {
     } else {
         "libzun_vm.a"
     };
+    // Search upward rather than at a fixed depth. Cargo does not put a test
+    // executable in one place: this suite has been observed running both from
+    // `target/<profile>/deps/` and from
+    // `target/<profile>/build/zun_cli/<hash>/out/`, and `parent().parent()`
+    // resolves to `target/<profile>` only for the first. From the second it
+    // named a build directory that never holds the staticlib, so with
+    // `ZUN_REQUIRE_AOT_RUNTIME=1` seven tests failed with "verified nothing"
+    // while the library sat in `target/<profile>` all along -- and without the
+    // variable they reported a pass having linked nothing, which is the exact
+    // failure this helper's doc comment was written to prevent.
     let library = test_exe
-        .parent()
-        .and_then(std::path::Path::parent)
-        .map(|path| path.join(name));
+        .ancestors()
+        .map(|path| path.join(name))
+        .find(|path| path.is_file());
 
-    let Some(library) = library.filter(|path| path.is_file()) else {
+    let Some(library) = library else {
         let message = format!(
             "{name} is not built, so this AOT fallback test verified nothing. Build it with `cargo build -p zun_vm`."
         );
