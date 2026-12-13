@@ -168,18 +168,12 @@ impl Checker<'_> {
             _ => None,
         };
         self.collect_mutated_names(&function.body.statements, &mut inner.mutated_names);
-        for (pname, slot) in declared_params {
-            if !function
-                .params
-                .iter()
-                .any(|p| p.is_rest || p.default_value.is_some())
-                && inner.mutated_names.contains(&pname)
-                && inner.mutated_names.contains(&format!("{pname}"))
-                && !matches!(inner.locals[slot as usize], Ty::Function(_))
-            {
-                inner.boxed.insert(slot);
-            }
-        }
+        self.box_mutated_parameters(
+            &mut inner,
+            &function.params,
+            &function.body.statements,
+            &declared_params,
+        );
         let mut body = self.check_block(&mut inner, &function.body);
         if let Some(binding) = self_binding {
             body.insert(0, binding);

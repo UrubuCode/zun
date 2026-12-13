@@ -171,3 +171,41 @@ pub(super) fn box_parameters(
         );
     }
 }
+
+impl Checker<'_> {
+    /// Give a cell to every parameter that is assigned and captured, before
+    /// the body is checked: all of its reads must go through the cell, those
+    /// that come before the capture included.
+    pub(crate) fn box_mutated_parameters(
+        &self,
+        cx: &mut FunctionCx,
+        params: &[ast::Param],
+        statements: &[ast::Stmt],
+        declared: &[(String, hir::LocalSlot)],
+    ) {
+        let mut default_names: HashSet<String> = HashSet::new();
+        for parameter in params {
+            if let Some(default_value) = parameter.default_value.as_deref() {
+                capture_analysis::collect_mutated_expr(self, default_value, &mut default_names);
+            }
+        }
+        cx.mutated_names.extend(default_names.iter().cloned());
+        for &(ref pname, slot) in declared {
+            // A body-level `var` of the same name is a separate binding (the
+            // parameter scope keeps the argument for default-value closures), so
+            // body closures never capture the parameter itself.
+            let shadowed_by_body = params.iter().any(|p| p.default_value.is_some() || p.is_rest)
+                && statements.iter().any(
+                    |statement| matches!(statement, ast::Stmt::Let { name, .. } if self.text(name) == *pname),
+                );
+            let needs_cell = if shadowed_by_body {
+                default_names.contains(pname) && default_names.contains(&format!("{pname}"))
+            } else {
+                cx.mutated_names.contains(pname) && cx.mutated_names.contains(&format!("{pname}"))
+            };
+            if needs_cell && !matches!(cx.locals[slot as usize], Ty::Function(_)) {
+                cx.boxed.insert(slot);
+            }
+        }
+    }
+}

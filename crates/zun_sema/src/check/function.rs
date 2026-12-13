@@ -105,30 +105,7 @@ impl Checker<'_> {
             cx.scopes[0].insert(NATIVE_SHELL_LOCAL.to_string(), shell);
             (shell, cx.declare("this", Ty::Any))
         });
-        let mut default_names: HashSet<String> = HashSet::new();
-        for parameter in &f.params {
-            if let Some(default_value) = parameter.default_value.as_deref() {
-                capture_analysis::collect_mutated_expr(self, default_value, &mut default_names);
-            }
-        }
-        cx.mutated_names.extend(default_names.iter().cloned());
-        for (pname, slot) in declared_params {
-            // A body-level `var` of the same name is a separate binding (the
-            // parameter scope keeps the argument for default-value closures), so
-            // body closures never capture the parameter itself.
-            let shadowed_by_body = f.params.iter().any(|p| p.default_value.is_some() || p.is_rest)
-                && f.body.statements.iter().any(
-                    |statement| matches!(statement, ast::Stmt::Let { name, .. } if self.text(name) == pname),
-                );
-            let needs_cell = if shadowed_by_body {
-                default_names.contains(&pname) && default_names.contains(&format!("{pname}"))
-            } else {
-                cx.mutated_names.contains(&pname) && cx.mutated_names.contains(&format!("{pname}"))
-            };
-            if needs_cell && !matches!(cx.locals[slot as usize], Ty::Function(_)) {
-                cx.boxed.insert(slot);
-            }
-        }
+        self.box_mutated_parameters(&mut cx, &f.params, &f.body.statements, &declared_params);
 
         let body = if f.is_extern && f.external_module.is_some() {
             let module = f.external_module.as_deref().unwrap_or_default();
