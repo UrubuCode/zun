@@ -699,6 +699,7 @@ impl Interp<'_> {
             "Uint16" => (2, "u16"),
             "Int32" => (4, "i32"),
             "Uint32" => (4, "u32"),
+            "Float16" => (2, "f16"),
             "Float32" => (4, "f32"),
             "Float64" => (8, "f64"),
             "BigInt64" => (8, "i64"),
@@ -734,6 +735,9 @@ impl Interp<'_> {
                 }
                 let n = self.dyn_to_number(&value)?;
                 Some(match signed_name {
+                    "f16" => {
+                        u64::from(u16::from_le_bytes(zun_core::Half::from_f64(n).to_le_bytes()))
+                    }
                     "f32" => u64::from((n as f32).to_bits()),
                     "f64" => n.to_bits(),
                     "i8" | "u8" => wrap_bits(n, 8) as u64,
@@ -776,6 +780,7 @@ impl Interp<'_> {
             "u16" => num(f64::from(bits as u16)),
             "i32" => num(f64::from(bits as u32 as i32)),
             "u32" => num(f64::from(bits as u32)),
+            "f16" => num(zun_core::Half::from_le_bytes((bits as u16).to_le_bytes()).to_f64()),
             "f32" => num(f64::from(f32::from_bits(bits as u32))),
             "f64" => num(f64::from_bits(bits)),
             "i64n" => Value::Int(bits as i64, zun_il::NumKind::I64),

@@ -228,6 +228,8 @@ static MANAGED_METHODS: &[ManagedMethod] = &[
         Bool,
         &[U64, F32, Bool],
     ),
+    row(DataView, "getFloat16", "dataViewGetFloat16", F64, &[U64, Bool]),
+    row(DataView, "setFloat16", "dataViewSetFloat16", Bool, &[U64, F64, Bool]),
     row(DataView, "getInt64", "dataViewGetInt64", I64, &[U64, Bool]),
     row(
         DataView,

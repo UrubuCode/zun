@@ -516,6 +516,17 @@ impl Interp<'_> {
                 crate::collections::request_builtin_member_only();
                 self.proto_dynamic_call(recv, name, args)
             }
+            "ArrayBuffer" => {
+                let ok = object.is_some_and(|o| {
+                    zun_gc::with_current_heap(|heap| {
+                        heap.buffer_len(o).is_some() && heap.typed_array_element(o).is_none()
+                    })
+                });
+                if !ok {
+                    return Err(self.proto_incompatible(class, name, &recv));
+                }
+                self.proto_dynamic_call(recv, name, args)
+            }
             "Array" => self.call_array_prototype_method(name, recv, args),
             "Object" => self.call_object_prototype_method(name, recv, args),
             _ => Err(RunError::BadToken),

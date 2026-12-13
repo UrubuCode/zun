@@ -820,6 +820,8 @@ pub(crate) fn managed_buffer_builtin(id: u32) -> Option<&'static str> {
         "dataViewSetInt32",
         "dataViewGetFloat32",
         "dataViewSetFloat32",
+        "dataViewGetFloat16",
+        "dataViewSetFloat16",
         "dataViewGetInt64",
         "dataViewSetInt64",
         "dataViewGetUint64",

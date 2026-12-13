@@ -142,6 +142,15 @@ macro_rules! typed_element_table {
                 read: read_u64, write: write_u64,
                 get: u64_array_get, set: u64_array_set
             },
+            {
+                variant: F16, repr: $crate::Half, arg: f64, width: 2,
+                js: "Float16Array", native: "f16Array",
+                elem_ty: "number", arg_ty: "number",
+                view_ty: F16Array, elem_native: F64, arg_native: F64,
+                encode: $crate::Half::from_f64,
+                read: read_f16, write: write_f16,
+                get: f16_array_get, set: f16_array_set
+            },
         }
     };
 }
@@ -150,6 +159,60 @@ macro_rules! typed_element_table {
 /// given. Named so the table reads as a table rather than as an exception.
 pub const fn same<T: Copy>(value: T) -> T {
     value
+}
+
+/// A number in the IEEE 754 binary16 format, the element of a `Float16Array`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Half(u16);
+
+impl Half {
+    pub const fn from_le_bytes(bytes: [u8; 2]) -> Self {
+        Self(u16::from_le_bytes(bytes))
+    }
+
+    pub const fn to_le_bytes(self) -> [u8; 2] {
+        self.0.to_le_bytes()
+    }
+
+    /// The nearest half, ties to even. Rounded straight from the double:
+    /// passing through `f32` would round twice.
+    pub fn from_f64(value: f64) -> Self {
+        let bits = value.to_bits();
+        let sign = ((bits >> 48) & 0x8000) as u16;
+        if value.is_nan() {
+            return Self(0x7e00);
+        }
+        let magnitude = value.abs();
+        // From half way between the largest half (65504) and 65536 on.
+        if magnitude >= 65520.0 {
+            return Self(sign | 0x7c00);
+        }
+        // One unit in the last place: 2^-24 for a subnormal, else 2^(e - 10).
+        let exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+        let exponent = exponent.max(-14);
+        let units = (magnitude * 2f64.powi(10 - exponent)).round_ties_even() as u32;
+        // A normal number has its leading bit (1024) in `units`; adding keeps
+        // the carry of one that rounds up to the next power of two.
+        let biased = ((exponent + 14) as u32) << 10;
+        Self(sign | (biased + units) as u16)
+    }
+
+    pub fn to_f64(self) -> f64 {
+        let sign = if self.0 & 0x8000 == 0 { 1.0 } else { -1.0 };
+        let fraction = f64::from(self.0 & 0x3ff);
+        match (self.0 >> 10) & 0x1f {
+            0 => sign * fraction * 2f64.powi(-24),
+            31 if fraction == 0.0 => sign * f64::INFINITY,
+            31 => f64::NAN,
+            exponent => sign * (1024.0 + fraction) * 2f64.powi(i32::from(exponent) - 25),
+        }
+    }
+}
+
+impl From<Half> for f64 {
+    fn from(half: Half) -> Self {
+        half.to_f64()
+    }
 }
 
 /// `Uint8ClampedArray`'s conversion: clamp into `0..=255` instead of wrapping,

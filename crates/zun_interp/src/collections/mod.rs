@@ -427,6 +427,8 @@ impl<'a> Interp<'a> {
             "dataViewSetInt32" => self.col_buffer(name, args),
             "dataViewGetFloat32" => self.col_buffer(name, args),
             "dataViewSetFloat32" => self.col_buffer(name, args),
+            "dataViewGetFloat16" => self.col_buffer(name, args),
+            "dataViewSetFloat16" => self.col_buffer(name, args),
             "dataViewGetInt64" => self.col_buffer(name, args),
             "dataViewSetInt64" => self.col_buffer(name, args),
             "dataViewGetUint64" => self.col_buffer(name, args),

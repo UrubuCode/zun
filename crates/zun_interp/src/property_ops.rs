@@ -200,10 +200,10 @@ pub(crate) const COLLECTION_METHODS: [(&str, &str, &str, usize, bool); 9] = [
 ];
 /// First kind of the `DataView.prototype` accessor method values; the kind
 /// selects a row of [`DATA_VIEW_METHODS`].
-pub(crate) const BUILTIN_DV_BASE: u32 = 32;
+pub(crate) const BUILTIN_DV_BASE: u32 = 200;
 /// `(js name, native, element kind, is float)`; every accessor takes an optional
 /// little-endian flag except the single-byte widths.
-pub(crate) const DATA_VIEW_METHODS: [(&str, &str, zun_il::NumKind, bool); 16] = [
+pub(crate) const DATA_VIEW_METHODS: [(&str, &str, zun_il::NumKind, bool); 18] = [
     ("getInt8", "dataViewGetInt8", zun_il::NumKind::I8, false),
     ("getUint8", "dataViewGetUint8", zun_il::NumKind::U8, false),
     ("getInt16", "dataViewGetInt16", zun_il::NumKind::I16, false),
@@ -220,6 +220,8 @@ pub(crate) const DATA_VIEW_METHODS: [(&str, &str, zun_il::NumKind, bool); 16] = 
     ("setUint32", "dataViewSetU32", zun_il::NumKind::U32, false),
     ("setFloat32", "dataViewSetFloat32", zun_il::NumKind::F32, true),
     ("setFloat64", "dataViewSetF64", zun_il::NumKind::F64, true),
+    ("getFloat16", "dataViewGetFloat16", zun_il::NumKind::F64, true),
+    ("setFloat16", "dataViewSetFloat16", zun_il::NumKind::F64, true),
 ];
 
 const OBJECT_PROTOTYPE_KEY: &str = "$Object.prototype";
@@ -838,6 +840,13 @@ impl Interp<'_> {
             );
             if let Some(class) = crate::intrinsic_meta::builtin_class_name_in(heap, token) {
                 crate::intrinsic_meta::install_prototype_methods(heap, proto, &class);
+            }
+            if is_class(heap, "DataView") {
+                for (index, entry) in DATA_VIEW_METHODS.iter().enumerate() {
+                    let method =
+                        zun_core::FunctionHandle::new_builtin_method(BUILTIN_DV_BASE + index as u32);
+                    heap.dynamic_set_method(proto, entry.0.to_owned(), method);
+                }
             }
             // `Symbol.prototype.description`: an accessor with a getter and no
             // setter (non-enumerable, configurable).

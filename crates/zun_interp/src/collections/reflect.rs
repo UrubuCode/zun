@@ -216,6 +216,24 @@ impl<'a> Interp<'a> {
                         return Ok(Value::Bool(hit));
                     }
                 }
+                // A buffer or a `DataView` has its members from its built-in
+                // prototype: accessors, then methods.
+                if let Ok(Value::Str(key)) = unbox_arg(args.get(1).ok_or(RunError::BadToken)?) {
+                    let accessors: &[&str] = zun_gc::with_current_heap(|heap| {
+                        if heap.data_view_len(object).is_some() {
+                            &["buffer", "byteLength", "byteOffset"]
+                        } else if heap.buffer_len(object).is_some() {
+                            &["byteLength", "maxByteLength", "resizable", "detached"]
+                        } else {
+                            &[]
+                        }
+                    });
+                    if !accessors.is_empty()
+                        && (accessors.contains(&&*key) || self.inherits_builtin_member(object, &key))
+                    {
+                        return Ok(Value::Bool(true));
+                    }
+                }
                 // `ToPropertyKey`: a non-string, non-symbol key is coerced to its
                 // string spelling, so `Reflect.has(o, undefined)` asks for
                 // `"undefined"` rather than failing. `prop_key` already covers
@@ -967,7 +985,10 @@ impl Interp<'_> {
         {
             return true;
         }
-        // Map and Set keep their methods in their own table.
+        // `DataView`, `Map` and `Set` keep their methods in tables of their own.
+        if class == "DataView" {
+            return crate::property_ops::DATA_VIEW_METHODS.iter().any(|entry| entry.0 == name);
+        }
         crate::property_ops::COLLECTION_METHODS
             .iter()
             .any(|(owner, method, ..)| *owner == class && *method == name)

@@ -728,26 +728,10 @@ impl Interp<'_> {
         } else {
             value
         };
-        // A `Map` / `Set` inherits its methods from the builtin prototype:
-        // `map.entries` read as a value is `Map.prototype.entries`. The
-        // collection is native storage with no prototype link to walk, so the
-        // read answered `undefined`.
+        // Native storage has no prototype link to walk: `map.entries` read as a
+        // value is `Map.prototype.entries`.
         let value = if matches!(value, Value::Void) {
-            let builtin = zun_gc::with_current_heap(|heap| {
-                if heap.map_entries(object).is_some() {
-                    Some("Map")
-                } else if heap.set_values(object).is_some() {
-                    Some("Set")
-                } else {
-                    None
-                }
-            });
-            builtin
-                .and_then(|class| self.builtin_prototype_by_name(class))
-                .and_then(|proto| {
-                    zun_gc::with_current_heap(|heap| heap.dynamic_get_function(proto, &name))
-                })
-                .map_or(Value::Void, Value::Function)
+            self.native_prototype_method(object, &name).unwrap_or(Value::Void)
         } else {
             value
         };
@@ -1795,6 +1779,9 @@ impl Interp<'_> {
                 {
                     self.function_prototype_member(key).unwrap_or(Value::Void)
                 }
+                Ok(Value::Void) if self.native_prototype_method(object, key).is_some() => {
+                    self.native_prototype_method(object, key).unwrap_or(Value::Void)
+                }
                 // An inherited `Object.prototype` method read off a plain
                 // dynamic object is a callable function value.
                 Ok(Value::Void)
@@ -2277,6 +2264,31 @@ fn getter_only(name: &str) -> String {
 }
 
 impl Interp<'_> {
+    /// The method `name` of the built-in prototype of a collection, buffer or
+    /// view, as a function value.
+    fn native_prototype_method(&self, object: zun_gc::Obj, name: &str) -> Option<Value> {
+        let class = zun_gc::with_current_heap(|heap| {
+            if heap.map_entries(object).is_some() {
+                Some("Map")
+            } else if heap.set_values(object).is_some() {
+                Some("Set")
+            } else if heap.typed_array_element(object).is_some() {
+                Some("TypedArray")
+            } else if heap.data_view_len(object).is_some() {
+                Some("DataView")
+            } else if heap.buffer_len(object).is_some() {
+                Some("ArrayBuffer")
+            } else {
+                None
+            }
+        })?;
+        let proto = match class {
+            "TypedArray" => Self::typed_array_prototype_singleton(),
+            _ => self.builtin_prototype_by_name(class)?,
+        };
+        zun_gc::with_current_heap(|heap| heap.dynamic_get_function(proto, name)).map(Value::Function)
+    }
+
     /// Whether `object` keeps declared fields in the fixed layout of its class.
     fn is_typed_instance(heap: &zun_gc::Heap, object: zun_gc::Obj) -> bool {
         (!heap.is_dynamic_object(object) || heap.is_instance_bag(object))

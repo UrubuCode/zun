@@ -419,6 +419,12 @@ macro_rules! number_element_any {
 
 number_element_any!(i8, i16, i32, u8, u16, u32, f32, f64);
 
+impl ElementAny for zun_core::Half {
+    fn into_any(self) -> zun_core::Any {
+        zun_core::Any::float(self.to_f64())
+    }
+}
+
 impl ElementAny for i64 {
     fn into_any(self) -> zun_core::Any {
         zun_core::Any::int(self)

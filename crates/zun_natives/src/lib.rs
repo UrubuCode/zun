@@ -74,6 +74,7 @@ pub const NATIVE_CARRIER_BASES: &[&str] = &[
     "Uint16Array",
     "Int32Array",
     "Uint32Array",
+    "Float16Array",
     "Float32Array",
     "Float64Array",
     "BigInt64Array",
@@ -173,6 +174,8 @@ pub enum NativeTy {
     I32Array,
     /// A managed Uint32Array view.
     U32Array,
+    /// A managed Float16Array view.
+    F16Array,
     /// A managed Float32Array view.
     F32Array,
     /// A managed Float64Array view.
@@ -930,7 +933,7 @@ mod tests {
             panic!("modules");
         };
         assert_eq!((reads.name, hooks.name), ("typedArrayAny", "hostHooks"));
-        assert_eq!(reads.functions.len(), 12, "11 reads and `numberToIndex`");
+        assert_eq!(reads.functions.len(), 13, "12 reads and `numberToIndex`");
         let before: usize = MODULES.iter().map(|m| m.functions.len()).sum::<usize>()
             - reads.functions.len()
             - hooks.functions.len();

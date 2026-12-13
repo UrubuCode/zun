@@ -345,6 +345,7 @@ impl Checker<'_> {
             "getUint32" => ("dataViewGetU32", Ty::Int(IntKind::U32), true),
             "getInt64" => ("dataViewGetInt64", Ty::Int(IntKind::I64), true),
             "getUint64" => ("dataViewGetUint64", Ty::Int(IntKind::U64), true),
+            "getFloat16" => ("dataViewGetFloat16", Ty::F64, true),
             "getFloat32" => ("dataViewGetFloat32", Ty::F32, true),
             "getFloat64" => ("dataViewGetF64", Ty::F64, true),
             "setInt8" => ("dataViewSetInt8", Ty::Int(IntKind::I8), false),
@@ -355,6 +356,7 @@ impl Checker<'_> {
             "setUint32" => ("dataViewSetU32", Ty::Int(IntKind::U32), true),
             "setInt64" => ("dataViewSetInt64", Ty::Int(IntKind::I64), true),
             "setUint64" => ("dataViewSetUint64", Ty::Int(IntKind::U64), true),
+            "setFloat16" => ("dataViewSetFloat16", Ty::F64, true),
             "setFloat32" => ("dataViewSetFloat32", Ty::F32, true),
             "setFloat64" => ("dataViewSetF64", Ty::F64, true),
             // Only called behind `data_view_accessor`, which lists exactly
@@ -555,6 +557,8 @@ pub(in crate::check) fn data_view_accessor(method: &str) -> bool {
             | "getUint32"
             | "getInt64"
             | "getUint64"
+            | "getFloat16"
+            | "setFloat16"
             | "getFloat32"
             | "getFloat64"
             | "setInt8"

@@ -62,6 +62,16 @@ impl ElementValue for f32 {
     }
 }
 
+impl ElementValue for zun_core::Half {
+    fn into_value(self) -> Value {
+        Value::Float(self.to_f64(), NumKind::F64)
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        f64::from_value(value).map(Self::from_f64)
+    }
+}
+
 impl ElementValue for f64 {
     fn into_value(self) -> Value {
         Value::Float(self, NumKind::F64)

@@ -11,7 +11,7 @@ class Atomics {
             throw new TypeError("[object Object] is not an integer shared typed array.");
         }
         const name: any = ta.constructor.name;
-        if (name === "Float32Array" || name === "Float64Array" || name === "Uint8ClampedArray") {
+        if (name === "Float16Array" || name === "Float32Array" || name === "Float64Array" || name === "Uint8ClampedArray") {
             throw new TypeError("[object Array] is not an integer shared typed array.");
         }
         if (

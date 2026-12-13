@@ -859,6 +859,14 @@ class __BuiltinUint32Array {
     }
 }
 
+class __BuiltinFloat16Array {
+    __native: any;
+
+    constructor(...args: any[]) {
+        this.__native = Reflect.construct(Float16Array, args, (this as any).constructor);
+    }
+}
+
 class __BuiltinFloat32Array {
     __native: any;
 

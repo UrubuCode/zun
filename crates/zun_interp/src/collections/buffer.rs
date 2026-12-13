@@ -534,6 +534,50 @@ impl<'a> Interp<'a> {
                     .ok_or(RunError::BadToken)?,
                 ))
             }
+            "dataViewGetFloat16" => {
+                let view =
+                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let relative = match args.get(1).ok_or(RunError::BadToken)? {
+                    Value::Int(value, _) => *value as usize,
+                    _ => return Err(RunError::BadToken),
+                };
+                let little_endian = match args.get(2).ok_or(RunError::BadToken)? {
+                    Value::Bool(value) => *value,
+                    _ => return Err(RunError::BadToken),
+                };
+                Ok(Value::Float(
+                    zun_gc::with_current_heap(|heap| {
+                        heap.data_view_get_u16(view, relative, little_endian)
+                    })
+                    .map(|bits| zun_core::Half::from_le_bytes(bits.to_le_bytes()).to_f64())
+                    .ok_or(RunError::BadToken)?,
+                    zun_il::NumKind::F64,
+                ))
+            }
+            "dataViewSetFloat16" => {
+                let view =
+                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let relative = match args.get(1).ok_or(RunError::BadToken)? {
+                    Value::Int(value, _) => *value as usize,
+                    _ => return Err(RunError::BadToken),
+                };
+                let value = match args.get(2).ok_or(RunError::BadToken)? {
+                    Value::Float(value, _) => *value,
+                    Value::Int(value, _) => *value as f64,
+                    _ => return Err(RunError::BadToken),
+                };
+                let little_endian = match args.get(3).ok_or(RunError::BadToken)? {
+                    Value::Bool(value) => *value,
+                    _ => return Err(RunError::BadToken),
+                };
+                Ok(Value::Bool(
+                    zun_gc::with_current_heap_mut(|heap| {
+                        let bits = u16::from_le_bytes(zun_core::Half::from_f64(value).to_le_bytes());
+                        heap.data_view_set_u16(view, relative, bits, little_endian)
+                    })
+                    .ok_or(RunError::BadToken)?,
+                ))
+            }
             "dataViewGetInt64" => {
                 let view =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;

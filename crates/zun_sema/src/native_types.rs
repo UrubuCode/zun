@@ -36,6 +36,7 @@ pub(super) fn native_ty(t: zun_natives::NativeTy) -> Ty {
         | N::U16Array
         | N::I32Array
         | N::U32Array
+        | N::F16Array
         | N::F32Array
         | N::F64Array
         | N::I64Array

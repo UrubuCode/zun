@@ -151,6 +151,8 @@ pub enum BufferViewKind {
     I32,
     /// Unsigned 32-bit elements (`Uint32Array`).
     U32,
+    /// 16-bit floating-point elements (`Float16Array`).
+    F16,
     /// 32-bit floating-point elements (`Float32Array`).
     F32,
     /// 64-bit floating-point elements (`Float64Array`).

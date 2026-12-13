@@ -14,7 +14,7 @@ fn window(element: TypedElement, elements: usize) -> (ByteBuffer, TypedArrayView
 
 #[test]
 fn the_table_has_every_kind_javascript_has() {
-    // The independent oracle: the eleven constructors ECMAScript defines,
+    // The independent oracle: the twelve constructors ECMAScript defines,
     // written out rather than read back from the table under test.
     let mut names: Vec<&str> = TypedElement::ALL
         .iter()
@@ -26,6 +26,7 @@ fn the_table_has_every_kind_javascript_has() {
         vec![
             "BigInt64Array",
             "BigUint64Array",
+            "Float16Array",
             "Float32Array",
             "Float64Array",
             "Int16Array",
@@ -44,7 +45,7 @@ fn element_widths_match_the_javascript_ones() {
     for kind in TypedElement::ALL {
         let expected = match kind.js_name() {
             "Int8Array" | "Uint8Array" | "Uint8ClampedArray" => 1,
-            "Int16Array" | "Uint16Array" => 2,
+            "Int16Array" | "Uint16Array" | "Float16Array" => 2,
             "Int32Array" | "Uint32Array" | "Float32Array" => 4,
             "Float64Array" | "BigInt64Array" | "BigUint64Array" => 8,
             other => panic!("unlisted kind {other}"),
@@ -180,6 +181,7 @@ fn every_kind_is_readable_through_exactly_its_own_accessor() {
             view.read_u16(&buffer, 0).is_some(),
             view.read_i32(&buffer, 0).is_some(),
             view.read_u32(&buffer, 0).is_some(),
+            view.read_f16(&buffer, 0).is_some(),
             view.read_f32(&buffer, 0).is_some(),
             view.read_f64(&buffer, 0).is_some(),
             view.read_i64(&buffer, 0).is_some(),
@@ -191,5 +193,36 @@ fn every_kind_is_readable_through_exactly_its_own_accessor() {
             "{} is readable through the wrong number of accessors",
             kind.js_name()
         );
+    }
+}
+
+#[test]
+fn halves_round_to_the_nearest_with_ties_to_even() {
+    use zun_core::Half;
+    // Pairs from the definition of the format, with both neighbours of a tie.
+    let cases = [
+        (0.0, 0.0), (1.0, 1.0), (0.1, 0.0999755859375), (65504.0, 65504.0),
+        (65519.99, 65504.0), (65520.0, f64::INFINITY), (-1e9, f64::NEG_INFINITY),
+        (2049.0, 2048.0), (2051.0, 2052.0), (2049.0000001, 2050.0),
+        (5.960464477539063e-8, 5.960464477539063e-8), (2.980232238769531e-8, 0.0),
+        (2.9802322387695316e-8, 5.960464477539063e-8),
+        (6.1035156e-5, 6.103515625e-5), (1.337, 1.3369140625),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(Half::from_f64(value).to_f64(), expected, "{value}");
+        assert_eq!(Half::from_f64(-value).to_f64(), -expected, "-{value}");
+    }
+    assert!(Half::from_f64(f64::NAN).to_f64().is_nan());
+    assert!(Half::from_f64(-0.0).to_f64().is_sign_negative());
+}
+
+#[test]
+fn every_half_survives_the_round_trip() {
+    for bits in 0..=u16::MAX {
+        let half = zun_core::Half::from_le_bytes(bits.to_le_bytes());
+        let value = half.to_f64();
+        if !value.is_nan() {
+            assert_eq!(zun_core::Half::from_f64(value), half, "{bits:#06x}");
+        }
     }
 }

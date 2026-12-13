@@ -512,7 +512,12 @@ const PROTOTYPE_METHODS: &[(&str, &[(&str, u32)])] = &[
             ("indexOf", 1), ("join", 1), ("lastIndexOf", 1), ("map", 1), ("reverse", 0),
             ("reduce", 1), ("reduceRight", 1), ("set", 1), ("slice", 2), ("some", 1),
             ("sort", 1), ("subarray", 2), ("toReversed", 0), ("toSorted", 1), ("with", 2),
+            ("toString", 0), ("toLocaleString", 0),
         ],
+    ),
+    (
+        "ArrayBuffer",
+        &[("slice", 2), ("resize", 1), ("transfer", 0), ("transferToFixedLength", 0)],
     ),
     ("Boolean", &[("toString", 0), ("valueOf", 0)]),
     // `Object.prototype`'s methods are not installed as own properties (the
@@ -803,6 +808,7 @@ const STATIC_METHODS: &[(&str, &[(&str, u32, &str)])] = &[
     ("Int32Array", TYPED_ARRAY_STATICS),
     ("Uint32Array", TYPED_ARRAY_STATICS),
     ("Float32Array", TYPED_ARRAY_STATICS),
+    ("Float16Array", TYPED_ARRAY_STATICS),
     ("Float64Array", TYPED_ARRAY_STATICS),
     ("BigInt64Array", TYPED_ARRAY_STATICS),
     ("BigUint64Array", TYPED_ARRAY_STATICS),

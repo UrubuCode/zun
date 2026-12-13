@@ -453,6 +453,8 @@ macro_rules! buffer_module {
             // Length-tracking `DataView` (NUCLEUS #17/#18): `new DataView(buffer,
             // offset?)` with no explicit length follows the buffer on resize.
             NativeFn { name: "dataViewTrackingNew", params: &[Opaque, U64], ret: Opaque, effects: Effects::DEFAULT, imp: unavailable },
+            NativeFn { name: "dataViewGetFloat16", params: &[DataView, U64, Bool], ret: F64, effects: Effects::DEFAULT, imp: unavailable },
+            NativeFn { name: "dataViewSetFloat16", params: &[DataView, U64, F64, Bool], ret: Bool, effects: Effects::DEFAULT, imp: unavailable },
         ],
     };
     };
