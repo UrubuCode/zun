@@ -152,6 +152,19 @@ function __zunDerivedThis(self: any): any {
     return self;
 }
 
+// What `return value` answers in a derived run-time constructor: an object
+// replaces the instance, `undefined` keeps it, anything else is a TypeError.
+// `cell[0]` holds `this`, read after `value` has been evaluated.
+function __zunDerivedReturn(value: any, cell: any): any {
+    if (value !== null && (typeof value === "object" || typeof value === "function")) {
+        return value;
+    }
+    if (value !== undefined) {
+        throw new TypeError("Derived constructors may only return object or undefined");
+    }
+    return __zunDerivedThis(cell[0]);
+}
+
 // Whether `allocated` is the object `new` hands a constructor of `cls`: one
 // that inherits from the class's prototype (the class or a subclass is being
 // instantiated), or a fresh empty object (`Reflect.construct` with an

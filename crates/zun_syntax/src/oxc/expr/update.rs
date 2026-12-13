@@ -53,7 +53,9 @@ pub(super) fn convert_update(
                 lhs: Box::new(boxed),
                 rhs: Box::new(Expr::Number {
                     value: 0.0,
-                    span: whole,
+                    // Off the operator's span, which `+x` uses: this keeps a
+                    // BigInt, and that refuses one.
+                    span: id_span,
                 }),
                 span: whole,
             };

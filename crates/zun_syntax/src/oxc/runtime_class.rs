@@ -217,6 +217,58 @@ fn this_cell_read(cell: Name, span: Span) -> Expr {
     }
 }
 
+/// Make every `return` of a derived constructor answer the object `super(...)`
+/// made, unless it returns an object of its own.
+fn return_derived_this(statements: &mut [Stmt], cell: Name, whole: Span) {
+    for statement in statements {
+        let block = match statement {
+            Stmt::Return { value, .. } => {
+                let this = this_cell_read(cell, whole);
+                *value = Some(match value.take() {
+                    None => helper_call("__zunDerivedThis", vec![this], whole),
+                    Some(value) => {
+                        let cell = Expr::Ident(cell);
+                        helper_call("__zunDerivedReturn", vec![value, cell], whole)
+                    }
+                });
+                continue;
+            }
+            Stmt::If { then_block, else_block, .. } => {
+                if let Some(block) = else_block {
+                    return_derived_this(&mut block.statements, cell, whole);
+                }
+                then_block
+            }
+            Stmt::Switch { cases, .. } => {
+                for case in cases {
+                    return_derived_this(&mut case.body.statements, cell, whole);
+                }
+                continue;
+            }
+            Stmt::Labeled { statement, .. } => {
+                return_derived_this(std::slice::from_mut(statement.as_mut()), cell, whole);
+                continue;
+            }
+            Stmt::Try { body, catches, finally, .. } => {
+                for catch in catches {
+                    return_derived_this(&mut catch.body.statements, cell, whole);
+                }
+                if let Some(block) = finally {
+                    return_derived_this(&mut block.statements, cell, whole);
+                }
+                body
+            }
+            Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForOf { body, .. }
+            | Stmt::ForIn { body, .. } => body,
+            _ => continue,
+        };
+        return_derived_this(&mut block.statements, cell, whole);
+    }
+}
+
 fn ident(text: &str) -> Expr {
     Expr::Ident(crate::ast::synthetic_ident(text))
 }
@@ -1088,6 +1140,7 @@ fn convert_members(
                 function.body.statements.splice(at..at, stores);
             }
             if has_base {
+                return_derived_this(&mut function.body.statements, this_binding, whole);
                 function
                     .body
                     .statements
