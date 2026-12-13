@@ -1,0 +1,2 @@
+// A variable of the program hides the built-in of its name, at the top and in functions.
+const Map: any = { x: 1, get() { return "mine"; } }; const JSON: any = { stringify: () => "S" }; const Promise: any = function (this: any) { this.z = 9; }; function use() { return [Map.x, Map.get(), JSON.stringify(1), new Promise().z, typeof Map].join(); } console.log(use()); const Math: any = { max: () => "M" }; function mm() { return Math.max(1, 2); } console.log(mm(), Math.max());

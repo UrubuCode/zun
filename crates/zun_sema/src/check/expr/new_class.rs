@@ -394,6 +394,8 @@ impl Checker<'_> {
         name: &str,
     ) -> bool {
         let local = cx.lookup(name).is_some() || cx.captures.contains_key(name);
+        let of_module =
+            at.span.start < self.prelude_start && self.module_globals.contains(name);
         match self.classes_by_name.get(name) {
             // `const C = class { ... }`: the variable is how the class is named,
             // and says with `: any` that nothing is known of its instances.
@@ -402,12 +404,12 @@ impl Checker<'_> {
             }
             Some(&class) => {
                 let of_prelude = self.classes[class as usize].span_start >= self.prelude_start;
-                local
-                    || (of_prelude
-                        && at.span.start < self.prelude_start
-                        && self.module_globals.contains(name))
+                local || (of_prelude && of_module)
             }
-            None => local && self.realm_globals.contains_key(name),
+            None => {
+                (local || of_module)
+                    && (self.realm_globals.contains_key(name) || matches!(name, "Math" | "Reflect"))
+            }
         }
     }
 

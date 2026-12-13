@@ -1,0 +1,2 @@
+// A variable of the program hides the built-in of its name, at the top and in functions.
+function f(console: any) { console.log("a"); console.table(1); return console.h.join(); } console.log(f({ h: [] as any[], log(x: any) { this.h.push("L" + x); }, table(x: any) { this.h.push("T" + x); } })); { const console = { log: (x: any) => globalThis.console.log("inner", x) }; console.log(1); } const g = () => { const console = { warn: () => "W" }; return (() => console.warn())(); }; console.log(g());

@@ -162,6 +162,19 @@ impl Checker<'_> {
                         span,
                     };
                 }
+                // A variable of the module hides the built-in of its name:
+                // `const console = new Recorder()`, read in a function. (The name
+                // of a class of the program is the class: `const C = class {}`
+                // itself reads it, to fill the variable.)
+                let own_class = self.classes_by_name.get(&text).is_some_and(|&class| {
+                    self.classes[class as usize].span_start < self.prelude_start
+                });
+                if !own_class
+                    && self.module_globals.contains(&text)
+                    && self.is_bound_over_class(cx, name, &text)
+                {
+                    return self.global_get_expr(&text, span);
+                }
                 // `String` / `Number` / `Boolean` as first-class values
                 // (callbacks such as `xs.map(String)`).
                 let coerce_name = match text.as_str() {
