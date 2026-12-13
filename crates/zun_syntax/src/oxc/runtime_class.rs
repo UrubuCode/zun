@@ -81,6 +81,9 @@ pub(super) struct RuntimeSuper {
 }
 
 thread_local! {
+    /// The names bound at the top of the module to a lowered class so far.
+    static MODULE_LOWERED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// The functions enclosing the node being converted, innermost last.
     static FUNCTION_SCOPES: std::cell::RefCell<Vec<FunctionScope>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -127,6 +130,15 @@ impl Drop for FrameGuard {
             });
         }
     }
+}
+
+/// Forget what an earlier parse on this thread recorded about its module.
+pub(super) fn begin_module() {
+    MODULE_LOWERED.with(|names| names.borrow_mut().clear());
+}
+
+fn lowered_at_module_level(name: &str) -> bool {
+    MODULE_LOWERED.with(|names| names.borrow().iter().any(|lowered| lowered == name))
 }
 
 /// Record that a function is being converted. A non-arrow function starts a
@@ -630,6 +642,9 @@ fn identifier_is_runtime_value(source: &str, name: &str, at: u32) -> bool {
             None => {}
         }
     }
+    if lowered_at_module_level(name) {
+        return true;
+    }
     if CHECKER_BASES.contains(&name) {
         return false;
     }
@@ -732,6 +747,8 @@ pub(super) fn register_runtime_binding(name: &str) {
                 scope.bindings.push(name.to_string());
                 scope.lowered.push(name.to_string());
             }
+        } else if !lowered_at_module_level(name) {
+            MODULE_LOWERED.with(|names| names.borrow_mut().push(name.to_string()));
         }
     });
 }
@@ -756,7 +773,7 @@ pub(super) fn names_runtime_class(name: &str) -> bool {
                 return false;
             }
         }
-        false
+        lowered_at_module_level(name)
     })
 }
 

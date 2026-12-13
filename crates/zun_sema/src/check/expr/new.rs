@@ -1,6 +1,32 @@
 use crate::check::*;
 
 impl Checker<'_> {
+    /// The arguments of a construction decided at run time, as one array:
+    /// `new C(a, ...xs)` passes `[a, ...xs]`.
+    pub(in crate::check) fn arguments_array(
+        &mut self,
+        cx: &mut FunctionCx,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> hir::Expr {
+        if super::has_spread(args) {
+            let elements = args
+                .iter()
+                .map(|arg| match arg {
+                    ast::Expr::Spread { expr, .. } => ast::ArrayElement::Spread((**expr).clone()),
+                    other => ast::ArrayElement::Expr(other.clone()),
+                })
+                .collect();
+            return self.check_expr(cx, &ast::Expr::ArrayLiteral { elements, span });
+        }
+        let elements = args.iter().map(|arg| Some(self.check_expr(cx, arg))).collect();
+        hir::Expr {
+            kind: hir::ExprKind::ArrayLiteral { elements },
+            ty: Ty::Array,
+            span,
+        }
+    }
+
     pub(in crate::check) fn check_new_dynamic(
         &mut self,
         cx: &mut FunctionCx,
@@ -41,13 +67,7 @@ impl Checker<'_> {
                     // the runtime constructs through it whenever the base is not
                     // a namespace exporting that class.
                     let member_value = self.check_expr(cx, callee);
-                    let elements: Vec<Option<hir::Expr>> =
-                        args.iter().map(|a| Some(self.check_expr(cx, a))).collect();
-                    let args_array = hir::Expr {
-                        kind: hir::ExprKind::ArrayLiteral { elements },
-                        ty: Ty::Array,
-                        span,
-                    };
+                    let args_array = self.arguments_array(cx, args, span);
                     if let Some((id, _)) = zun_natives::resolve("collections", "dynamicConstruct") {
                         return hir::Expr {
                             kind: hir::ExprKind::CallBuiltin {
@@ -86,13 +106,7 @@ impl Checker<'_> {
         if matches!(callee.ty, Ty::Any | Ty::Function(_)) {
             // A dynamic callee may hold a proxy over a class: construct through
             // it at run time (anything else throws a TypeError there).
-            let elements: Vec<Option<hir::Expr>> =
-                args.iter().map(|a| Some(self.check_expr(cx, a))).collect();
-            let args_array = hir::Expr {
-                kind: hir::ExprKind::ArrayLiteral { elements },
-                ty: Ty::Array,
-                span,
-            };
+            let args_array = self.arguments_array(cx, args, span);
             if let Some((id, _)) = zun_natives::resolve("collections", "proxyConstruct") {
                 return hir::Expr {
                     kind: hir::ExprKind::CallBuiltin {
@@ -126,13 +140,7 @@ impl Checker<'_> {
             self.error(span, "`new (expr)(...)` requires a Proxy-typed expression");
             return self.poison(span);
         }
-        let elements: Vec<Option<hir::Expr>> =
-            args.iter().map(|a| Some(self.check_expr(cx, a))).collect();
-        let args_array = hir::Expr {
-            kind: hir::ExprKind::ArrayLiteral { elements },
-            ty: Ty::Array,
-            span,
-        };
+        let args_array = self.arguments_array(cx, args, span);
         let Some((id, _)) = zun_natives::resolve("collections", "proxyConstruct") else {
             self.error(span, "missing `proxyConstruct` intrinsic");
             return self.poison(span);

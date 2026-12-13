@@ -1,0 +1,2 @@
+// Spread arguments of `new` on a value known at run time.
+class S1 { a: any[]; constructor(...a: any[]) { this.a = a; } static mk(...a: any[]) { return new this(...a); } static mk2(x: any, ...r: any[]) { return new this(x, ...r, "end"); } } class S2 extends S1 { v = 2; } console.log(S2.mk(1, 2).a.join(), (S2.mk(1) as any).v, S1.mk2(1, 2, 3).a.join()); const o: any = { C: S1, D: Date }; const xs: any = [5, 6]; console.log(new o.C(...xs, 7).a.join(), new o.D(...[2020, 1, 2]).getFullYear(), new (o.C as any)(...new Set([1, 2])).a.length);

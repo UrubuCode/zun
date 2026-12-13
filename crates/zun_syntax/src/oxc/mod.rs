@@ -106,6 +106,7 @@ pub fn parse_subset(source: &str, typescript: bool) -> Result<Program, Vec<Strin
     // module body, and they are drained into `classes` before the Program is
     // built.
     HOISTED_CLASSES.with(|cells| cells.borrow_mut().clear());
+    runtime_class::begin_module();
 
     // Reset the synthetic-identifier counters so generated temp names are
     // deterministic per compilation rather than depending on how many parses
@@ -182,6 +183,7 @@ pub fn parse_subset(source: &str, typescript: bool) -> Result<Program, Vec<Strin
                         Span::new(class_declaration.span.start, class_declaration.span.end);
                     let init = convert_runtime_class(source, class_declaration, id.name.as_str())
                         .map_err(|error| vec![error])?;
+                    runtime_class::register_runtime_binding(id.name.as_str());
                     top_level.push(Stmt::Let {
                         name: Name {
                             span: Span::new(id.span.start, id.span.end),

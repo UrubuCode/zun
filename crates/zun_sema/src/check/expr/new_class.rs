@@ -90,13 +90,7 @@ impl Checker<'_> {
                         ty: Ty::String,
                         span: class.span,
                     };
-                    let elements: Vec<Option<hir::Expr>> =
-                        args.iter().map(|a| Some(self.check_expr(cx, a))).collect();
-                    let args_array = hir::Expr {
-                        kind: hir::ExprKind::ArrayLiteral { elements },
-                        ty: Ty::Array,
-                        span,
-                    };
+                    let args_array = self.arguments_array(cx, args, span);
                     let Some((id, _)) = zun_natives::resolve("collections", "dynamicConstruct")
                     else {
                         self.error(span, "missing `dynamicConstruct` intrinsic");
@@ -129,13 +123,7 @@ impl Checker<'_> {
                         .is_some_and(|capture| matches!(capture.ty, Ty::Proxy | Ty::Any))))
         {
             let callee = self.check_expr(cx, &ast::Expr::Ident(*class));
-            let elements: Vec<Option<hir::Expr>> =
-                args.iter().map(|a| Some(self.check_expr(cx, a))).collect();
-            let args_array = hir::Expr {
-                kind: hir::ExprKind::ArrayLiteral { elements },
-                ty: Ty::Array,
-                span,
-            };
+            let args_array = self.arguments_array(cx, args, span);
             let Some((id, _)) = zun_natives::resolve("collections", "proxyConstruct") else {
                 self.error(span, "missing `proxyConstruct` intrinsic");
                 return Some(self.poison(span));
@@ -483,13 +471,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Option<hir::Expr> {
         let (id, _) = zun_natives::resolve("collections", "reflectConstruct")?;
-        let elements: Vec<Option<hir::Expr>> =
-            args.iter().map(|a| Some(self.check_expr(cx, a))).collect();
-        let args_array = hir::Expr {
-            kind: hir::ExprKind::ArrayLiteral { elements },
-            ty: Ty::Array,
-            span,
-        };
+        let args_array = self.arguments_array(cx, args, span);
         Some(hir::Expr {
             kind: hir::ExprKind::CallBuiltin {
                 id,
