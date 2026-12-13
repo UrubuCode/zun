@@ -12,6 +12,9 @@ pub struct OrderedMap {
     tombstones: Vec<Option<(Any, u64)>>,
     live_len: usize,
     dead_len: usize,
+    /// Buckets that are not free, those of deleted entries included. A probe
+    /// ends at a free bucket, so this stays under three quarters of them.
+    used_buckets: usize,
     /// Live cursors (`forEach`) pin the physical layout: while pinned the
     /// table never compacts, so a cursor index stays valid across mutation.
     pins: usize,
@@ -31,6 +34,7 @@ impl OrderedMap {
             tombstones: vec![None; 8],
             live_len: 0,
             dead_len: 0,
+            used_buckets: 0,
             pins: 0,
         }
     }
@@ -72,10 +76,13 @@ impl OrderedMap {
         }
         let index = self.entries.len();
         self.entries.push(Some((key, value, hash)));
+        if self.buckets[insertion_slot].is_none() {
+            self.used_buckets += 1;
+        }
         self.buckets[insertion_slot] = Some(index);
         self.tombstones[insertion_slot] = None;
         self.live_len += 1;
-        if self.live_len * 4 > self.buckets.len() * 3 {
+        if self.used_buckets * 4 > self.buckets.len() * 3 {
             self.rehash();
         }
         None
@@ -189,6 +196,7 @@ impl OrderedMap {
             self.tombstones = vec![None; 8];
             self.live_len = 0;
             self.dead_len = slots;
+            self.used_buckets = 0;
             return;
         }
         self.entries.clear();
@@ -196,10 +204,16 @@ impl OrderedMap {
         self.tombstones = vec![None; 8];
         self.live_len = 0;
         self.dead_len = 0;
+        self.used_buckets = 0;
     }
 
+    /// Free the buckets of deleted entries, in a larger table unless they were
+    /// at least half of it: a full table must not be rebuilt on every insert.
+    /// `entries` keeps its layout, so this is safe while pinned.
     fn rehash(&mut self) {
-        self.rebuild_buckets(self.buckets.len() * 2);
+        let buckets = self.buckets.len();
+        let grow = self.live_len * 2 > buckets;
+        self.rebuild_buckets(if grow { buckets * 2 } else { buckets });
     }
 
     fn rebuild_buckets(&mut self, capacity: usize) {
@@ -215,6 +229,7 @@ impl OrderedMap {
             }
         }
         self.buckets = buckets;
+        self.used_buckets = self.live_len;
         self.tombstones = vec![None; self.buckets.len()];
     }
 
