@@ -229,6 +229,11 @@ impl PromiseTable {
         std::mem::take(&mut self.unnoticed).into_iter().collect()
     }
 
+    /// Whether this promise is an unhandled rejection still to be reported.
+    pub fn is_unnoticed(&self, id: PromiseId) -> bool {
+        self.unnoticed.contains(&id)
+    }
+
     /// Whether any unhandled rejection is outstanding.
     pub fn has_unnoticed_rejections(&self) -> bool {
         !self.unnoticed.is_empty()

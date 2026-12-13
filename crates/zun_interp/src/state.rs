@@ -528,6 +528,20 @@ impl<'a> Interp<'a> {
                 roots,
             );
         }
+        // A promise rejected without a handler is reported at the end of the
+        // turn, with its reason, whether or not the program still holds it.
+        let promises = &self.async_state.promises;
+        if promises.has_unnoticed_rejections() {
+            for (&address, &(pid, hash)) in &self.async_state.pid_by_obj {
+                if promises.is_unnoticed(pid) {
+                    // SAFETY: rooted here since it was rejected, so alive.
+                    let promise = unsafe { Obj::from_addr(address as *mut u64) };
+                    if promise.identity_hash() == hash {
+                        roots.push(promise);
+                    }
+                }
+            }
+        }
         for timer in &self.async_state.timers.entries {
             let mut values = vec![timer.callback.clone()];
             values.extend(timer.args.iter().cloned());

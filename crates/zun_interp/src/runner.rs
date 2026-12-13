@@ -1077,6 +1077,31 @@ impl Interp<'_> {
         Err(RunError::Thrown(Value::Object(object.get())))
     }
 
+    /// Take the promises rejected without a handler, as an array that keeps
+    /// them alive: once taken, nothing else may refer to them, and what is run
+    /// for one can collect the others.
+    fn hold_unnoticed_rejections(&mut self) -> zun_gc::Obj {
+        let taken = self.async_state.promises.take_unnoticed_rejections();
+        // (An allocation only collects at the safepoints of running code.)
+        let promises: Vec<_> = taken.into_iter().map(|pid| self.promise_of_pid(pid)).collect();
+        zun_gc::with_current_heap_mut(|heap| {
+            let held = heap.alloc_array(promises.len());
+            for (index, promise) in promises.into_iter().enumerate() {
+                let value = promise.map_or(zun_core::Any::void(), |promise| {
+                    zun_core::Any::object(promise.addr() as usize)
+                });
+                heap.array_set(held, index, value);
+            }
+            held
+        })
+    }
+
+    fn held_promise(held: zun_gc::Obj, index: usize) -> Option<zun_gc::Obj> {
+        let address = zun_gc::with_current_heap(|heap| heap.array_get(held, index))?.as_object()?;
+        // SAFETY: an object the array holds is alive.
+        Some(unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
+    }
+
     /// With a rejection handler registered, give it each promise rejected
     /// without one so far. Whether any was offered (its handler may have queued
     /// work).
@@ -1084,21 +1109,34 @@ impl Interp<'_> {
         if !self.async_state.promises.has_unnoticed_rejections() {
             return Ok(false);
         }
-        let Some(handler) = Self::host_hook("onUnhandledRejection") else {
+        if Self::host_hook("onUnhandledRejection").is_none() {
             return Ok(false);
-        };
-        for pid in self.async_state.promises.take_unnoticed_rejections() {
-            let Some(promise) = self.promise_of_pid(pid) else {
+        }
+        let waiting = self.hold_unnoticed_rejections();
+        zun_gc::root!(waiting = waiting);
+        let count = zun_gc::with_current_heap(|heap| heap.array_len(waiting.get())).unwrap_or(0);
+        for index in 0..count {
+            let reason_of = |promise| {
+                let (reason, text) = zun_gc::with_current_heap(|heap| {
+                    (heap.promise_reason(promise), heap.promise_error(promise))
+                });
+                match reason {
+                    Some(reason) => Value::Any(reason),
+                    None => Value::Str(text.unwrap_or_default().to_string().into()),
+                }
+            };
+            let Some(promise) = Self::held_promise(waiting.get(), index) else {
                 continue;
             };
-            let (reason, text) = zun_gc::with_current_heap(|heap| {
-                (heap.promise_reason(promise), heap.promise_error(promise))
-            });
-            let reason = match reason {
-                Some(reason) => Value::Any(reason),
-                None => Value::Str(text.unwrap_or_default().to_string().into()),
+            let message = self.dyn_to_string(&reason_of(promise)).unwrap_or_default();
+            // Writing the reason out may have run code and moved everything.
+            let (Some(promise), Some(handler)) = (
+                Self::held_promise(waiting.get(), index),
+                Self::host_hook("onUnhandledRejection"),
+            ) else {
+                continue;
             };
-            let message = self.dyn_to_string(&reason).unwrap_or_default();
+            let reason = reason_of(promise);
             match self.call_host_hook(handler, vec![reason, Value::Object(promise)]) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -1122,9 +1160,11 @@ impl Interp<'_> {
         if !self.async_state.promises.has_unnoticed_rejections() {
             return;
         }
-        let unnoticed = self.async_state.promises.take_unnoticed_rejections();
-        for pid in unnoticed {
-            let promise = self.promise_of_pid(pid);
+        let waiting = self.hold_unnoticed_rejections();
+        zun_gc::root!(waiting = waiting);
+        let count = zun_gc::with_current_heap(|heap| heap.array_len(waiting.get())).unwrap_or(0);
+        for index in 0..count {
+            let promise = Self::held_promise(waiting.get(), index);
             let (reason, text) = match promise {
                 Some(promise) => zun_gc::with_current_heap(|heap| {
                     (heap.promise_reason(promise), heap.promise_error(promise))

@@ -112,3 +112,20 @@ fn a_context_follows_promises_and_microtasks() {
     );
     assert!(!failed);
 }
+
+/// Nothing but the report refers to these promises, and collections run both
+/// before it and inside the handler.
+#[test]
+fn rejections_waiting_to_be_reported_survive_collections() {
+    let (lines, failed) = run_source(
+        r#"import { hostHooks } from "zun:core";
+        function churn(n: number): number { const junk: any[] = []; for (let i = 0; i < n; i++) junk.push({ i }); return junk.length; }
+        hostHooks.onUnhandledRejection((reason: any, promise: any): boolean => { churn(60000); console.log(String(reason), promise instanceof Promise); return true; });
+        for (let i = 1; i <= 3; i++) Promise.reject(new Error("e" + i));
+        Promise.reject({ toString() { churn(60000); return "object"; } });
+        churn(150000);
+        setTimeout(() => console.log("end"), 5);"#,
+    );
+    assert_eq!(lines, ["Error: e1 true", "Error: e2 true", "Error: e3 true", "object true", "end"]);
+    assert!(!failed);
+}
