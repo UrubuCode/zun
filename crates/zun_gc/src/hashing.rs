@@ -16,7 +16,7 @@ impl Heap {
                 } else {
                     number
                 };
-                canonical.to_bits() ^ 0x22
+                spread(canonical.to_bits() ^ 0x22)
             }
             zun_core::AnyTag::Bool => value.as_bool().unwrap() as u64 ^ 0x33,
             zun_core::AnyTag::Object => {
@@ -38,7 +38,7 @@ impl Heap {
                         .environment()
                         .filter(|_| function.builtin_method().is_none())
                         .map_or(0, identity);
-                    return (u64::from(function.method_rid()) << 32) ^ environment ^ 0xaa;
+                    return spread((u64::from(function.method_rid()) << 32) ^ environment ^ 0xaa);
                 }
                 identity(address) ^ 0x44
             }
@@ -53,4 +53,12 @@ impl Heap {
             zun_core::AnyTag::Symbol => value.as_symbol().unwrap().get() ^ 0x99,
         }
     }
+}
+
+/// Carry the high bits of `bits` into the low ones, the only ones a table
+/// looks at. A whole number as a double has nothing but zeros there, so every
+/// number of a `Set` fell in one bucket.
+fn spread(bits: u64) -> u64 {
+    let mixed = bits.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    mixed ^ (mixed >> 32)
 }
