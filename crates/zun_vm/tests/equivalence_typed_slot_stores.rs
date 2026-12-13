@@ -347,3 +347,38 @@ fn a_native_loop_refuses_a_string_through_the_dyn_access_host_call() {
         "unexpected failure"
     );
 }
+
+/// A **frozen** instance refuses a write to a declared field reached through
+/// its fixed slot, as it already did through the by-name route and as node does
+/// in a module's strict code. The slot kept the old value, so the refusal is
+/// not a partial store.
+#[test]
+fn a_frozen_instance_refuses_a_write_to_a_declared_field() {
+    agrees(
+        "frozen typed store",
+        "//oxc\nclass F { x = 1; }\nconst f = new F();\nObject.freeze(f);\n\
+         try { f.x = 5; console.log(\"stored\"); } \
+         catch (e) { console.log(\"refused\"); }\nconsole.log(String(f.x));\n",
+        &["refused", "1"],
+    );
+}
+
+/// A **sealed** instance takes it. Sealing forbids adding and removing keys,
+/// not writing the ones already there, and a declared field is always already
+/// there -- node prints `stored` and `5`.
+///
+/// This is the fixture that refutes the two predicates tried before
+/// `can_set_existing`: `dynamic_is_frozen` and `named_store_refusal` both read
+/// a sealed typed instance as refusing, because the property table they
+/// consult is empty (the declared fields live in the fixed layout), and this
+/// program threw under each of them.
+#[test]
+fn a_sealed_instance_takes_a_write_to_a_declared_field() {
+    agrees(
+        "sealed typed store",
+        "//oxc\nclass S { x = 1; }\nconst s = new S();\nObject.seal(s);\n\
+         try { s.x = 5; console.log(\"stored\"); } \
+         catch (e) { console.log(\"refused\"); }\nconsole.log(String(s.x));\n",
+        &["stored", "5"],
+    );
+}

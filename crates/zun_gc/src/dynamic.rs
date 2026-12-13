@@ -583,6 +583,25 @@ impl Heap {
             .is_none_or(|p| p.can_set(name))
     }
 
+    /// [`dynamic_can_set`](Self::dynamic_can_set) for a property that exists
+    /// without being in the table: a typed class instance's declared field,
+    /// which lives in the fixed layout. A frozen object refuses it; a sealed
+    /// one does not.
+    pub fn dynamic_can_set_declared(&self, object: Obj, name: &str) -> bool {
+        self.dynamic_objects
+            .get(&(object.addr() as usize))
+            .is_none_or(|p| p.can_set_existing(name))
+    }
+
+    /// Whether `object` restricts writing a property that exists: the name-free
+    /// guard the typed store path asks before naming the field, since a typed
+    /// instance with no expandos has no table at all and answers `false`
+    /// without allocating.
+    pub fn dynamic_restricts_existing_writes(&self, object: Obj) -> bool {
+        self.dynamic_objects
+            .get(&(object.addr() as usize))
+            .is_some_and(|p| p.restricts_existing_writes())
+    }
     pub fn dynamic_can_delete(&self, object: Obj, name: &str) -> bool {
         self.dynamic_objects
             .get(&(object.addr() as usize))

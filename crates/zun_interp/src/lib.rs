@@ -2012,6 +2012,38 @@ impl Interp<'_> {
                     let plain = zun_gc::with_current_heap(|h| {
                         h.is_dynamic_object(obj) && !h.is_instance_bag(obj)
                     });
+                    // `Object.freeze` applies to a declared field reached
+                    // through its fixed slot as much as to one reached by name,
+                    // and answers it the same way.
+                    //
+                    // Asked name-free first: naming the field allocates a
+                    // `String` (`public_field_name`), and this arm runs on
+                    // every typed store, so the common case must not pay for
+                    // it. A typed instance with no expandos has no property
+                    // table, so the guard is one probe and no allocation.
+                    //
+                    // The predicate is the *existing property* one: a declared
+                    // field is always already there, so freezing refuses a
+                    // write to it and sealing does not. Both of the obvious
+                    // spellings are wrong here and were measured to be --
+                    // `dynamic_is_frozen` reads a sealed instance as frozen
+                    // (its granular arm scans the property table, which a
+                    // typed instance leaves empty, so `all` holds vacuously),
+                    // and `named_store_refusal` judges the field a *new* key
+                    // for the same reason and reports "not extensible".
+                    // `Object.seal(s); s.x = 5` answered a `TypeError` under
+                    // both, where node writes 5.
+                    if zun_gc::with_current_heap(|h| h.dynamic_restricts_existing_writes(obj)) {
+                        if let Some(name) = self.public_field_name(token) {
+                            let refused = zun_gc::with_current_heap(|heap| {
+                                !heap.dynamic_can_set_declared(obj, &name)
+                            });
+                            if refused {
+                                let message = integrity::read_only_store_message(&name);
+                                throw_native!(self, body, stack, pc, next - size, message);
+                            }
+                        }
+                    }
                     if !plain && !self.private_field_brand_ok(token.rid(), obj) {
                         // An instance of another class: its own field or setter
                         // of that name, else a new property of it.
