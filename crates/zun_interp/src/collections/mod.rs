@@ -10,6 +10,7 @@ pub(super) use zun_module::read_body;
 pub(super) use zun_sched::{Continuation, ContinuationId, Settlement, TaskId};
 
 pub(crate) mod add_any;
+mod dynamic_arithmetic;
 mod array_construct;
 mod array_iterate;
 mod array_mutate;
@@ -844,6 +845,7 @@ impl<'a> Interp<'a> {
                 self.async_state.context = crate::state::ContextValue(value);
                 Ok(Value::Void)
             }
+            "dynamicArithmetic" => self.dynamic_arithmetic(args),
             "takeNewTarget" => Ok(self.take_new_target()),
             "replacedMethod" => {
                 if let Some(Value::Str(name)) = args.first() {

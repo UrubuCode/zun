@@ -243,6 +243,8 @@ impl Checker<'_> {
             let mut rest_array = self.check_expr(cx, &ast::Expr::ArrayLiteral { elements, span });
             self.box_function_array_elements(&mut rest_array);
             call_args.push(rest_array);
+            let written = default_args::written_arguments(args);
+            self.announce_argument_count(func, &mut call_args, written);
             for (arg, &expected) in call_args.iter_mut().zip(&param_tys).skip(1).take(fixed) {
                 coerce_numeric_literal(arg, expected);
                 if !expected.is_error()
@@ -627,6 +629,8 @@ default_count: 0,
             let mut rest_array = self.check_expr(cx, &ast::Expr::ArrayLiteral { elements, span });
             self.box_function_array_elements(&mut rest_array);
             call_args.push(rest_array);
+            let written = default_args::written_arguments(args);
+            self.announce_argument_count(ctor, &mut call_args, written);
             for (arg, &expected) in call_args.iter_mut().zip(&param_tys[1..]).take(fixed) {
                 coerce_numeric_literal(arg, expected);
                 if !expected.is_error()

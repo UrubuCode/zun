@@ -233,7 +233,12 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
                 let super_at = ctor.body.statements.iter().position(|s| {
                     matches!(s, ast::Stmt::Expr(ast::Expr::Call { callee, .. }) if name_is(source, callee, "super"))
                 });
-                let at = super_at.map_or(0, |i| i + 1);
+                // `arguments` is built first: an initializer may call functions.
+                let head = usize::from(matches!(
+                    ctor.body.statements.first(),
+                    Some(ast::Stmt::Let { name, .. }) if name_is(source, name, "arguments")
+                ));
+                let at = super_at.map_or(head, |i| i + 1);
                 ctor.body.statements.splice(at..at, statements);
             }
             None => {

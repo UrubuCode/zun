@@ -261,6 +261,10 @@ impl Checker<'_> {
                     }
                 };
                 let func_index = self.signatures.len() as u32;
+                if matches!(m.body.statements.first(), Some(ast::Stmt::Let { name, .. }) if self.text(name) == "arguments")
+                {
+                    self.arguments_functions.insert(func_index);
+                }
                 let mut twin_static = false;
                 match self.methods_by_class[class_idx].get(&name).copied() {
                     None => {

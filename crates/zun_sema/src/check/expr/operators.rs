@@ -94,10 +94,27 @@ impl Checker<'_> {
             ast::Expr::Number { span: s, .. } if *s == span
         ) && matches!(op, ast::BinaryOp::Add | ast::BinaryOp::Sub);
         let step_is_one = matches!(rhs.as_ref(), ast::Expr::Number { value, .. } if *value == 1.0);
+        // The old value `x++` answers is written `(x as any) - 0`, with the zero
+        // on the span of `x`.
+        let old_value = matches!(
+            (lhs.as_ref(), rhs.as_ref()),
+            (ast::Expr::Cast { expr, span: cast, .. }, ast::Expr::Number { value, span: zero })
+                if *cast == span && *value == 0.0 && expr.span() == *zero
+        );
         let mut lhs = self.check_expr(cx, lhs);
         let mut rhs = self.check_expr(cx, rhs);
         self.type_number_array_reads(cx, *op, &mut lhs, &mut rhs);
         // `++`/`--` on a dynamic operand is ToNumeric(x) ± 1, never concatenation.
+        if (old_value || update_step && step_is_one) && lhs.ty == Ty::Any && self.mentions_bigint {
+            let operator = match op {
+                _ if old_value => "numeric",
+                ast::BinaryOp::Add => "++",
+                _ => "--",
+            };
+            if let Some(step) = self.dynamic_arithmetic(operator, lhs.clone(), None, span) {
+                return step;
+            }
+        }
         if update_step && step_is_one && lhs.ty == Ty::Any {
             lhs = self.to_number_expr(lhs);
         }
@@ -248,6 +265,29 @@ impl Checker<'_> {
             }
             self.error(span, "BigInt supports arithmetic and comparison operators");
             return self.poison(span);
+        }
+        if self.may_be_bigints(lhs.ty, rhs.ty) {
+            let operator = match op {
+                ast::BinaryOp::Sub => Some("-"),
+                ast::BinaryOp::Mul => Some("*"),
+                ast::BinaryOp::Div => Some("/"),
+                ast::BinaryOp::Rem => Some("%"),
+                ast::BinaryOp::Pow => Some("**"),
+                ast::BinaryOp::BitAnd => Some("&"),
+                ast::BinaryOp::BitOr => Some("|"),
+                ast::BinaryOp::BitXor => Some("^"),
+                ast::BinaryOp::Shl => Some("<<"),
+                ast::BinaryOp::Shr => Some(">>"),
+                ast::BinaryOp::UShr => Some(">>>"),
+                _ => None,
+            };
+            if let Some(operator) = operator {
+                if let Some(result) =
+                    self.dynamic_arithmetic(operator, lhs.clone(), Some(rhs.clone()), span)
+                {
+                    return result;
+                }
+            }
         }
         // `number ** number` routes to the `Math.pow` intrinsic (JS
         // exponent semantics, NaN/Infinity edges included). Integer `**`
@@ -584,6 +624,18 @@ impl Checker<'_> {
                     ty: native_ty(native.ret),
                     span,
                 };
+            }
+        }
+        if operand.ty == Ty::Any && self.mentions_bigint {
+            let operator = match op {
+                ast::UnaryOp::Neg => Some("neg"),
+                ast::UnaryOp::BitNot => Some("~"),
+                _ => None,
+            };
+            if let Some(result) = operator
+                .and_then(|operator| self.dynamic_arithmetic(operator, operand.clone(), None, span))
+            {
+                return result;
             }
         }
         // `!x` on a non-boolean operand: JS ToBoolean first.

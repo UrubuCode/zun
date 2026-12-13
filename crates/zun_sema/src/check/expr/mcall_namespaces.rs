@@ -667,6 +667,8 @@ impl Checker<'_> {
                     // hidden class parameter; `param_tys` here has neither.
                     let fixed = rest_slot.saturating_sub(1);
                     let mut checked = self.gather_rest_call_args(cx, args, &param_tys, fixed, span)?;
+                    let written = crate::check::default_args::written_arguments(args);
+                    self.announce_argument_count(func, &mut checked, written);
                     if hidden_class {
                         let token = zun_natives::USER_CLASS_FLAG | (class_index + 1);
                         checked.insert(0, self.realm_descriptor_expr(token, span));

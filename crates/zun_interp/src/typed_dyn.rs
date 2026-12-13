@@ -1047,7 +1047,7 @@ impl Interp<'_> {
                             );
                             match result {
                                 Ok(v) => {
-                                    let n = self.dyn_to_number(&v)?;
+                                    let n = self.strict_number(v)?;
                                     if n > 0.0 {
                                         hi = mid;
                                     } else {

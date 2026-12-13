@@ -62,5 +62,15 @@ pub const MODULE: crate::Module = crate::Module {
             imp: unavailable,
         },
         hook("asyncContextSet"),
+        // `dynamicArithmetic(operator, left, right)`: an arithmetic or bitwise
+        // operator whose operands may both be BigInts at run time. A unary one
+        // (`numeric`, `neg`, `~`, `++`, `--`) takes its operand on the left.
+        NativeFn {
+            name: "dynamicArithmetic",
+            params: &[Str, Opaque, Opaque],
+            ret: Opaque,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
     ],
 };

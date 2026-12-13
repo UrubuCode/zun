@@ -242,6 +242,15 @@ impl Checker<'_> {
             ))
             || (receiver.ty == Ty::F64 && mname == "toLocaleString")
         {
+            // Anything but a string and a literal tag takes the conversions and
+            // options of the run-time call.
+            let that_count = usize::from(mname == "localeCompare");
+            let plain = args.len() == that_count
+                || (args.len() == that_count + 1
+                    && matches!(args[that_count], ast::Expr::String { .. }));
+            if receiver.ty == Ty::String && !plain {
+                return self.mcall_view_dynamic_forced(cx, receiver, mname, _method, args, span);
+            }
             let (module, native, leading) = match (receiver.ty, mname) {
                 (Ty::String, "localeCompare") => ("string", "localeCompare", 1usize),
                 (Ty::String, "toLocaleLowerCase") => ("string", "toLocaleLowerCase", 0),
@@ -261,9 +270,18 @@ impl Checker<'_> {
             }
             let mut call_args = Vec::new();
             if leading == 1 {
-                let that = self.check_expr(cx, &args[0]);
+                let mut that = self.check_expr(cx, &args[0]);
                 if !that.ty.is_error() && that.ty != Ty::String {
-                    self.error(that.span, "`localeCompare` argument must be a string");
+                    if let Some((id, _)) = zun_natives::resolve("collections", "stringCoerce") {
+                        that = hir::Expr {
+                            span: that.span,
+                            kind: hir::ExprKind::CallBuiltin {
+                                id,
+                                args: vec![Self::box_to_any(that)],
+                            },
+                            ty: Ty::String,
+                        };
+                    }
                 }
                 call_args.push(that);
             }

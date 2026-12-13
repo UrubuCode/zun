@@ -10,6 +10,34 @@
 use crate::check::*;
 
 impl Checker<'_> {
+    /// Whether a subclass overrides `func`, the method `name`, with its rest
+    /// parameter elsewhere, or where only one of the two has one. The caller
+    /// gathers the arguments for `func`, and the vtable would hand them to a
+    /// method expecting another shape.
+    fn override_gathers_differently(&self, func: u32, name: &str) -> bool {
+        let rest = self.signatures[func as usize].rest_param;
+        let method = |class: usize| {
+            self.methods_by_class.get(class).and_then(|methods| methods.get(name)).copied()
+        };
+        (0..self.classes.len()).any(|class| {
+            let differs = method(class).is_some_and(|other| {
+                let other = &self.signatures[other as usize];
+                !other.is_static && other.rest_param != rest
+            });
+            let mut ancestor = self.classes[class].base.filter(|_| differs);
+            for _ in 0..self.classes.len() {
+                let Some(current) = ancestor else { break };
+                if method(current as usize) == Some(func) {
+                    return true;
+                }
+                ancestor = self.classes[current as usize].base;
+            }
+            false
+        })
+    }
+}
+
+impl Checker<'_> {
     /// Resolve the receiver's class and the method to call (including the
     /// `addEventListener` object-form reroute and lexical private binding),
     /// then invoke it via `mcall_instance_invoke`.
@@ -142,8 +170,12 @@ impl Checker<'_> {
         }
         // Any other spread (over fixed parameters, or with arguments around it)
         // has a count known only at run time: the call is dispatched by name,
-        // with the flattened list as its arguments.
-        if !private_direct && args.iter().any(|a| matches!(a, ast::Expr::Spread { .. })) {
+        // with the flattened list as its arguments. So is a call that may land on
+        // an override gathering its arguments differently.
+        if !private_direct
+            && (args.iter().any(|a| matches!(a, ast::Expr::Spread { .. }))
+                || self.override_gathers_differently(func, &mname))
+        {
             if let Some((id, _)) = zun_natives::resolve("array", "methodCallSpread") {
                 let elements = args
                     .iter()
@@ -270,6 +302,12 @@ impl Checker<'_> {
                     return routed;
                 }
             }
+        }
+        // With no declared parameter every argument is in the rest already, and
+        // the last one here would be the receiver.
+        if rest_index.is_some_and(|rest| rest > 1) {
+            let written = default_args::written_arguments(args);
+            self.announce_argument_count(func, &mut call_args, written);
         }
         if rest_index.is_none() && sig.is_generator {
             return self.generator_method_call(func, call_args, span);

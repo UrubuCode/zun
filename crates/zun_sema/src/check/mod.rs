@@ -61,6 +61,7 @@ mod builtins;
 mod class_members;
 mod construct;
 mod decorators;
+mod dynamic_arithmetic;
 mod expr;
 mod function;
 mod helpers;
@@ -287,6 +288,9 @@ fn check_once(
         retyped_lets: HashSet::new(),
         global_stores: HashMap::new(),
         inferred_globals: HashMap::new(),
+        mentions_bigint: dynamic_arithmetic::mentions_bigint(
+            &source[..source.rfind(PRELUDE_MARK).unwrap_or(source.len())],
+        ),
         source,
         diagnostics,
         signatures: Vec::new(),
@@ -908,6 +912,8 @@ struct ClassInfo {
 struct Checker<'a> {
     /// Where the prelude starts in `source` (`u32::MAX` without one).
     prelude_start: u32,
+    /// Whether the program names BigInt anywhere (see `dynamic_arithmetic`).
+    mentions_bigint: bool,
     /// Prelude functions the program redeclares, as a function or a variable.
     /// Inside the prelude the name is still its own function.
     hidden_prelude_functions: HashMap<String, u32>,

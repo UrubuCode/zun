@@ -882,7 +882,7 @@ pub(crate) fn managed_codegen_builtin(id: u32) -> Option<&'static str> {
 /// Recognize the `hostHooks` intrinsics, serviced on the interpreter floor
 /// because the handlers live on the managed heap.
 pub(crate) fn managed_host_hooks_builtin(id: u32) -> Option<&'static str> {
-    ["onUncaughtException", "onUnhandledRejection", "replacedMethod", "takeNewTarget", "asyncContextGet", "asyncContextSet"].into_iter().find(|&name| {
+    ["onUncaughtException", "onUnhandledRejection", "replacedMethod", "takeNewTarget", "asyncContextGet", "asyncContextSet", "dynamicArithmetic"].into_iter().find(|&name| {
         zun_natives::resolve("hostHooks", name).map(|(candidate, _)| candidate) == Some(id)
     })
 }

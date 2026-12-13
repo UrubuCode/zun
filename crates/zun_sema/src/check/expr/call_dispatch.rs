@@ -117,29 +117,7 @@ impl Checker<'_> {
         }
         // A callee that reads `arguments` learns the real argument count
         // (before default padding) through the last argument's evaluation.
-        if self.arguments_functions.contains(&func) {
-            if let (Some(last), Some((mark_id, _))) = (
-                args.pop(),
-                zun_natives::resolve("collections", "setCallArgc"),
-            ) {
-                let (ty, last_span) = (last.ty, last.span);
-                args.push(hir::Expr {
-                    kind: hir::ExprKind::CallBuiltin {
-                        id: mark_id,
-                        args: vec![
-                            last,
-                            hir::Expr {
-                                kind: hir::ExprKind::Number(actual_argc as f64),
-                                ty: Ty::F64,
-                                span: last_span,
-                            },
-                        ],
-                    },
-                    ty,
-                    span: last_span,
-                });
-            }
-        }
+        self.announce_argument_count(func, &mut args, actual_argc);
         if hidden == 1 {
             // The declared `this` receiver of a direct call is `undefined`.
             args.insert(0, default_args::missing_arg(Ty::Any, span));

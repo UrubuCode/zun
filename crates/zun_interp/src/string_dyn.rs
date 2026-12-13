@@ -162,6 +162,23 @@ impl<'a> Interp<'a> {
         matches!(unbox_arg(value), Ok(Value::Void))
     }
 
+    /// The first locale of a `locales` argument (a tag or an array of them);
+    /// empty, the root locale, for `undefined`.
+    fn first_locale(&mut self, locales: &Value) -> Result<String, RunError> {
+        let mut locale = unbox_arg(locales)?;
+        if let Value::Object(list) = locale {
+            let first = zun_gc::with_current_heap(|heap| heap.array_get(list, 0));
+            locale = first.map_or(Ok(Value::Void), |first| unbox_arg(&Value::Any(first)))?;
+        }
+        match locale {
+            Value::Void => Ok(String::new()),
+            Value::Str(tag) => Ok(tag.to_string()),
+            _ => Err(RunError::Native(
+                "TypeError: Incorrect locale information provided".into(),
+            )),
+        }
+    }
+
     /// Run `recv.name(...args)` with JS argument coercion. Unknown methods
     /// return `None` so the caller can fall back to its other dispatch.
     pub(super) fn string_method_dyn(
@@ -387,6 +404,34 @@ impl<'a> Interp<'a> {
                     Some(self.dyn_to_string(&a0)?)
                 };
                 Value::Str(zun_natives::create_html(recv, tag, attribute, value.as_deref()).into())
+            }
+            "localeCompare" => {
+                let that = self.dyn_to_string(&a0)?;
+                let locale = self.first_locale(&a1)?;
+                let option = |interp: &mut Self, name: &str| match args.get(2).map(unbox_arg) {
+                    Some(Ok(Value::Object(options))) => interp.dynamic_member_get(options, name),
+                    _ => Ok(Value::Void),
+                };
+                let sensitivity = option(self, "sensitivity")?;
+                let sensitivity = if Self::is_undefined(&sensitivity) {
+                    "variant".to_string()
+                } else {
+                    self.dyn_to_string(&sensitivity)?
+                };
+                if !matches!(sensitivity.as_str(), "base" | "accent" | "case" | "variant") {
+                    return Err(RunError::Native(format!(
+                        "RangeError: Value {sensitivity} out of range for Intl.Collator options property sensitivity"
+                    )));
+                }
+                let numeric = option(self, "numeric")?;
+                let numeric = zun_gc::with_current_heap(|heap| is_truthy(&numeric, heap));
+                let order = zun_natives::collate(recv, &that, &locale, &sensitivity, numeric)
+                    .map_err(|error| RunError::Native(error.0))?;
+                number(order as f64)
+            }
+            "toLocaleUpperCase" | "toLocaleLowerCase" => {
+                let locale = self.first_locale(&a0)?;
+                Value::Str(zun_natives::locale_case(recv, &locale, name == "toLocaleUpperCase").into())
             }
             "toUpperCase" => Value::Str(recv.to_uppercase().into()),
             "toLowerCase" => Value::Str(recv.to_lowercase().into()),

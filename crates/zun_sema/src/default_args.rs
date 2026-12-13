@@ -32,6 +32,52 @@ impl<'a> Checker<'a> {
     }
 }
 
+impl Checker<'_> {
+    /// Tell `func`, when its body reads `arguments`, how many arguments the call
+    /// wrote: the evaluation of the last one carries the count, since omitted
+    /// parameters are filled in and surplus ones are gathered.
+    pub(super) fn announce_argument_count(
+        &mut self,
+        func: hir::FuncIndex,
+        args: &mut Vec<hir::Expr>,
+        count: usize,
+    ) {
+        if !self.arguments_functions.contains(&func) {
+            return;
+        }
+        let Some((id, _)) = zun_natives::resolve("collections", "setCallArgc") else {
+            return;
+        };
+        let Some(last) = args.pop() else {
+            return;
+        };
+        let (ty, span) = (last.ty, last.span);
+        let count = hir::Expr {
+            kind: hir::ExprKind::Number(count as f64),
+            ty: hir::Ty::F64,
+            span,
+        };
+        args.push(hir::Expr {
+            kind: hir::ExprKind::CallBuiltin {
+                id,
+                args: vec![last, count],
+            },
+            ty,
+            span,
+        });
+    }
+}
+
+/// How many arguments a call writes, for [`Checker::announce_argument_count`].
+/// A spread makes it unknown, and no parameter was omitted then: any count past
+/// the ones passed says so.
+pub(super) fn written_arguments(args: &[zun_syntax::ast::Expr]) -> usize {
+    if args.iter().any(|arg| matches!(arg, zun_syntax::ast::Expr::Spread { .. })) {
+        return u32::MAX as usize;
+    }
+    args.len()
+}
+
 /// The placeholder for an omitted argument: undefined for dynamic params (so
 /// an explicit null is distinguishable and does not trigger the default),
 /// the null sentinel for typed params.

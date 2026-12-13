@@ -86,6 +86,8 @@ mod error;
 mod host;
 mod io;
 mod math;
+pub use string::{collate, locale_case};
+pub use math::to_int32;
 pub use math::{apply_math, js_max, js_min, js_random, js_round};
 mod net;
 mod number;

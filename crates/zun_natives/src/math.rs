@@ -272,7 +272,7 @@ fn pow(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError>
 }
 
 /// ECMAScript ToInt32 of a double (wraps modulo 2^32; NaN/Infinity give 0).
-fn to_int32(value: f64) -> i32 {
+pub fn to_int32(value: f64) -> i32 {
     if !value.is_finite() {
         return 0;
     }

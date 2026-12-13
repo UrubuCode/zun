@@ -5,6 +5,53 @@
 
 use super::*;
 
+/// The arithmetic and bitwise operators over two BigInts, by native name.
+pub(super) fn bigint_operation(
+    name: &str,
+    left: &zun_core::BigInt,
+    right: &zun_core::BigInt,
+) -> Result<zun_core::BigInt, RunError> {
+    Ok(match name {
+        "bigIntAdd" => left.add(right),
+        "bigIntSub" => left.sub(right),
+        "bigIntMul" => left.mul(right),
+        "bigIntDiv" | "bigIntRem" => {
+            let Some((quotient, remainder)) = left.div_rem(right) else {
+                return Err(RunError::Native("RangeError: Division by zero".into()));
+            };
+            if name == "bigIntDiv" {
+                quotient
+            } else {
+                remainder
+            }
+        }
+        "bigIntPow" => left
+            .pow(right)
+            .map_err(|error| RunError::Native(format!("RangeError: {error}")))?,
+        "bigIntAnd" => left.bitand(right),
+        "bigIntOr" => left.bitor(right),
+        "bigIntXor" => left.bitxor(right),
+        "bigIntShl" | "bigIntShr" => {
+            let amount = right.to_u64().ok_or_else(|| {
+                RunError::Native("RangeError: BigInt shift amount too large".into())
+            })?;
+            // A negative shift count flips the direction (spec).
+            let shift_left = (name == "bigIntShl") != right.is_negative();
+            if shift_left {
+                left.shl(amount)
+            } else {
+                left.shr(amount)
+            }
+        }
+        "bigIntUshr" => {
+            return Err(RunError::Native(
+                "TypeError: BigInts have no unsigned right shift, use >> instead".into(),
+            ))
+        }
+        _ => return Err(RunError::BadToken),
+    })
+}
+
 impl<'a> Interp<'a> {
     pub(super) fn col_bigint(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
@@ -85,27 +132,7 @@ impl<'a> Interp<'a> {
                     ))
                 })
                 .ok_or(RunError::BadToken)?;
-                let value = match name {
-                    "bigIntPow" => left
-                        .pow(&right)
-                        .map_err(|error| RunError::Native(format!("RangeError: {}", error)))?,
-                    "bigIntAnd" => left.bitand(&right),
-                    "bigIntOr" => left.bitor(&right),
-                    "bigIntXor" => left.bitxor(&right),
-                    "bigIntShl" | "bigIntShr" => {
-                        let amount = right.to_u64().ok_or_else(|| {
-                            RunError::Native("RangeError: BigInt shift amount too large".into())
-                        })?;
-                        // A negative shift count flips the direction (spec).
-                        let shift_left = (name == "bigIntShl") != right.is_negative();
-                        if shift_left {
-                            left.shl(amount)
-                        } else {
-                            left.shr(amount)
-                        }
-                    }
-                    _ => unreachable!(),
-                };
+                let value = bigint_operation(name, &left, &right)?;
                 let object = zun_gc::with_current_heap_mut(|heap| heap.alloc_bigint(value));
                 Ok(Value::Object(object))
             }
@@ -214,22 +241,7 @@ impl<'a> Interp<'a> {
                     };
                     Ok(Value::Bool(result))
                 } else {
-                    let value = match name {
-                        "bigIntAdd" => left.add(&right),
-                        "bigIntSub" => left.sub(&right),
-                        "bigIntMul" => left.mul(&right),
-                        "bigIntDiv" | "bigIntRem" => {
-                            let Some((quotient, remainder)) = left.div_rem(&right) else {
-                                return Err(RunError::Native("RangeError: BigInt division by zero".into()));
-                            };
-                            if name == "bigIntDiv" {
-                                quotient
-                            } else {
-                                remainder
-                            }
-                        }
-                        _ => unreachable!(),
-                    };
+                    let value = bigint_operation(name, &left, &right)?;
                     let object = zun_gc::with_current_heap_mut(|heap| heap.alloc_bigint(value));
                     Ok(Value::Object(object))
                 }

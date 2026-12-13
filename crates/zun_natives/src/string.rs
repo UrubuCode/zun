@@ -718,12 +718,57 @@ fn normalize(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, Native
     Ok(NativeValue::Str(normalized.into_owned()))
 }
 
+/// Compare two strings as `locale` collates them: -1, 0 or 1. `sensitivity` is
+/// the `Intl.Collator` option; `numeric` orders digit runs by value.
+pub fn collate(
+    left: &str,
+    right: &str,
+    locale: &str,
+    sensitivity: &str,
+    numeric: bool,
+) -> Result<i64, NativeError> {
+    use icu::collator::options::{CaseLevel, CollatorOptions, Strength};
+    use icu::collator::{Collator, CollatorBorrowed, CollatorPreferences};
+    // A sort compares with one configuration thousands of times, and building
+    // the collator costs far more than comparing.
+    type Cached = (String, String, bool, CollatorBorrowed<'static>);
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<Cached>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        let current = last
+            .as_ref()
+            .is_some_and(|(l, s, n, _)| l == locale && s == sensitivity && *n == numeric);
+        if !current {
+            let tag = match (numeric, locale.is_empty()) {
+                (false, _) => locale.to_string(),
+                (true, true) => "und-u-kn".to_string(),
+                (true, false) if locale.contains("-u-") => format!("{locale}-kn"),
+                (true, false) => format!("{locale}-u-kn"),
+            };
+            let mut options = CollatorOptions::default();
+            options.strength = Some(match sensitivity {
+                "base" | "case" => Strength::Primary,
+                "accent" => Strength::Secondary,
+                _ => Strength::Tertiary,
+            });
+            if sensitivity == "case" {
+                options.case_level = Some(CaseLevel::On);
+            }
+            let collator = Collator::try_new(CollatorPreferences::from(&intl_locale(&tag)), options)
+                .map_err(|e| NativeError(format!("collator init failed: {e:?}")))?;
+            *last = Some((locale.to_string(), sensitivity.to_string(), numeric, collator));
+        }
+        let (.., collator) = last.as_ref().expect("filled above");
+        Ok(collator.compare(left, right) as i64)
+    })
+}
+
 /// `String.prototype.localeCompare(that, locale?)` — locale-aware comparison via
 /// the baked ICU4X collator. The trailing locale is a BCP-47 string; `""`
 /// selects the root collation. Returns the ECMAScript -1 / 0 / 1.
 fn locale_compare(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError> {
-    use core::cmp::Ordering;
-    use icu::collator::{options::CollatorOptions, Collator, CollatorPreferences};
     let (Some(NativeArg::Str(value)), Some(NativeArg::Str(that)), Some(NativeArg::Str(locale))) =
         (args.first(), args.get(1), args.get(2))
     else {
@@ -731,18 +776,7 @@ fn locale_compare(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, N
             "localeCompare: expected (string, string, string)".to_string(),
         ));
     };
-    let locale = intl_locale(locale);
-    let collator = Collator::try_new(
-        CollatorPreferences::from(&locale),
-        CollatorOptions::default(),
-    )
-    .map_err(|e| NativeError(format!("localeCompare: collator init failed: {e:?}")))?;
-    let ordering = match collator.compare(value, that) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    };
-    Ok(NativeValue::Int(ordering))
+    collate(value, that, locale, "variant", false).map(NativeValue::Int)
 }
 
 /// `String.prototype.toLocaleLowerCase(locale?)` — locale-aware lowercasing via
@@ -777,6 +811,17 @@ fn to_locale_upper_case(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeVa
     }
 }
 
+/// `text` in the upper or lower case of `locale`.
+pub fn locale_case(text: &str, locale: &str, upper: bool) -> String {
+    let mapper = icu::casemap::CaseMapper::new();
+    let id = intl_locale(locale).id;
+    if upper {
+        mapper.uppercase_to_string(text, &id).into_owned()
+    } else {
+        mapper.lowercase_to_string(text, &id).into_owned()
+    }
+}
+
 /// Parse a BCP-47 locale string for `Intl`; empty or malformed input falls
 /// back to the root (`und`) locale.
 pub(crate) fn intl_locale(text: &str) -> icu::locale::Locale {
@@ -785,8 +830,6 @@ pub(crate) fn intl_locale(text: &str) -> icu::locale::Locale {
 
 /// `new Intl.Collator(locale).compare(a, b)` — runtime-locale ICU4X collation.
 fn intl_collator_compare(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError> {
-    use core::cmp::Ordering;
-    use icu::collator::{options::CollatorOptions, Collator, CollatorPreferences};
     let (Some(NativeArg::Str(locale)), Some(NativeArg::Str(a)), Some(NativeArg::Str(b))) =
         (args.first(), args.get(1), args.get(2))
     else {
@@ -794,17 +837,7 @@ fn intl_collator_compare(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeV
             "Intl.Collator.compare: expected (string, string, string)".to_string(),
         ));
     };
-    let locale = intl_locale(locale);
-    let collator = Collator::try_new(
-        CollatorPreferences::from(&locale),
-        CollatorOptions::default(),
-    )
-    .map_err(|e| NativeError(format!("Intl.Collator: collator init failed: {e:?}")))?;
-    Ok(NativeValue::Int(match collator.compare(a, b) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }))
+    collate(a, b, locale, "variant", false).map(NativeValue::Int)
 }
 
 pub const MODULE: crate::Module = crate::Module {

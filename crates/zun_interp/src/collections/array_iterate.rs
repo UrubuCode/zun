@@ -654,6 +654,38 @@ impl<'a> Interp<'a> {
 }
 
 impl Interp<'_> {
+    /// Whether the value at `left` of `work` may stay ahead of the one at
+    /// `right`: the comparator does not put the right one first, or the default
+    /// order (code units of ToString) does not put it after.
+    fn sorts_before(
+        &mut self,
+        work: zun_gc::Obj,
+        comparator: Option<zun_core::FunctionHandle>,
+        keys: Option<&[Vec<u16>]>,
+        left: usize,
+        right: usize,
+    ) -> Result<bool, RunError> {
+        if let Some(keys) = keys {
+            return Ok(keys[left] <= keys[right]);
+        }
+        zun_gc::root!(work = work);
+        let read = |work: zun_gc::Obj, index: usize| {
+            zun_gc::with_current_heap(|heap| heap.array_get(work, index)).ok_or(RunError::BadToken)
+        };
+        let (a, b) = (read(work.get(), left)?, read(work.get(), right)?);
+        if let Some(handle) = comparator {
+            let outcome = self.invoke_callback(handle, vec![Value::Any(b), Value::Any(a)])?;
+            // A `NaN` counts as `0`. The right value goes first, as in V8 and
+            // JavaScriptCore: a comparator that answers a boolean (`a > b`)
+            // then leaves the order alone there and here.
+            return Ok(!(self.strict_number(outcome)? < 0.0));
+        }
+        let a = self.dyn_to_string(&Value::Any(a))?;
+        // `toString` may have run user code: re-read the right side.
+        let b = self.dyn_to_string(&Value::Any(read(work.get(), right)?))?;
+        Ok(a.encode_utf16().le(b.encode_utf16()))
+    }
+
     /// SortIndexedProperties over the array `target`, in place.
     ///
     /// The specification sorts only the values that are present and not
@@ -694,52 +726,76 @@ impl Interp<'_> {
             }
         }
         let count = length - undefined_count - hole_count;
-        // Insertion sort: stable, and each comparison re-enters the
-        // interpreter at most once.
-        for i in 1..count {
-            let mut j = i;
-            while j > 0 {
-                let (left, right) = zun_gc::with_current_heap(|heap| {
-                    (heap.array_get(work.get(), j - 1), heap.array_get(work.get(), j))
-                });
-                let (Some(left), Some(right)) = (left, right) else {
-                    return Err(RunError::BadToken);
-                };
-                let ordered_before = match comparator.get() {
-                    Some(handle) => {
-                        let outcome =
-                            self.invoke_callback(handle, vec![Value::Any(left), Value::Any(right)])?;
-                        // `<= 0` keeps order; a `NaN` result counts as `0`.
-                        !(self.dyn_to_number(&outcome)? > 0.0)
-                    }
-                    None => {
-                        let a = self.dyn_to_string(&Value::Any(left))?;
-                        // `toString` may have run user code: re-read the right side.
-                        let right = zun_gc::with_current_heap(|heap| heap.array_get(work.get(), j))
-                            .ok_or(RunError::BadToken)?;
-                        let b = self.dyn_to_string(&Value::Any(right))?;
-                        // Code-unit order, as the specification compares strings.
-                        a.encode_utf16().le(b.encode_utf16())
-                    }
-                };
-                if ordered_before {
-                    break;
+        // The default order converts each value to a string. Without an object
+        // among them no `toString` can run, so it is done once per value.
+        let keys: Option<Vec<Vec<u16>>> = if comparator.get().is_some() {
+            None
+        } else {
+            let values: Vec<zun_core::Any> = zun_gc::with_current_heap(|heap| {
+                (0..count).filter_map(|index| heap.array_get(work.get(), index)).collect()
+            });
+            values
+                .iter()
+                .all(|value| {
+                    matches!(
+                        value.tag(),
+                        zun_core::AnyTag::Int | zun_core::AnyTag::Float | zun_core::AnyTag::String
+                    )
+                })
+                .then(|| {
+                    values
+                        .iter()
+                        .map(|&value| {
+                            let text = self.dyn_to_string(&Value::Any(value))?;
+                            Ok(text.encode_utf16().collect())
+                        })
+                        .collect::<Result<_, RunError>>()
+                })
+                .transpose()?
+        };
+        // A stable merge sort of the positions in `work`, which stays as it is
+        // while comparisons run. Neighbouring runs already in order are kept
+        // after one comparison, so a sorted array takes one per element.
+        let mut order: Vec<usize> = (0..count).collect();
+        let mut merged: Vec<usize> = Vec::with_capacity(count);
+        let mut width = 1;
+        while width < count {
+            for start in (0..count).step_by(2 * width) {
+                let middle = (start + width).min(count);
+                let end = (start + 2 * width).min(count);
+                if middle == end
+                    || self.sorts_before(
+                        work.get(),
+                        comparator.get(),
+                        keys.as_deref(),
+                        order[middle - 1],
+                        order[middle],
+                    )?
+                {
+                    continue;
                 }
-                zun_gc::with_current_heap_mut(|heap| {
-                    let a = heap.array_get(work.get(), j - 1);
-                    let b = heap.array_get(work.get(), j);
-                    if let (Some(a), Some(b)) = (a, b) {
-                        heap.array_set(work.get(), j - 1, b);
-                        heap.array_set(work.get(), j, a);
+                merged.clear();
+                let (mut left, mut right) = (start, middle);
+                while left < middle && right < end {
+                    let (a, b) = (order[left], order[right]);
+                    if self.sorts_before(work.get(), comparator.get(), keys.as_deref(), a, b)? {
+                        merged.push(a);
+                        left += 1;
+                    } else {
+                        merged.push(b);
+                        right += 1;
                     }
-                });
-                j -= 1;
+                }
+                merged.extend_from_slice(&order[left..middle]);
+                // What is left of the right run is already in place.
+                order[start..start + merged.len()].copy_from_slice(&merged);
             }
+            width *= 2;
         }
         for index in 0..length {
             let value = zun_gc::with_current_heap(|heap| {
                 if index < count {
-                    heap.array_get(work.get(), index).unwrap_or_else(zun_core::Any::void)
+                    heap.array_get(work.get(), order[index]).unwrap_or_else(zun_core::Any::void)
                 } else if index < count + undefined_count || holes_become_undefined {
                     zun_core::Any::void()
                 } else {

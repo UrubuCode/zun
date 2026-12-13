@@ -190,13 +190,15 @@ impl Checker<'_> {
             if !self.static_this.contains_key(&func) {
                 // `Signature::rest_param` counts one leading receiver slot even
                 // for a static, which has none.
-                if let Some(checked) = self.gather_rest_call_args(
+                if let Some(mut checked) = self.gather_rest_call_args(
                     cx,
                     args,
                     &param_tys,
                     rest_slot.saturating_sub(1),
                     span,
                 ) {
+                    let written = default_args::written_arguments(args);
+                    self.announce_argument_count(func, &mut checked, written);
                     return hir::Expr {
                         kind: hir::ExprKind::StaticCall {
                             func,
