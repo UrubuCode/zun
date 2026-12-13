@@ -1374,6 +1374,33 @@ impl<'a> Interp<'a> {
                             return Ok(Value::Any(boxed));
                         }
                     }
+                    // A WeakRef / FinalizationRegistry reached through `any`.
+                    let weak_native = match member.as_ref() {
+                        "deref" if zun_gc::with_current_heap(|heap| heap.is_weak_ref(namespace)) => {
+                            Some(("weakRefDeref", 1))
+                        }
+                        "register" | "unregister"
+                            if zun_gc::with_current_heap(|heap| {
+                                heap.finalization_registry_cleanup(namespace).is_some()
+                            }) =>
+                        {
+                            Some(if member.as_ref() == "register" {
+                                ("finalizationRegister", 4)
+                            } else {
+                                ("finalizationUnregister", 2)
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some((native, arity)) = weak_native {
+                        let mut native_args = vec![Value::Object(namespace)];
+                        native_args.extend(call_args.iter().cloned());
+                        native_args.resize(arity, Value::Void);
+                        let result = self.call_managed_collection(native, &native_args)?;
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
+                            .unwrap_or_else(zun_core::Any::void);
+                        return Ok(Value::Any(boxed));
+                    }
                     // The member → native mapping (and the `mapSetChain`
                     // argument reshaping) comes from the one authoritative
                     // `zun_natives` collection-method table shared with the

@@ -497,6 +497,7 @@ const PROTOTYPE_METHODS: &[(&str, &[(&str, u32)])] = &[
     ("BigInt", &[("toString", 0), ("valueOf", 0)]),
     ("Symbol", &[("toString", 0), ("valueOf", 0), ("[Symbol.toPrimitive]", 1)]),
     ("WeakRef", &[("deref", 0)]),
+    ("FinalizationRegistry", &[("register", 2), ("unregister", 1)]),
     ("WeakMap", &[("delete", 1), ("get", 1), ("set", 2), ("has", 1)]),
     ("WeakSet", &[("delete", 1), ("has", 1), ("add", 1)]),
     ("Promise", &[("then", 2), ("catch", 1), ("finally", 1)]),

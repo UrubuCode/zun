@@ -34,7 +34,38 @@ pub(super) struct FinalizerEntry {
     /// unregister token can never be removed. Held weakly — the token address
     /// is rewritten on compaction but does not keep the token object alive.
     pub(super) unregister_token: usize,
+    /// The unregister token when it is a function, without its environment:
+    /// `unregister_token` is then that environment, or `0` if it has none.
+    pub(super) unregister_function: Option<zun_core::FunctionHandle>,
+    /// Delivered to the queue, or removed: nothing more happens to it.
     pub(super) queued: bool,
+}
+
+/// What a finalization registry holds weakly: an object, or a function. A
+/// function has no heap object of its own; one that captures dies with its
+/// environment and one that does not never dies (as for a `WeakRef`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WeakIdentity {
+    pub(super) address: usize,
+    pub(super) function: Option<zun_core::FunctionHandle>,
+}
+
+impl From<crate::Obj> for WeakIdentity {
+    fn from(object: crate::Obj) -> Self {
+        Self {
+            address: object.addr() as usize,
+            function: None,
+        }
+    }
+}
+
+impl From<zun_core::FunctionHandle> for WeakIdentity {
+    fn from(function: zun_core::FunctionHandle) -> Self {
+        Self {
+            address: function.environment().unwrap_or(0),
+            function: Some(function.relocate_environment(None)),
+        }
+    }
 }
 
 /// A finalized target routed to a callback owned by the embedding runtime.

@@ -182,8 +182,17 @@ impl<'a> Interp<'a> {
             "finalizationRegister" => {
                 let registry =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let target =
-                    object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let target = args.get(1).and_then(weak_identity).ok_or_else(|| {
+                    RunError::Native(
+                        "TypeError: FinalizationRegistry.prototype.register: invalid target".into(),
+                    )
+                })?;
+                if args.get(2).and_then(weak_identity) == Some(target) {
+                    return Err(RunError::Native(
+                        "TypeError: FinalizationRegistry.prototype.register: target and holdings must not be same"
+                            .into(),
+                    ));
+                }
                 // The held value is an arbitrary immediate `Any` carrier; box a
                 // non-`any` operand into one so an object held value is traced.
                 let held = zun_gc::with_current_heap_mut(|heap| {
@@ -191,19 +200,15 @@ impl<'a> Interp<'a> {
                         .ok_or(RunError::BadToken)
                         .and_then(|value| value.clone().box_any(heap).ok_or(RunError::BadToken))
                 })?;
-                // The unregister token is an object identity. A non-object
-                // value (the surface's sentinel for an omitted token) leaves
-                // the registration permanently un-unregisterable, per spec.
-                let unregister_token = args
-                    .get(3)
-                    .and_then(object)
-                    .map(|token| token.addr() as usize)
-                    .unwrap_or(0);
+                // A value with no identity (the surface's sentinel for an
+                // omitted token) leaves the registration permanently
+                // un-unregisterable, per spec.
+                let unregister_token = args.get(3).and_then(weak_identity);
                 zun_gc::with_current_heap_mut(|heap| {
                     let cleanup = heap
                         .finalization_registry_cleanup(registry)
                         .ok_or(RunError::BadToken)?;
-                    heap.finalization_register_with_held(target, held, cleanup, unregister_token);
+                    heap.finalization_register_identity(target, held, cleanup, unregister_token);
                     Ok::<(), RunError>(())
                 })?;
                 Ok(Value::Void)
@@ -211,16 +216,22 @@ impl<'a> Interp<'a> {
             "finalizationUnregister" => {
                 let _registry =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let unregister_token = args
-                    .get(1)
-                    .and_then(object)
-                    .map(|token| token.addr() as usize)
-                    .unwrap_or(0);
+                let token = args.get(1).and_then(weak_identity).ok_or_else(|| {
+                    RunError::Native("TypeError: Invalid unregisterToken".into())
+                })?;
                 Ok(Value::Bool(zun_gc::with_current_heap_mut(|heap| {
-                    heap.finalization_unregister_by_token(unregister_token)
+                    heap.finalization_unregister_identity(token)
                 })))
             }
             _ => Err(RunError::BadToken),
         }
     }
+}
+
+/// The identity a finalization registry holds for `value`, if it has one.
+fn weak_identity(value: &Value) -> Option<zun_gc::WeakIdentity> {
+    if let Value::Function(function) = crate::proto_methods::proto_concrete(value.clone()) {
+        return Some(function.into());
+    }
+    weak_key(value).map(Into::into)
 }

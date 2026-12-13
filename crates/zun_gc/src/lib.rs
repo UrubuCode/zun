@@ -98,7 +98,7 @@ mod weak_state;
 pub use handles::{FinalizationId, WeakMapId, WeakRefId};
 use records::Record;
 use value_ops::any_same_value_zero;
-pub use weak_state::FinalizationRecord;
+pub use weak_state::{FinalizationRecord, WeakIdentity};
 use weak_state::{Ephemeron, FinalizerEntry, WeakSlot};
 
 /// Slots per allocation chunk (objects are bump-allocated within a chunk).

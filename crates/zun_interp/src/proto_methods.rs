@@ -286,6 +286,15 @@ impl Interp<'_> {
                     .ok_or_else(|| self.proto_incompatible(class, name, &recv))?;
                 self.call_managed_collection("weakRefDeref", &[Value::Object(target)])
             }
+            "FinalizationRegistry" => {
+                let ok = object.is_some_and(|o| {
+                    zun_gc::with_current_heap(|heap| heap.finalization_registry_cleanup(o).is_some())
+                });
+                if !ok {
+                    return Err(self.proto_incompatible(class, name, &recv));
+                }
+                self.proto_dynamic_call(recv, name, args)
+            }
             "WeakMap" | "WeakSet" => {
                 // The two kinds share one ephemeron floor, so the brand is
                 // what tells them apart: a `WeakSet` method borrowed with

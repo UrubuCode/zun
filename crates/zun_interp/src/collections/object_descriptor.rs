@@ -1661,6 +1661,8 @@ impl<'a> Interp<'a> {
                                     }
                                 } else if heap.is_weak_ref(obj) {
                                     "WeakRef"
+                                } else if heap.finalization_registry_cleanup(obj).is_some() {
+                                    "FinalizationRegistry"
                                 } else if let Some(kind) = heap.typed_array_element(obj) {
                                     kind.js_name()
                                 } else if heap.data_view_buffer(obj).is_some() {

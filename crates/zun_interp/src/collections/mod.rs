@@ -1323,6 +1323,8 @@ pub(crate) fn builtin_constructor_name(
         }
     } else if heap.is_weak_ref(obj) {
         Some("WeakRef")
+    } else if heap.finalization_registry_cleanup(obj).is_some() {
+        Some("FinalizationRegistry")
     } else if heap.promise_state(obj).is_some() {
         Some("Promise")
     } else if heap.regex_source(obj).is_some() {

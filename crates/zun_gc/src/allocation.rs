@@ -1,6 +1,6 @@
 use super::records::Generation;
 use super::{
-    Ephemeron, FinalizationId, FinalizerEntry, GeneratorState, Heap, Obj, Record, WeakMapId,
+    Ephemeron, FinalizationId, FinalizerEntry, WeakIdentity, GeneratorState, Heap, Obj, Record, WeakMapId,
     WeakRefId, WeakSlot, CHUNK_SLOTS,
 };
 
@@ -617,6 +617,7 @@ impl Heap {
             callback_id,
             callback: None,
             unregister_token: 0,
+            unregister_function: None,
             queued: false,
         });
         id
@@ -646,13 +647,30 @@ impl Heap {
         callback: zun_core::FunctionHandle,
         unregister_token: usize,
     ) -> FinalizationId {
+        let token = (unregister_token != 0).then_some(WeakIdentity {
+            address: unregister_token,
+            function: None,
+        });
+        self.finalization_register_identity(target.into(), held, callback, token)
+    }
+
+    /// [`Heap::finalization_register_with_held`] for a target and a token that
+    /// may be functions.
+    pub fn finalization_register_identity(
+        &mut self,
+        target: WeakIdentity,
+        held: zun_core::Any,
+        callback: zun_core::FunctionHandle,
+        token: Option<WeakIdentity>,
+    ) -> FinalizationId {
         let id = FinalizationId(self.finalizers.len() as u32);
         self.finalizers.push(FinalizerEntry {
-            target: target.addr() as usize,
+            target: target.address,
             held,
             callback_id: callback.method_rid() as u64,
             callback: Some(callback),
-            unregister_token,
+            unregister_token: token.map_or(0, |token| token.address),
+            unregister_function: token.and_then(|token| token.function),
             queued: false,
         });
         id
@@ -690,6 +708,7 @@ impl Heap {
             return false;
         }
         entry.target = 0;
+        entry.queued = true;
         true
     }
 
@@ -698,13 +717,26 @@ impl Heap {
     /// registration was removed. A zero address never matches, so registrations
     /// made without an unregister token are never affected.
     pub fn finalization_unregister_by_token(&mut self, unregister_token: usize) -> bool {
-        if unregister_token == 0 {
+        self.finalization_unregister_identity(WeakIdentity {
+            address: unregister_token,
+            function: None,
+        })
+    }
+
+    /// [`Heap::finalization_unregister_by_token`] for a token that may be a
+    /// function.
+    pub fn finalization_unregister_identity(&mut self, token: WeakIdentity) -> bool {
+        if token.address == 0 && token.function.is_none() {
             return false;
         }
         let mut removed = false;
         for entry in &mut self.finalizers {
-            if entry.unregister_token == unregister_token && entry.target != 0 && !entry.queued {
+            if entry.unregister_token == token.address
+                && entry.unregister_function == token.function
+                && !entry.queued
+            {
                 entry.target = 0;
+                entry.queued = true;
                 removed = true;
             }
         }
