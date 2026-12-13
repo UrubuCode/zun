@@ -2880,9 +2880,13 @@ impl Interp<'_> {
                 {
                     return Ok(Value::Bool(false));
                 }
-                if self.instance_member_set(target, name, value_arg)
-                    || self.instance_member_setter_call(target, name, value_arg)?
-                {
+                match self.instance_member_set(target, name, value_arg) {
+                    crate::metadata::MemberStore::Stored => return Ok(Value::Bool(true)),
+                    // `Reflect.set` reports a refused write, it does not throw.
+                    crate::metadata::MemberStore::Refused(_) => return Ok(Value::Bool(false)),
+                    crate::metadata::MemberStore::Unhandled => {}
+                }
+                if self.instance_member_setter_call(target, name, value_arg)? {
                     return Ok(Value::Bool(true));
                 }
                 if let Some(setter) = self.proto_chain_accessor_setter(target, name) {

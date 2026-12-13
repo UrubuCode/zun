@@ -26,6 +26,15 @@ pub(crate) const LEVEL_NON_EXTENSIBLE: u8 = 1;
 pub(crate) const LEVEL_SEALED: u8 = 2;
 pub(crate) const LEVEL_FROZEN: u8 = 3;
 
+/// The `TypeError` a refused write to an existing property reports.
+///
+/// One spelling for every store path. Node names the receiver's constructor
+/// here (`#<F>` for an instance of `F`); the engine says `#<Object>`
+/// everywhere, so this keeps the routes in step rather than fixing one of them.
+pub(crate) fn read_only_store_message(name: &str) -> String {
+    format!("TypeError: Cannot assign to read only property '{name}' of object '#<Object>'")
+}
+
 /// Why a plain assignment to the named (non-index) own property `name` of
 /// `object` is refused, as the `TypeError` message, or `None` when the store
 /// may proceed. One answer for every store path (`o.k = v`, `o[k] = v`, a
@@ -59,7 +68,7 @@ pub(crate) fn named_store_refusal(
         return None;
     }
     Some(if exists {
-        format!("TypeError: Cannot assign to read only property '{name}' of object '#<Object>'")
+        read_only_store_message(name)
     } else {
         format!("TypeError: Cannot add property {name}, object is not extensible")
     })

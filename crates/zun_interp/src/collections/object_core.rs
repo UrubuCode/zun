@@ -1686,8 +1686,16 @@ impl<'a> Interp<'a> {
                 return Err(RunError::Native(message));
             }
         }
-        if typed && !is_function && self.instance_member_set(target, &key, &value) {
-            return Ok(());
+        if typed && !is_function {
+            match self.instance_member_set(target, &key, &value) {
+                crate::metadata::MemberStore::Stored => return Ok(()),
+                // The declared field refuses the value: a `TypeError`, never
+                // an expando shadowing the slot.
+                crate::metadata::MemberStore::Refused(message) => {
+                    return Err(RunError::Native(message));
+                }
+                crate::metadata::MemberStore::Unhandled => {}
+            }
         }
         // An array target takes a canonical index as an element.
         if !is_function {

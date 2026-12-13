@@ -639,10 +639,30 @@ impl DynamicObject {
     /// is accepted here (its setter is dispatched separately).
     pub fn can_set(&self, name: &str) -> bool {
         if self.index.contains_key(name) {
-            self.accessors.contains(name) || !(self.frozen || self.non_writable.contains(name))
+            self.can_set_existing(name)
         } else {
             !(self.frozen || self.non_extensible)
         }
+    }
+    /// Whether a write to an own property that **exists** succeeds, for one
+    /// this table does not hold.
+    ///
+    /// A typed class instance keeps its declared fields in the fixed layout, so
+    /// `can_set` judges one a new key and refuses it on a merely sealed object
+    /// -- a write node performs. Sealing forbids adding and removing keys, not
+    /// writing the ones already there, and a declared field is always already
+    /// there.
+    pub fn can_set_existing(&self, name: &str) -> bool {
+        self.accessors.contains(name) || !(self.frozen || self.non_writable.contains(name))
+    }
+    /// Whether this table restricts writing a property that **exists**.
+    ///
+    /// The cheap half of [`can_set_existing`](Self::can_set_existing): it needs
+    /// no name, so a store path can ask this first and only look the name up
+    /// when the answer is `true`. Sealing and non-extensibility are not
+    /// restrictions on an existing property, so they are not consulted.
+    pub fn restricts_existing_writes(&self) -> bool {
+        self.frozen || !self.non_writable.is_empty()
     }
     /// Whether `delete obj.name` succeeds (absent keys succeed vacuously).
     pub fn can_delete(&self, name: &str) -> bool {

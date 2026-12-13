@@ -293,34 +293,43 @@ pub fn load_field(kind: u8, obj: zun_gc::Obj, slot: usize, heap: &zun_gc::Heap) 
 /// Store a value into an object field, routing `FIELD_ANY` slots through the
 /// `any_fields` side table (boxing the value to an `Any`) and other kinds
 /// through the inline slot with the usual reference write-barrier.
+///
+/// Returns whether the slot took the value. A slot that cannot represent it
+/// ([`slot_fit`]) is left untouched, so **no store aborts the engine**: every
+/// caller either reports the refusal as a `TypeError` or leaves the slot at its
+/// previous value. The predicate used to live at three of the ten call sites,
+/// and reaching any of the other seven with a wrong-typed value panicked in
+/// `as_int` / `as_object`.
+#[must_use]
 pub fn store_field(
     kind: u8,
     obj: zun_gc::Obj,
     slot: usize,
     value: &Value,
     heap: &mut zun_gc::Heap,
-) {
+) -> bool {
     if kind == FIELD_ANY {
         if let Some(any) = value.box_any_cell(heap) {
             heap.store_any_field(obj, slot, any);
         }
-        return;
+        return true;
     }
     // A typed slot takes the value a dynamic carrier holds, not the carrier:
     // the dynamic store path (`instance_member_set`) already unboxes, while
     // this one did not, so a top-level `const` number reaching a class field
     // **aborted the engine** with `expected float, found Any(tag: Float)`
     // (issue #130). Unboxing here keeps the two store paths in step.
-    let unboxed = match value {
-        Value::Any(any) => zun_gc::with_current_heap(|h| Value::unbox_any(*any, h)),
-        _ => None,
-    };
+    let unboxed = unbox_for_slot(value, heap);
     let value = unboxed.as_ref().unwrap_or(value);
+    if slot_fit_unboxed(kind, value) != SlotFit::Fits {
+        return false;
+    }
     let raw = encode_field(kind, value, heap);
     // An array field is a managed reference too, so it needs the old-to-young
     // write barrier as much as an object field does.
     let is_reference = kind == FIELD_OBJECT || kind == FIELD_ARRAY;
     heap.store_field(obj, slot, raw, is_reference);
+    true
 }
 
 /// Decode a raw field slot into a [`Value`], given the field's value-type code
@@ -353,61 +362,171 @@ pub fn decode_field(kind: u8, slot: u64, heap: &zun_gc::Heap) -> Value {
     }
 }
 
-/// Encode a [`Value`] into a raw field slot for the field's value-type code,
-/// interning strings into the heap as needed.
-/// Whether storing `value` into a field of this `kind` has no representation.
+/// Whether a field slot admits a value, and how a refusal has to be reported.
 ///
-/// A numeric or boolean field is a raw slot: `null` and `undefined` do not fit
-/// in it, and `encode_field` used to reach `as_number` and **abort the
-/// engine** -- `class U { age: number }` with `new U(null as any)` panicked at
-/// `value.rs:157`. A reference field already has the null encoding, so this
-/// only concerns the unboxed kinds.
-///
-/// Coercing instead (ToNumber: `null` to 0, `undefined` to NaN) was rejected
-/// deliberately: node keeps the field `null`, so a coerced 0 would make
-/// `v !== null` answer the opposite of node with no sign of it. Matching node
-/// would mean widening the slot, which is a layout decision; failing loudly is
-/// the honest behaviour until then.
-pub fn unboxed_field_rejects(kind: u8, value: &Value) -> bool {
-    use zun_il::JitKind;
-    // A **string** slot rejects every non-string, not only `null`/`undefined`.
-    // Its `_ => 0` fallback means intern id 0, so `class K { s: string }` with
-    // `new (K as any)(7).s` answered the unrelated live string `"Math"` where
-    // node answers `7` -- a silent wrong answer that also hands back another
-    // value's bytes. Reachable from ordinary JS through `any`, and seen four
-    // times in one conformance run before being traced to this line.
-    let string_slot =
-        kind == FIELD_STRING || matches!(JitKind::from_byte(kind), JitKind::String);
-    if string_slot {
-        return !matches!(value, Value::Str(_));
-    }
-    if !matches!(value, Value::Null | Value::Void) {
-        return false;
-    }
-    // Only a *reference* field has a null encoding. A string field does not:
-    // its `_ => 0` fallback meant intern id 0, so `class S { s: string }` with
-    // `new S(null as any)` answered the unrelated string `"Math"` -- a silent
-    // wrong answer that also leaks another value's bytes, the same signature as
-    // the `Reflect.construct` typed-field hole.
-    if kind == FIELD_OBJECT {
-        return false;
-    }
-    if kind == FIELD_STRING {
-        return true;
-    }
-    matches!(
-        JitKind::from_byte(kind),
-        JitKind::Num(_) | JitKind::Bool | JitKind::String
-    )
+/// See [`slot_fit`]: the two refusals are kept apart because the engine answers
+/// them differently today.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotFit {
+    /// The slot represents the value; [`store_field`] stores it.
+    Fits,
+    /// The value is outside the slot's type. A `TypeError` on every route, as
+    /// `CastClass` already raises one for a reference of the wrong class.
+    WrongType,
+    /// `null`/`undefined` meeting an unboxed slot, which has no encoding for
+    /// it. The typed route throws; the dynamic route reports the store as
+    /// unhandled so the write lands on an expando and a dynamic read answers
+    /// `null` as node does, while the typed read still sees the old slot.
+    ///
+    /// Coercing instead (ToNumber: `null` to 0, `undefined` to NaN) was
+    /// rejected deliberately: node keeps the field `null`, so a coerced 0 would
+    /// make `v !== null` answer the opposite of node with no sign of it.
+    /// Matching node would mean widening the slot, which is a layout decision.
+    NoRepresentation,
 }
 
+/// The value a typed slot actually sees, when that is not `value` itself: a
+/// dynamic carrier contributes the value it holds, never the carrier.
+///
+/// `None` means `value` is already what the slot sees. An `Any` that does not
+/// project onto a [`Value`] (an unresolvable handle, a zero object address)
+/// becomes `Value::Void`, as it does on the dynamic store route.
+fn unbox_for_slot(value: &Value, heap: &zun_gc::Heap) -> Option<Value> {
+    match value {
+        Value::Any(any) => Some(Value::unbox_any(*any, heap).unwrap_or(Value::Void)),
+        _ => None,
+    }
+}
+
+/// The value a typed slot sees, owned: [`unbox_for_slot`] or a clone. For a
+/// refusal message, which must name what the slot was actually offered.
+pub fn unboxed_slot_value(value: &Value, heap: &zun_gc::Heap) -> Value {
+    unbox_for_slot(value, heap).unwrap_or_else(|| value.clone())
+}
+
+/// Whether a field of this `kind` admits `value`.
+///
+/// **The one place that decides it.** A typed slot admits exactly the values
+/// its type can represent, applies the type's own representation change (an
+/// `f32` rounds, an integer keeps its exact value), and refuses anything else
+/// the same way on every route -- the typed `stfld`, the dynamic store path,
+/// a constructor's field initialisation, a decorator, a deserialised instance.
+/// Before this existed, two call sites checked `null`/`undefined` and the rest
+/// reached `as_int` / `as_object` and **aborted the engine** on an ordinary
+/// `(c as any).n = 5`.
+///
+/// The value is judged **unboxed**: the typed route used to check the still-
+/// boxed carrier and unbox afterwards, which is why a dynamic value reaching a
+/// typed field through a plain `i.n = v` (no cast on the receiver) still
+/// aborted after the `null` case was fixed.
+pub fn slot_fit(kind: u8, value: &Value, heap: &zun_gc::Heap) -> SlotFit {
+    if kind == FIELD_ANY {
+        return SlotFit::Fits;
+    }
+    let unboxed = unbox_for_slot(value, heap);
+    slot_fit_unboxed(kind, unboxed.as_ref().unwrap_or(value))
+}
+
+/// [`slot_fit`] for a value that is already unboxed.
+fn slot_fit_unboxed(kind: u8, value: &Value) -> SlotFit {
+    use zun_il::{JitKind, NumKind};
+    // An `any` slot is the explicit, costly exception: it carries every value
+    // as itself, in the heap's side table.
+    if kind == FIELD_ANY {
+        return SlotFit::Fits;
+    }
+    // `FIELD_OBJECT`, `FIELD_STRING` and `FIELD_ARRAY` are the `JitKind` codes
+    // 11, 12 and 13, so one match covers both spellings.
+    match JitKind::from_byte(kind) {
+        // A string slot holds an interned handle, and nothing but a string has
+        // one. Its `_ => 0` fallback meant intern id 0, so `class K { s: string }`
+        // with `new (K as any)(7).s` answered the unrelated live string `"Math"`
+        // where node answers `7` -- a silent wrong answer that also handed back
+        // another value's bytes.
+        JitKind::String => match value {
+            Value::Str(_) => SlotFit::Fits,
+            Value::Null | Value::Void => SlotFit::NoRepresentation,
+            _ => SlotFit::WrongType,
+        },
+        // A reference slot holds a managed address: `null`/`undefined` is the
+        // zero address and an object is its own. A number, a string, a boolean
+        // and a function value have none, and `as_object` aborted on them.
+        JitKind::Object | JitKind::Array => match value {
+            Value::Object(_) | Value::Null | Value::Void => SlotFit::Fits,
+            _ => SlotFit::WrongType,
+        },
+        // A float slot takes any number, and today also coerces everything
+        // else through ToNumber (a string becomes NaN). That coercion is
+        // shipped behaviour and is deliberately left as it is here.
+        JitKind::Num(NumKind::F32 | NumKind::F64) => match value {
+            Value::Null | Value::Void => SlotFit::NoRepresentation,
+            _ => SlotFit::Fits,
+        },
+        JitKind::Num(int) => match int_slot_value(int, value) {
+            Some(_) => SlotFit::Fits,
+            None => match value {
+                Value::Null | Value::Void => SlotFit::NoRepresentation,
+                _ => SlotFit::WrongType,
+            },
+        },
+        // A boolean slot collapses every non-`true` value to `false` today.
+        // Shipped behaviour, left as it is.
+        JitKind::Bool => match value {
+            Value::Null | Value::Void => SlotFit::NoRepresentation,
+            _ => SlotFit::Fits,
+        },
+        // A function-typed field is not stored inline (the compiler keeps it
+        // off this path) and `encode_field` writes 0 for it.
+        JitKind::Function | JitKind::Other => SlotFit::Fits,
+    }
+}
+
+/// The exact integer `value` puts in an integer slot of `kind`, or `None` when
+/// it has none.
+///
+/// An integer slot holds one exact integer, so it admits an integral number
+/// inside its own range and nothing else. A number literal is carried as a
+/// `Float` in Tier 0, so `(c as any).n = 5` arrives here as `Float(5.0)` and
+/// must store exactly `5`; `5.5`, `NaN`, an infinity, or a value past the
+/// slot's width has no exact representative there.
+///
+/// An `Int` is range-checked too, even though `zun_ilgen` emits a `conv` to the
+/// slot's kind before every typed `stfld` (so a typed store is always already
+/// canonical): an `Int` can also arrive from a dynamic carrier, where it is
+/// always tagged `I64` and may be far outside a narrow slot.
+fn int_slot_value(kind: zun_il::NumKind, value: &Value) -> Option<i64> {
+    let exact = match value {
+        Value::Int(n, _) => *n,
+        Value::Float(f, _) => {
+            // `as i64` saturates on an out-of-range float, so the range is
+            // checked before the cast rather than after it.
+            const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
+            if !f.is_finite() || f.fract() != 0.0 || *f < -LIMIT || *f >= LIMIT {
+                return None;
+            }
+            *f as i64
+        }
+        _ => return None,
+    };
+    (wrap_int(exact, kind) == exact).then_some(exact)
+}
+
+/// Encode a [`Value`] into a raw field slot for the field's value-type code,
+/// interning strings into the heap as needed.
+///
+/// Total: a value the slot cannot represent encodes as the slot's zero. Callers
+/// consult [`slot_fit`] first ([`store_field`] does), so that fallback is a
+/// safety net rather than a policy.
 pub fn encode_field(kind: u8, v: &Value, heap: &mut zun_gc::Heap) -> u64 {
     use zun_il::{JitKind, NumKind};
+    let address = |v: &Value| match v {
+        Value::Object(object) => object.addr() as u64,
+        _ => 0,
+    };
     match kind {
-        // A `null`/`undefined` default (a class field typed as a reference
-        // that its constructor assigns later) is the null reference.
-        FIELD_OBJECT if matches!(v, Value::Null | Value::Void) => 0,
-        FIELD_OBJECT => v.as_object().addr() as u64,
+        // A `null`/`undefined` default (a class field typed as a reference that
+        // its constructor assigns later) is the null reference, address zero.
+        FIELD_OBJECT => address(v),
         FIELD_STRING => match v {
             Value::Str(s) => heap.intern_string(s.clone()) as u64,
             _ => 0,
@@ -415,10 +534,9 @@ pub fn encode_field(kind: u8, v: &Value, heap: &mut zun_gc::Heap) -> u64 {
         _ => match JitKind::from_byte(kind) {
             JitKind::Num(NumKind::F64) => v.as_number().to_bits(),
             JitKind::Num(NumKind::F32) => (v.as_number() as f32).to_bits() as u64,
-            JitKind::Num(_) => v.as_int() as u64,
+            JitKind::Num(int) => int_slot_value(int, v).unwrap_or(0) as u64,
             JitKind::Bool => matches!(v, Value::Bool(true)) as u64,
-            JitKind::Object | JitKind::Array if matches!(v, Value::Null | Value::Void) => 0,
-            JitKind::Object | JitKind::Array => v.as_object().addr() as u64,
+            JitKind::Object | JitKind::Array => address(v),
             JitKind::String => match v {
                 Value::Str(s) => heap.intern_string(s.clone()) as u64,
                 _ => 0,
@@ -556,6 +674,156 @@ mod tests {
             matches!(values[2], Value::Function(handle) if handle.environment() == Some(0x4000))
         );
         assert!(matches!(values[3], Value::Int(1, zun_il::NumKind::I32)));
+    }
+}
+
+#[cfg(test)]
+mod slot_fit_tests {
+    use super::*;
+
+    use zun_il::{JitKind, NumKind};
+
+    fn kind(jit: JitKind) -> u8 {
+        jit.to_byte()
+    }
+
+    /// The abort this exists to remove: a number literal is a `Float` in
+    /// Tier 0, and an integer slot must take its exact value.
+    #[test]
+    fn an_integer_slot_takes_an_integral_float_exactly() {
+        let slot = kind(JitKind::Num(NumKind::I32));
+        assert_eq!(
+            slot_fit_unboxed(slot, &Value::Float(5.0, NumKind::F64)),
+            SlotFit::Fits
+        );
+        let mut heap = zun_gc::Heap::new();
+        assert_eq!(
+            encode_field(slot, &Value::Float(5.0, NumKind::F64), &mut heap),
+            5
+        );
+    }
+
+    /// Everything an integer slot has no exact representative for, including
+    /// the widths: `200` fits a `u8`, `300` does not.
+    #[test]
+    fn an_integer_slot_refuses_what_it_cannot_represent_exactly() {
+        let i32_slot = kind(JitKind::Num(NumKind::I32));
+        for value in [
+            Value::Float(5.5, NumKind::F64),
+            Value::Float(f64::NAN, NumKind::F64),
+            Value::Float(f64::INFINITY, NumKind::F64),
+            Value::Float(3e10, NumKind::F64),
+            Value::Str("text".into()),
+            Value::Bool(true),
+        ] {
+            assert_eq!(
+                slot_fit_unboxed(i32_slot, &value),
+                SlotFit::WrongType,
+                "{value:?}"
+            );
+        }
+        let u8_slot = kind(JitKind::Num(NumKind::U8));
+        assert_eq!(
+            slot_fit_unboxed(u8_slot, &Value::Int(200, NumKind::I32)),
+            SlotFit::Fits
+        );
+        assert_eq!(
+            slot_fit_unboxed(u8_slot, &Value::Int(300, NumKind::I32)),
+            SlotFit::WrongType
+        );
+        // `null`/`undefined` keeps the refusal it already had, which the
+        // dynamic route answers by falling through to an expando.
+        assert_eq!(
+            slot_fit_unboxed(i32_slot, &Value::Null),
+            SlotFit::NoRepresentation
+        );
+    }
+
+    /// A reference slot holds a managed address: an object has one, `null` and
+    /// `undefined` are the zero address, and nothing else has one.
+    #[test]
+    fn a_reference_slot_takes_an_object_and_the_null_reference_only() {
+        let object = unsafe { zun_gc::Obj::from_addr(0x1000usize as *mut u64) };
+        for slot in [FIELD_OBJECT, FIELD_ARRAY] {
+            assert_eq!(slot_fit_unboxed(slot, &Value::Object(object)), SlotFit::Fits);
+            assert_eq!(slot_fit_unboxed(slot, &Value::Null), SlotFit::Fits);
+            assert_eq!(slot_fit_unboxed(slot, &Value::Void), SlotFit::Fits);
+            for value in [
+                Value::Str("text".into()),
+                Value::Float(5.0, NumKind::F64),
+                Value::Bool(true),
+            ] {
+                assert_eq!(slot_fit_unboxed(slot, &value), SlotFit::WrongType, "{value:?}");
+            }
+        }
+    }
+
+    /// The slot families this change deliberately leaves alone: a float slot
+    /// and a boolean slot still coerce, an `any` slot takes everything.
+    #[test]
+    fn the_coercing_slots_are_unchanged() {
+        for slot in [
+            kind(JitKind::Num(NumKind::F64)),
+            kind(JitKind::Num(NumKind::F32)),
+            kind(JitKind::Bool),
+        ] {
+            assert_eq!(
+                slot_fit_unboxed(slot, &Value::Str("text".into())),
+                SlotFit::Fits
+            );
+            assert_eq!(
+                slot_fit_unboxed(slot, &Value::Null),
+                SlotFit::NoRepresentation
+            );
+        }
+        for value in [
+            Value::Str("text".into()),
+            Value::Null,
+            Value::Float(5.0, NumKind::F64),
+        ] {
+            assert_eq!(slot_fit_unboxed(FIELD_ANY, &value), SlotFit::Fits);
+        }
+    }
+
+    /// A string slot refuses every non-string, as it already did: its encoding
+    /// is an intern handle, and `_ => 0` handed back another value's bytes.
+    #[test]
+    fn a_string_slot_refuses_every_non_string() {
+        assert_eq!(
+            slot_fit_unboxed(FIELD_STRING, &Value::Str("text".into())),
+            SlotFit::Fits
+        );
+        assert_eq!(
+            slot_fit_unboxed(FIELD_STRING, &Value::Float(7.0, NumKind::F64)),
+            SlotFit::WrongType
+        );
+        assert_eq!(
+            slot_fit_unboxed(FIELD_STRING, &Value::Void),
+            SlotFit::NoRepresentation
+        );
+    }
+
+    /// The predicate is judged on the unboxed value, which is what made a
+    /// plain `i.n = v` (no cast on the receiver) still abort: the typed route
+    /// checked the carrier and unboxed afterwards.
+    #[test]
+    fn a_dynamic_carrier_is_judged_by_what_it_holds() {
+        let mut heap = zun_gc::Heap::new();
+        let int_slot = kind(JitKind::Num(NumKind::I32));
+        let boxed = Value::Float(5.0, NumKind::F64)
+            .box_any(&mut heap)
+            .expect("boxable");
+        assert_eq!(
+            slot_fit(int_slot, &Value::Any(boxed), &heap),
+            SlotFit::Fits
+        );
+        let boxed = Value::Str("text".into())
+            .box_any(&mut heap)
+            .expect("boxable");
+        assert_eq!(
+            slot_fit(int_slot, &Value::Any(boxed), &heap),
+            SlotFit::WrongType
+        );
     }
 }
 

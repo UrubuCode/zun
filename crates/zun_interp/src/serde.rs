@@ -924,9 +924,16 @@ impl Interp<'_> {
                 memo.push(Value::Object(obj));
                 for (slot, kind) in layout {
                     let value = self.de_value(reader, memo)?;
-                    zun_gc::with_current_heap_mut(|heap| {
+                    // The stream is untrusted: a value of the wrong type for
+                    // the slot is a clean error, never a fabricated field.
+                    let stored = zun_gc::with_current_heap_mut(|heap| {
                         value::store_field(kind, obj, slot, &value, heap)
                     });
+                    if !stored {
+                        return Err(RunError::Native(
+                            "deserialize: a field value does not fit the declared slot".into(),
+                        ));
+                    }
                 }
                 Ok(Value::Object(obj))
             }

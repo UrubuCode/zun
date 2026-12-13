@@ -783,3 +783,68 @@ lines above are the only ones that abort, and each is reachable from ordinary
 JS through a single `as any`. The fix is a representation decision (reject like
 `null` and fall back, or widen the slot), which is why it is recorded here
 rather than patched at the panic.
+
+### FIXED 2026-12-12 — `value::slot_fit`
+
+The representation decision taken: a typed slot admits exactly the values its
+type can represent, and refuses everything else with a `TypeError`.
+`unboxed_field_rejects` became `slot_fit`, the one predicate, applied to the
+**unboxed** value at all ten `store_field` call sites (`store_field` now
+reports whether the slot took the value, so none of them can abort).
+
+- An integer slot takes an integral number inside its own range, **stored
+  exactly** -- `(c as any).n = 5` was the worst of the three lines above and now
+  answers node's `5`. A fraction, `NaN`, an infinity, a value past the width, a
+  string, a boolean and an object are a `TypeError`.
+- A reference slot takes an object, or `null`/`undefined` as the null
+  reference. A number, a string, a boolean and a function value are a
+  `TypeError`.
+- The coercing slots are untouched: `f64`/`f32` still ToNumber, `bool` still
+  collapses to `false`, `string` still ToStrings on the dynamic route, and
+  `null`/`undefined` in an unboxed slot still throws on the typed route while
+  falling through to an expando on the dynamic one. Those three remain
+  incoherent on purpose; each is its own representation decision.
+- `tests/classes/int-field-foreign-write.ts` is a `zun_diverge` fixture now,
+  not a `zun_error`: node stores the string, Zun refuses it.
+
+Still open, found while fixing this:
+
+- **Tier 1 ignores `Object.freeze` on the typed store path.** Tier 0 now
+  refuses a write to a declared field of a frozen instance, as the by-name
+  route and node (strict) already did. Getting the predicate right took three
+  attempts, each refuted by measurement rather than argument:
+  - `Heap::dynamic_is_frozen` reads a **sealed** typed instance as frozen. Its
+    granular arm is `non_extensible && every own key non-writable`, and it
+    scans the property table, which a typed instance leaves empty because the
+    declared fields live in the fixed layout -- so `all` holds vacuously.
+  - `integrity::named_store_refusal` judges the field a **new key** for the
+    same reason (`dynamic_has_own` does not see the fixed layout) and answers
+    "Cannot add property x, object is not extensible".
+  - Both made `Object.seal(s); s.x = 5` throw where node writes 5.
+
+  The right predicate is the *existing property* branch of
+  `DynamicObject::can_set`, now named `can_set_existing` and reached through
+  `Heap::dynamic_can_set_declared`: a declared field is always already there,
+  so freezing refuses a write to it and sealing does not. `can_set` calls it
+  for a key it does hold, so there is one expression, not two.
+
+  Tier 1 is still not checked. The compiled typed store is a single `store`
+  instruction and the integrity flags live in a `HashMap` keyed by the object
+  address -- there is no header bit -- so checking it would mean a host call on
+  every typed field store, against a read/write fast path measured at 0.46-0.64
+  ns above the benchmark floor. Left as a tier divergence: a frozen instance
+  written in a JIT-compiled method still takes the write. A header bit is the
+  fix that would pay for itself; it was not in this change's scope.
+- **Two identical heap probes in the typed `StoreField` arm.** `dynamic_target`
+  and `plain` are the same `with_current_heap(|h| h.is_dynamic_object(obj) &&
+  !h.is_instance_bag(obj))` call, bound twice a few lines apart, both
+  pre-existing. One of the two should go; neither was touched here to keep this
+  change's diff to the abort and the refusal.
+- **A refused write names the wrong constructor.** Every refusal message in the
+  engine says `of object '#<Object>'` (six sites, `integrity.rs` the canonical
+  one); node names the class, `#<F>`. Engine-wide and pre-existing, so it was
+  not fixed at one site here -- that would have made the typed route disagree
+  with the by-name route it was just unified with.
+- A function value in a reference slot is a `TypeError` rather than a store,
+  because a `FunctionHandle` is two words and the slot is one. In JS a function
+  is an object, so this is a layout limit, not a type rule.

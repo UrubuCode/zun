@@ -926,6 +926,9 @@ impl Interp<'_> {
                 Ok(StoreTaken::GetterOnly) => {
                     throw_native_arm!(self, body, stack, pc, next - size, getter_only(&name));
                 }
+                Ok(StoreTaken::Refused(message)) => {
+                    throw_native_arm!(self, body, stack, pc, next - size, message);
+                }
                 Ok(StoreTaken::No) => {}
                 Err(RunError::Thrown(exception)) => {
                     if self.route_exception(body, stack, pc, next - size, &exception) {
@@ -1051,6 +1054,9 @@ impl Interp<'_> {
                 Ok(StoreTaken::Yes) => {}
                 Ok(StoreTaken::GetterOnly) => {
                     throw_native_arm!(self, body, stack, pc, next - size, getter_only(&name));
+                }
+                Ok(StoreTaken::Refused(message)) => {
+                    throw_native_arm!(self, body, stack, pc, next - size, message);
                 }
                 Ok(StoreTaken::No) => zun_gc::with_current_heap_mut(|heap| {
                     if heap.array_len(object).is_some() {
@@ -2044,6 +2050,9 @@ impl Interp<'_> {
                 Ok(StoreTaken::GetterOnly) => {
                     throw_native_arm!(self, body, stack, pc, next - size, getter_only(name));
                 }
+                Ok(StoreTaken::Refused(message)) => {
+                    throw_native_arm!(self, body, stack, pc, next - size, message);
+                }
                 Ok(StoreTaken::No) => {}
                 Err(RunError::Thrown(exception)) => {
                     if self.route_exception(body, stack, pc, next - size, &exception) {
@@ -2213,6 +2222,12 @@ pub(crate) enum StoreTaken {
     Yes,
     /// The property is an inherited accessor with no setter.
     GetterOnly,
+    /// A declared field refused the value: it is not of the field's type.
+    ///
+    /// Carried back rather than raised here, as `GetterOnly` is: the caller
+    /// owns the throw machinery, and a `RunError::Native` would be fatal where
+    /// this must be an ordinary catchable `TypeError`.
+    Refused(String),
     /// Nothing claims the name: it becomes an own property.
     No,
 }
@@ -2253,11 +2268,19 @@ impl Interp<'_> {
                 // A declared `set <name>` accessor takes the write, as the read
                 // path resolves `get <name>`; it must never be shadowed by an
                 // expando.
-                if typed_instance
-                    && (self.instance_member_set(object, name, value)
-                        || self.instance_member_setter_call(object, name, value)?)
-                {
-                    return Ok(StoreTaken::Yes);
+                if typed_instance {
+                    match self.instance_member_set(object, name, value) {
+                        crate::metadata::MemberStore::Stored => return Ok(StoreTaken::Yes),
+                        // The declared field refuses the value: a catchable
+                        // `TypeError`, never an expando shadowing the slot.
+                        crate::metadata::MemberStore::Refused(message) => {
+                            return Ok(StoreTaken::Refused(message));
+                        }
+                        crate::metadata::MemberStore::Unhandled => {}
+                    }
+                    if self.instance_member_setter_call(object, name, value)? {
+                        return Ok(StoreTaken::Yes);
+                    }
                 }
                 // An accessor defined on the class prototype chain
                 // (`Object.defineProperty(C.prototype, ...)`), one a

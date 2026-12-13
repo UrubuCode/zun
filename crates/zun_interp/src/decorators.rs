@@ -198,9 +198,16 @@ impl Interp<'_> {
                     .ok_or(RunError::BadToken)?,
                 other => other,
             };
-            zun_gc::with_current_heap_mut(|heap| {
-                crate::value::store_field(kind, instance.get(), slot as usize, &result, heap);
+            // A field decorator's transform returns anything, so the slot can
+            // refuse it: a `TypeError`, as a plain write of that value is.
+            let stored = zun_gc::with_current_heap_mut(|heap| {
+                crate::value::store_field(kind, instance.get(), slot as usize, &result, heap)
             });
+            if !stored {
+                return Err(RunError::Native(
+                    self.field_slot_message(field_start + slot, &result),
+                ));
+            }
         }
         let initializers: Vec<FunctionHandle> = self
             .instance_initializers
@@ -407,9 +414,16 @@ impl Interp<'_> {
             return Err(RunError::BadToken);
         }
         let kind = self.field_kind_at(field_start + slot as u32)?;
-        zun_gc::with_current_heap_mut(|heap| {
-            crate::value::store_field(kind, target, slot as usize, &value, heap);
+        // The native takes an arbitrary value, so the slot can refuse it: a
+        // `TypeError`, as a plain write of that value is.
+        let stored = zun_gc::with_current_heap_mut(|heap| {
+            crate::value::store_field(kind, target, slot as usize, &value, heap)
         });
+        if !stored {
+            return Err(RunError::Native(
+                self.field_slot_message(field_start + slot as u32, &value),
+            ));
+        }
         Ok(Value::Void)
     }
 }
