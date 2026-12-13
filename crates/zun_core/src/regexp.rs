@@ -34,6 +34,7 @@
 //! results are identical to Engine A: [`RegexValue::find`] returns UTF-8 byte
 //! offsets and [`RegexValue::search`] a UTF-16 code-unit index.
 
+use crate::regex_input::RegexInput;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -140,7 +141,7 @@ pub struct RegexValue {
 
 /// The chars of `input` with every astral character replaced by its two
 /// lone-surrogate stand-ins (the UTF-16 code-unit view of a non-unicode pattern).
-fn split_astral(input: &str) -> Vec<char> {
+pub(crate) fn split_astral(input: &str) -> Vec<char> {
     let mut out = Vec::with_capacity(input.len());
     for c in input.chars() {
         if c.len_utf8() == 4 && crate::wtf16::lone_unit(c).is_none() {
@@ -734,9 +735,13 @@ impl RegexValue {
         start16: usize,
         sticky: bool,
     ) -> Result<Option<MatchFull>, RegexError> {
+        let text = RegexInput::of(input);
+        if start16 > text.len16() {
+            return Ok(None);
+        }
         // Held in a binding so the borrow below outlives the match.
         let twin: Option<Arc<zun_regex::Regex>> = match self.engine() {
-            Engine::Re2(_) if !self.u_mode() && input.chars().any(|c| c.len_utf8() == 4) => self
+            Engine::Re2(_) if !self.u_mode() && text.astral => self
                 .compiled
                 .fallback
                 .get_or_init(|| {
@@ -755,24 +760,7 @@ impl RegexValue {
         };
         match engine {
             EngineRef::Re2(re) => {
-                let mut units = 0usize;
-                let mut start_byte = None;
-                for (byte, c) in input.char_indices() {
-                    if units >= start16 {
-                        start_byte = Some(byte);
-                        break;
-                    }
-                    units += if crate::wtf16::lone_unit(c).is_some() {
-                        1
-                    } else {
-                        c.len_utf16()
-                    };
-                }
-                let start_byte = match start_byte {
-                    Some(byte) => byte,
-                    None if units >= start16 => input.len(),
-                    None => return Ok(None),
-                };
+                let start_byte = text.byte_of(start16);
                 let Some(captures) = re.captures_at(input, start_byte) else {
                     return Ok(None);
                 };
@@ -783,8 +771,8 @@ impl RegexValue {
                 Ok(Some(MatchFull {
                     start_byte: whole.start(),
                     end_byte: whole.end(),
-                    start16: crate::wtf16::len16(&input[..whole.start()]),
-                    end16: crate::wtf16::len16(&input[..whole.end()]),
+                    start16: text.unit_of(whole.start()),
+                    end16: text.unit_of(whole.end()),
                     groups: captures
                         .iter()
                         .map(|group| group.map(|m| m.as_str().to_owned()))
@@ -792,64 +780,35 @@ impl RegexValue {
                     group_spans16: captures
                         .iter()
                         .map(|group| {
-                            group.map(|m| {
-                                (
-                                    crate::wtf16::len16(&input[..m.start()]),
-                                    crate::wtf16::len16(&input[..m.end()]),
-                                )
-                            })
+                            group.map(|m| (text.unit_of(m.start()), text.unit_of(m.end())))
                         })
                         .collect(),
                 }))
             }
             EngineRef::Backtrack(re) => {
-                let chars = self.chars_of(input);
-                let unit_len = |c: char| {
-                    if crate::wtf16::lone_unit(c).is_some() {
-                        1
-                    } else {
-                        c.len_utf16()
-                    }
-                };
                 let u_mode = self.u_mode();
-                let pos = if u_mode {
-                    let mut units = 0usize;
-                    let mut index = 0usize;
-                    while index < chars.len() && units < start16 {
-                        units += unit_len(chars[index]);
-                        index += 1;
-                    }
-                    if units < start16 {
-                        return Ok(None);
-                    }
-                    index
-                } else {
-                    start16
-                };
-                if pos > chars.len() {
+                let chars = if u_mode { text.chars() } else { text.units() };
+                let pos = if u_mode { text.char_at_unit(start16) } else { Some(start16) };
+                let Some(pos) = pos else {
                     return Ok(None);
-                }
+                };
                 let found = if sticky {
-                    re.match_at_chars(&chars, pos)?
+                    re.match_at_chars(chars, pos)?
                 } else {
-                    re.find_chars(&chars, pos)?
+                    re.find_chars(chars, pos)?
                 };
                 let units_before = |index: usize| -> usize {
-                    if u_mode {
-                        chars[..index].iter().map(|c| unit_len(*c)).sum()
-                    } else {
-                        index
-                    }
+                    if u_mode { text.units_before_char(index) } else { index }
                 };
                 Ok(found.map(|m| {
                     let (start, end) = m.span();
                     MatchFull {
-                        start_byte: byte_offset(&chars, start),
-                        end_byte: byte_offset(&chars, end),
+                        start_byte: text.byte_of(units_before(start)),
+                        end_byte: text.byte_of(units_before(end)),
                         start16: units_before(start),
                         end16: units_before(end),
                         groups: (0..m.len())
-                            .map(|i| m.group(i).map(|(a, b)| chars_to_string(&chars, a, b)))
+                            .map(|i| m.group(i).map(|(a, b)| chars_to_string(chars, a, b)))
                             .collect(),
                         group_spans16: (0..m.len())
                             .map(|i| m.group(i).map(|(a, b)| (units_before(a), units_before(b))))
@@ -955,6 +914,23 @@ impl RegexValue {
                 .collect());
         }
         let mut pieces = Vec::new();
+        let text = RegexInput::of(input);
+        if text.astral && !self.u_mode() {
+            // The pattern sees code units, and may part the halves of a character.
+            let units = text.units();
+            let mut last = 0;
+            for found in self.match_all_full(input, true)? {
+                let (start, end) = (found.start16, found.end16);
+                if start == end && (start == 0 || start >= units.len() || start == last) {
+                    continue;
+                }
+                pieces.push(Some(chars_to_string(units, last, start)));
+                pieces.extend(found.groups.into_iter().skip(1));
+                last = end;
+            }
+            pieces.push(Some(chars_to_string(units, last, units.len())));
+            return Ok(pieces);
+        }
         match self.engine() {
             Engine::Re2(re) => {
                 let mut last = 0;

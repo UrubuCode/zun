@@ -69,7 +69,7 @@ pub fn index_of(value: &crate::ZStr, needle: &crate::ZStr, from: usize) -> Optio
 }
 
 /// The byte of the first character that starts at the code unit `from` or after.
-fn whole_character_at(value: &crate::ZStr, from: usize) -> usize {
+pub(crate) fn whole_character_at(value: &crate::ZStr, from: usize) -> usize {
     let place = value.place_of(from);
     let half = value.as_str()[place.byte..].chars().next().filter(|_| place.second);
     place.byte + half.map_or(0, char::len_utf8)

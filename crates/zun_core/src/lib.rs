@@ -18,6 +18,7 @@ mod module_bound_class;
 mod module_bound_function;
 mod ordered_map;
 mod promise_value;
+mod regex_input;
 mod regexp;
 pub mod serde;
 pub mod string_ops;
