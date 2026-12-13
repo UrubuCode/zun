@@ -16,7 +16,8 @@ pub(super) fn param_default(
         })));
     }
     if parameter.optional {
-        let at = Span::new(parameter.span.start, parameter.span.end);
+        // An empty span tells it from a default the program wrote.
+        let at = Span::new(parameter.span.start, parameter.span.start);
         return Ok(Some(Box::new(Expr::Unary {
             op: crate::ast::UnaryOp::Void,
             operand: Box::new(Expr::Number {

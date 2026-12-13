@@ -158,7 +158,7 @@ impl Checker<'_> {
                     .params
                     .iter()
                     .filter(|p| !p.is_rest)
-                    .skip_while(|p| p.default_value.is_none())
+                    .skip_while(|p| p.default_value.as_ref().is_none_or(|value| value.span().start == value.span().end))
                     .count(),
                 rest_param: f
                     .params
@@ -341,7 +341,7 @@ impl Checker<'_> {
                         .params
                         .iter()
                         .filter(|p| !p.is_rest)
-                        .skip_while(|p| p.default_value.is_none())
+                        .skip_while(|p| p.default_value.as_ref().is_none_or(|value| value.span().start == value.span().end))
                         .count(),
                     rest_param: m
                         .params
@@ -414,7 +414,7 @@ impl Checker<'_> {
                         .params
                         .iter()
                         .filter(|p| !p.is_rest)
-                        .skip_while(|p| p.default_value.is_none())
+                        .skip_while(|p| p.default_value.as_ref().is_none_or(|value| value.span().start == value.span().end))
                         .count(),
                     rest_param: sm
                         .function

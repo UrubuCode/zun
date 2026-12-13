@@ -1,0 +1,5 @@
+// The statics of Buffer read as values, and Buffer itself passed around.
+const o: any = { Buffer }; const g: any = globalThis; const t = (n: string, h: () => any) => { try { console.log(n, String(h())); } catch (e) { console.log(n, String(e)); } };
+for (const k of ["from", "alloc", "allocUnsafe", "allocUnsafeSlow", "isBuffer", "byteLength", "concat", "compare", "isEncoding", "of"]) t(k, () => typeof o.Buffer[k] + typeof g.Buffer[k]);
+t("use", () => o.Buffer.from("abc").toString("hex") + o.Buffer.concat([o.Buffer.from("a"), o.Buffer.from("b")]) + o.Buffer.isBuffer(o.Buffer.alloc(2)) + o.Buffer.byteLength("é") + o.Buffer.compare(o.Buffer.from("a"), o.Buffer.from("b")) + o.Buffer.alloc(3, 1).join());
+t("destr", () => { const { Buffer: B } = o; const { from, isBuffer } = B; return isBuffer(from([1, 2])) + ":" + from([1, 2]).length + ":" + (from([1]) instanceof B) + B.name + typeof B.poolSize; }); t("local", () => { const { Buffer } = o; return Buffer.from("x").length + ":" + Buffer.isEncoding("utf8") + ":" + Buffer.from(Buffer.from("zz")).toString() + Buffer.from("YQ==", "base64"); });

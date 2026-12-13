@@ -216,6 +216,26 @@ impl Interp<'_> {
             .collect()
     }
 
+    /// The static method `key` of the built-in constructor `token`, as a value.
+    /// Those of `Buffer` are prelude helpers, its calls being lowered where they
+    /// are written.
+    pub(crate) fn builtin_static(&self, token: u32, key: &str) -> Option<zun_core::FunctionHandle> {
+        if let Some(kind) = self.builtin_static_kind(token, key) {
+            return Some(zun_core::FunctionHandle::new_builtin_method(kind));
+        }
+        if token & zun_natives::USER_CLASS_FLAG != 0 {
+            return None;
+        }
+        let (helper, _) = VALUE_HELPERS
+            .iter()
+            .find(|(helper, public)| *public == key && helper.starts_with("__zunBuffer"))?;
+        zun_gc::with_current_heap_mut(|heap| builtin_class_names_in(heap, token))
+            .iter()
+            .any(|name| *name == "Buffer")
+            .then(|| self.free_function_rid(helper).map(|rid| zun_core::FunctionHandle::new(rid, None)))
+            .flatten()
+    }
+
     /// The names of the static methods the built-in constructor `token` owns.
     pub(crate) fn builtin_static_names(&self, token: u32) -> Vec<&'static str> {
         if token & zun_natives::USER_CLASS_FLAG != 0 {
@@ -252,8 +272,7 @@ impl Interp<'_> {
             }
             // A static method is writable, non-enumerable and configurable.
             _ => {
-                let kind = self.builtin_static_kind(token, key)?;
-                (Value::Function(zun_core::FunctionHandle::new_builtin_method(kind)), true, true)
+                (Value::Function(self.builtin_static(token, key)?), true, true)
             }
         };
         Some(Self::data_descriptor_object(value, writable, configurable))
@@ -641,6 +660,7 @@ const NUMBER_CONSTANTS: &[(&str, f64)] = &[
 fn constants_of(class: &str) -> &'static [(&'static str, f64)] {
     match class {
         "Number" => NUMBER_CONSTANTS,
+        "Buffer" => &[("poolSize", 8192.0)],
         _ => &[],
     }
 }
@@ -979,6 +999,16 @@ const VALUE_HELPERS: &[(&str, &str)] = &[
     ("__zunQueueMicrotask", "queueMicrotask"),
     ("__zunSetImmediate", "setImmediate"),
     ("__zunBufferCompare", "compare"),
+    ("__zunBufferFrom", "from"),
+    ("__zunBufferAlloc", "alloc"),
+    ("__zunBufferAllocUnsafe", "allocUnsafe"),
+    ("__zunBufferAllocUnsafeSlow", "allocUnsafeSlow"),
+    ("__zunBufferIsBuffer", "isBuffer"),
+    ("__zunBufferIsEncoding", "isEncoding"),
+    ("__zunBufferByteLength", "byteLength"),
+    ("__zunBufferConcat", "concat"),
+    ("__zunBufferCopyBytesFrom", "copyBytesFrom"),
+    ("__zunBufferOf", "of"),
     ("__zunParseInt", "parseInt"),
     ("__zunParseFloat", "parseFloat"),
 ];

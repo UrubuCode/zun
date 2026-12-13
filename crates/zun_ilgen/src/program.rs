@@ -32,7 +32,10 @@ pub fn lower(program: &hir::Program) -> Module {
     let functions = program.functions.iter().map(|f| (&f.defaults, f.rest_param));
     let closures = program.closures.iter().map(|c| (&c.defaults, c.rest_param));
     for (index, (defaults, rest)) in functions.chain(closures).enumerate() {
-        if let Some(first) = defaults.iter().position(Option::is_some) {
+        if let Some(first) = defaults
+            .iter()
+            .position(|default| default.as_ref().is_some_and(|value| value.span.start != value.span.end))
+         {
             let count = defaults.len() - first - usize::from(rest.is_some());
             module.sequence_points.push(zun_module::SequencePoint {
                 method_rid: index as u32 + 1,

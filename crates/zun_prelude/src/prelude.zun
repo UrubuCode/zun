@@ -482,6 +482,48 @@ function __zunBufferCompare(a: any, b: any): number {
     return Buffer.compare(a, b);
 }
 
+// The other `Buffer` statics as values: `const { from } = Buffer`, or `Buffer`
+// itself read through `any`, where a call has no static form to lower.
+function __zunBufferFrom(value: any, encodingOrOffset?: any, length?: any): any {
+    return Buffer.from(value, encodingOrOffset, length);
+}
+
+function __zunBufferAlloc(size: any, fill?: any, encoding?: any): any {
+    return Buffer.alloc(size, fill, encoding);
+}
+
+function __zunBufferAllocUnsafe(size: any): any {
+    return Buffer.allocUnsafe(size);
+}
+
+function __zunBufferAllocUnsafeSlow(size: any): any {
+    return Buffer.allocUnsafeSlow(size);
+}
+
+function __zunBufferIsBuffer(value: any): any {
+    return Buffer.isBuffer(value);
+}
+
+function __zunBufferIsEncoding(encoding: any): any {
+    return Buffer.isEncoding(encoding);
+}
+
+function __zunBufferByteLength(value: any, encoding?: any): any {
+    return Buffer.byteLength(value, encoding);
+}
+
+function __zunBufferConcat(list: any, length?: any): any {
+    return Buffer.concat(list, length);
+}
+
+function __zunBufferCopyBytesFrom(view: any, offset?: any, length?: any): any {
+    return Buffer.copyBytesFrom(view, offset, length);
+}
+
+function __zunBufferOf(...items: any[]): any {
+    return Buffer.from(items);
+}
+
 // A `let` / `const` read before its declaration (the temporal dead zone). The
 // checker lowers such a read -- `typeof` included -- onto this call when the
 // declaration is further down an enclosing block of the same function.

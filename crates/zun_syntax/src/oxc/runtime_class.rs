@@ -1139,6 +1139,13 @@ fn convert_members(
                 let at = super::class::after_super_call(source, body, &function.body.statements, 0);
                 function.body.statements.splice(at..at, stores);
             }
+            // `arguments` is built before anything is called.
+            let builds_arguments = matches!(
+                function.body.statements.first(),
+                Some(Stmt::Let { name, .. })
+                    if source.get(name.span.start as usize..name.span.end as usize) == Some("arguments")
+            );
+            let arguments = builds_arguments.then(|| function.body.statements.remove(0));
             if has_base {
                 return_derived_this(&mut function.body.statements, this_binding, whole);
                 function
@@ -1167,6 +1174,7 @@ fn convert_members(
                 function.body.statements.insert(0, run_initializers());
             }
             function.body.statements.insert(0, call_check());
+            function.body.statements.splice(0..0, arguments);
             Expr::Function(function)
         }
         None => {

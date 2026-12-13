@@ -1193,6 +1193,16 @@ impl Checker<'_> {
 fn static_value_helper(class: &str, member: &str) -> Option<&'static str> {
     Some(match (class, member) {
         ("Buffer", "compare") => "__zunBufferCompare",
+        ("Buffer", "from") => "__zunBufferFrom",
+        ("Buffer", "alloc") => "__zunBufferAlloc",
+        ("Buffer", "allocUnsafe") => "__zunBufferAllocUnsafe",
+        ("Buffer", "allocUnsafeSlow") => "__zunBufferAllocUnsafeSlow",
+        ("Buffer", "isBuffer") => "__zunBufferIsBuffer",
+        ("Buffer", "isEncoding") => "__zunBufferIsEncoding",
+        ("Buffer", "byteLength") => "__zunBufferByteLength",
+        ("Buffer", "concat") => "__zunBufferConcat",
+        ("Buffer", "copyBytesFrom") => "__zunBufferCopyBytesFrom",
+        ("Buffer", "of") => "__zunBufferOf",
         ("Number", "parseInt") => "__zunParseInt",
         ("Number", "parseFloat") => "__zunParseFloat",
         _ => return None,

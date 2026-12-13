@@ -558,8 +558,8 @@ impl Interp<'_> {
                         push(stack, value);
                         return Ok(ArmFlow::Continue);
                     }
-                    if let Some(kind) = self.builtin_static_kind(token, &name) {
-                        push(stack, Value::Function(zun_core::FunctionHandle::new_builtin_method(kind)));
+                    if let Some(method) = self.builtin_static(token, &name) {
+                        push(stack, Value::Function(method));
                         return Ok(ArmFlow::Continue);
                     }
                 }
@@ -1341,16 +1341,11 @@ impl Interp<'_> {
                     push(stack, value);
                     return Ok(ArmFlow::Continue);
                 }
-                let kind = match &key {
-                    Value::Str(name) => self.builtin_static_kind(token, name),
+                let method = match &key {
+                    Value::Str(name) => self.builtin_static(token, name),
                     _ => None,
                 };
-                push(stack, match kind {
-                    Some(kind) => {
-                        Value::Function(zun_core::FunctionHandle::new_builtin_method(kind))
-                    }
-                    None => Value::Void,
-                });
+                push(stack, method.map_or(Value::Void, Value::Function));
                 return Ok(ArmFlow::Continue);
             }
         }
