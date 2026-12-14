@@ -993,3 +993,120 @@ deliberately **not** fixed in that stage:
   `equivalence_optional_class_fields.rs`. Giving node's answer would mean
   widening every optional class-typed field to `Ty::Any`, which is the trade
   `C | null` already settled the other way.
+
+## "Does the constructor always set this field?" — stage notes
+
+Found while turning `zun_sema::unset_fields::may_be_unset` from a presence test
+into a path test (the early-return unsoundness of #27), and deliberately **not**
+fixed in that stage:
+
+- **A `this` that escapes before a `throw` reads the typed zero.** A throwing
+  constructor hands no object back, which is why the analysis treats a `throw`
+  as a path that cannot observe the slot and keeps `if (n < 0) throw ...;
+  this.a = n;` on a typed slot — the dominant argument-validation idiom, whose
+  widening would cost every well-typed class. The hole is a constructor that
+  publishes `this` first:
+
+  ```ts
+  let sink: any = null;
+  class C { a: number; constructor(a: number) { sink = this; if (a === 3) throw new Error("no"); this.a = a; } }
+  try { new C(3); } catch (e) {}
+  sink.a            // Zun: 0        node and Bun: undefined
+  ```
+
+  Measured on `target/release/zun.exe` before and after the stage: unchanged,
+  `0` both times. Closing it means an escape analysis over `this` — any use of
+  `this` other than as the object of its own field access — which is a bigger
+  analysis than the path walk and would also have to admit the `const self =
+  this` alias the same stage added. Not pinned in a fixture, because a fixture
+  pinning it would be a `zun_diverge` row.
+
+- **A store through a method the constructor calls is not followed.** `class C {
+  a: number; constructor(n: number) { this.init(n); } init(n) { this.a = n; } }`
+  widens the slot. Following the one call is **not** merely out of scope, it is
+  unsound as stated: `init` is an ordinary virtual method, so a subclass can
+  override it with a body that stores nothing, and `new D(8).a` is `undefined`
+  in node. A sound version would have to require the callee to be
+  non-overridable — a `#private` method, or a method of a class nothing extends
+  — and then walk it with a recursion guard. Both halves are pinned (the
+  overridden one as the answer that must not change) in
+  `crates/zun_vm/tests/equivalence_unset_field_paths.rs` and
+  `tests/classes/constructor-paths-that-skip-a-field.ts`.
+
+- **`zun_sema` has no AST expression walker, which an alias set would need.**
+  When the `const self = this` alias is credited (see the blocker below), the
+  analysis has to refuse an alias that is assigned again, or a store through it
+  reaches a different object. A walk over statements only — the depth
+  `check::ast_scan::stmt_returns_value` walks — covers `self = other;` as a
+  statement, which is the spelling `const` even permits, but misses an
+  assignment buried in an expression (`f(self = other)`). Doing it properly
+  needs a general AST expression walker; the crate's only walker,
+  `prove.rs::walk_expr`, is over HIR, and `ast::Expr` has roughly fifty
+  variants with no catch-all recursion. Worth writing once, since this is the
+  second analysis to want it.
+
+- **BLOCKER — three guaranteed shapes stay widened because a typed numeric slot
+  silently coerces.** `zun_sema::unset_fields` can prove a store happens on
+  every path for three more shapes than it credits, and credits none of them:
+
+  1. a store inside a `try` — body with a storing `catch`, body with no handler
+     at all, or a store in `finally`;
+  2. a `switch` whose every arm including `default` stores (fall-through
+     followed);
+  3. a store through an alias, `const self = this; self.a = n`.
+
+  Each is a **measured speed win**: a widened field is `Ty::Any`, whose slot
+  kind byte 14 (`FIELD_ANY`) is the one `zun_codegen::eligible::field_jit_ok`
+  refuses, so every loop reading one stays on Tier 0, and the instance pays the
+  `any_fields` side table on allocation.
+
+  What holds them back is a different defect: **a store into a typed numeric
+  slot runs `ToNumber` silently** instead of deoptimizing the field or
+  throwing. Measured on `target/release/zun.exe`, with the shapes credited
+  (the implementation existed and was reverted) and without:
+
+  ```
+  class C { a: number; constructor(n: any) { const self = this; self.a = n; } }
+  new C("x").a            credited: NaN     widened: x     node/Bun: x
+
+  class C { a: number; constructor(n: any) { switch (1) { case 1: this.a = n; break; default: this.a = n; } } }
+  new C("x").a            credited: NaN     widened: x     node/Bun: x
+  ```
+
+  So the widened slot is the *only* reason those shapes answer node's value
+  today, and narrowing them trades conformance for speed — which this project
+  does not do. It is already true for a plain `this.a = n` (`NaN`, pre-existing
+  and unchanged), so fixing the coercion is what unblocks all of it at once.
+
+  **Order: fix the `ToNumber`-on-store defect first, then credit the three
+  shapes.** The code to credit them is a small addition to `Scan::statement`
+  (the `Stmt::Switch` and `Stmt::Try` arms, plus an alias set threaded through
+  `Scan::is_this`); the arms carry a comment pointing here. The counter-example
+  is pinned, so it cannot be narrowed by accident:
+  `the_guaranteed_shapes_stay_widened_for_an_any_store` in
+  `crates/zun_vm/tests/equivalence_unset_field_paths.rs`, the `any-widened`
+  line of `tests/classes/constructor-paths-that-skip-a-field.ts`, and the
+  `..._stays_widened` unit tests in `unset_fields.rs`.
+
+  Note that the *soundness* half of those two statements is kept and must stay:
+  a `return` inside a `try` or a switch arm is a path out of the constructor and
+  is counted. Reading either statement as "contributes nothing" would be issue
+  #27 again in a new shape —
+  `try { if (n === 3) return; } finally { } this.a = n;` answers `undefined` in
+  node, and `switch (n) { case 1: return; } this.a = n;` likewise.
+
+- **The AOT gate reports staleness for an edit it cannot be stale for.**
+  Beside the fixed-depth defect closed in `95850d39`,
+  `crates/zun_cli/tests/aot.rs::newest_runtime_source()` takes the newest mtime
+  across **every** crate's `src`, while the artifact it guards,
+  `zun_vm.lib`, contains only the runtime. `zun_vm` does not depend on
+  `zun_sema` (the layering rule in CLAUDE.md), so a sema-only change makes the
+  gate fail with "zun_vm.lib is older than the runtime sources" while cargo
+  reports `Fresh zun_vm` — and the remedy the message prints,
+  `cargo build -p zun_vm`, is a **no-op for exactly the edit that trips it**.
+  Measured: 7 of 22 tests failed that way after a change confined to
+  `crates/zun_sema/src/unset_fields.rs`; forcing a re-emit of the staticlib
+  (same code, same flags) made all 22 pass in 10.81s, so they did link and run.
+  The fix is to scan only the crates the staticlib links — the dependency
+  closure of `zun_vm` — rather than all of `crates/`. Any future
+  compile-time-only stage hits this.
