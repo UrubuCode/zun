@@ -85,6 +85,29 @@ fn newest_runtime_source() -> Option<std::time::SystemTime> {
             if kind.is_dir() {
                 // Only descend into a crate root or its `src`.
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                // ...and only into a crate the staticlib actually links. The
+                // scan used to cover every crate, so editing a compile-time
+                // crate made the staticlib look stale -- while
+                // `cargo build -p zun_vm`, the remedy the assert prints, is a
+                // no-op for that edit, because the runtime does not depend on
+                // the compile side (CLAUDE.md's layering rule). Any sema-only
+                // change therefore failed seven AOT tests with an instruction
+                // that could not clear them.
+                //
+                // `zun_vm`'s `eval` feature is off by default, and its comment
+                // says why: "the runtime library links no compiler". If that
+                // ever becomes a default, `zun_compiler` and everything under
+                // it belong back in this scan.
+                const COMPILE_SIDE: [&str; 5] = [
+                    "zun_sema",
+                    "zun_syntax",
+                    "zun_ilgen",
+                    "zun_compiler",
+                    "zun_cli",
+                ];
+                if directory == crates && COMPILE_SIDE.contains(&name) {
+                    continue;
+                }
                 if directory == crates || name == "src" {
                     pending.push(path);
                 }
