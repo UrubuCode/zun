@@ -765,6 +765,26 @@ impl Heap {
             .and_then(|properties| properties.weak_value())
     }
 
+    /// Allocate the one-slot record an array index holds when a script puts an
+    /// accessor on it. The marker is a nameless internal slot, so no program
+    /// object is ever mistaken for a record: `[{__elemAcc: true, v: 5}]` used to
+    /// serialize as `[null]` (node v25: the object) because the element readers
+    /// recognised the record by that string key.
+    pub fn alloc_element_accessor_record(&mut self) -> Obj {
+        let record = self.alloc_dynamic();
+        if let Some(properties) = self.dynamic_objects.get_mut(&(record.addr() as usize)) {
+            properties.mark_element_accessor();
+        }
+        record
+    }
+
+    /// Whether a dynamic object is an array element accessor record.
+    pub fn dynamic_is_element_accessor(&self, object: Obj) -> bool {
+        self.dynamic_objects
+            .get(&(object.addr() as usize))
+            .is_some_and(|properties| properties.is_element_accessor())
+    }
+
     /// Whether a dynamic object is a `JSON.rawJSON` box.
     pub fn dynamic_is_raw_json(&self, object: Obj) -> bool {
         self.dynamic_objects

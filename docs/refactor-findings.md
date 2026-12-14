@@ -1144,7 +1144,7 @@ only, at HEAD 63a7c728 + this stage). The later sweep starts here:
 | `"\0fn"` (`FUNCTION_CELL_KEY`) | 2 (`zun_core/dynamic_object.rs`, `zun_gc/dynamic.rs`) | NUL prefix is cosmetic; forgeable |
 | `"\u{1}sym"` (`SYMBOL_CELL_KEY`) | 1 (`zun_gc/dynamic.rs`) | same, forgeable |
 | `__target` / `__args` | 4 (function, runtime_class_proxy, runtime_iter, decorators) | bound-function and decorator state |
-| `__elemAcc` | 4 (array_iterate, runtime_typed_array, json, property_ops) | element accessor marker |
+| ~~`__elemAcc`~~ | 0 — **resolved**, see below | was the element accessor marker |
 | `__instance` | 2 (dynamic_call, namespace) | |
 | `__settleMode` / `__settlePromise` | 2 (collections/mod, runtime_class_proxy) | promise settle plumbing |
 | `__newTarget` | 1 (collections/reflect.rs) | |
@@ -1179,3 +1179,53 @@ So a stored object carrying the function-cell key comes back as a **function**.
 It needs a computed key, which `__wmv` did not, but it is the same defect and it
 is reachable from a program. It is `FUNCTION_CELL_KEY` /`__boxedFn`, deliberately
 out of this stage's scope; this is the reproducer for the stage that takes it.
+
+### `__elemAcc` resolved — the array element accessor record (2026-12-13)
+
+The second row of the census, fixed the same way. `Object.defineProperty(arr,
+"3", { get })` stores a one-slot accessor record in the element slot, and the
+five sites that handled it marked and recognised it by the string key
+`__elemAcc`. Measured against node v25.9.0 on the pre-change binary:
+
+```ts
+const arr: any[] = [{ __elemAcc: true, v: 5 }];
+JSON.stringify(arr)             // Zun: [null]  node: [{"__elemAcc":true,"v":5}]
+JSON.stringify(arr.map(x => x)) // Zun: [null]  node: [{"__elemAcc":true,"v":5}]
+JSON.stringify(arr[0])          // both correct
+```
+
+Direct indexing being right is what identified the element readers
+(`array_iterate.rs`, `runtime_typed_array.rs` ×2, `json.rs`) rather than the
+writer. Now a nameless `bool` slot (`DynamicObject::element_accessor`, reached
+through `Heap::alloc_element_accessor_record` / `dynamic_is_element_accessor`).
+Cheapest of the family: a `bool` adds no GC edge, so none of the tracing,
+relocation or sweep plumbing `weak_value` needed applies.
+
+**It is in the hand-written `PartialEq`**, unlike `raw_json` and
+`instance_bag`. A marker left out of equality makes an engine record and a
+program object holding the same `"v"` accessor compare equal — the same
+confusion, one layer down. The two older markers want the same treatment and
+did not get it here; `PartialEq` for `DynamicObject` is reachable only from
+tests today, so this is latent rather than measured.
+
+**Found and not fixed: a plain index store ignores accessor elements entirely.**
+Measured on the fixed binary, node v25.9.0 beside it:
+
+```ts
+const a: any[] = [1, 2, 3];
+Object.defineProperty(a, "1", { get: () => 42, configurable: true });
+a[1] = 99;        // Zun: stores 99, a[1] -> 99
+                  // node: TypeError: Cannot set property 1 of [object Array]
+                  //       which has only a getter
+const b: any[] = [1];
+Object.defineProperty(b, "0", { set: v => { w = v; }, configurable: true });
+b[0] = 11;        // Zun: stores 11, w stays null; node: calls the setter
+```
+
+Unrelated to the marker — the store path never consulted `__elemAcc` under
+either encoding, so it is a missing accessor check, not a mistaken one. Pinned
+in `crates/zun_vm/tests/end_to_end_element_accessor_records.rs`
+(`writing_an_accessor_index_through_a_plain_store_is_a_separate_pre_existing_gap`)
+and kept out of the `tests/` fixture, where it would read as a regression of
+this stage.
+

@@ -2757,8 +2757,7 @@ impl Interp<'_> {
                 if index >= len {
                     heap.array_resize(array, index + 1);
                 }
-                let record = heap.alloc_dynamic();
-                heap.dynamic_set(record, "__elemAcc", zun_core::Any::bool(true));
+                let record = heap.alloc_element_accessor_record();
                 heap.dynamic_define_accessor(
                     record,
                     "v",

@@ -740,7 +740,7 @@ impl Interp<'_> {
             let item = match &item {
                 Value::Object(record)
                     if zun_gc::with_current_heap(|heap| {
-                        heap.dynamic_get(*record, "__elemAcc").is_some()
+                        heap.dynamic_is_element_accessor(*record)
                     }) =>
                 {
                     match zun_gc::with_current_heap(|heap| {

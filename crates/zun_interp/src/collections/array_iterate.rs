@@ -809,7 +809,7 @@ impl Interp<'_> {
                     .array_get(target.get(), index)
                     .and_then(|slot| slot.as_object())
                     .map(|addr| unsafe { zun_gc::Obj::from_addr(addr as *mut u64) })
-                    .filter(|record| heap.dynamic_has(*record, "__elemAcc"))?;
+                    .filter(|record| heap.dynamic_is_element_accessor(*record))?;
                 Some(heap.dynamic_accessor_setter(record, "v"))
             });
             match setter {

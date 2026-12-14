@@ -77,6 +77,17 @@ pub struct DynamicObject {
     /// string, including `"\0fn"`, so no key is unreachable; only a typed slot
     /// is unforgeable.
     weak_value: Option<Any>,
+    /// Internal slot of an **array element accessor record**: the one-slot
+    /// object an array index holds when `Object.defineProperty(arr, "3", {get})`
+    /// puts an accessor there (the getter lives under its `"v"` key). A nameless
+    /// slot, not a property, for the same reason as `weak_value`: the previous
+    /// encoding set the string key `__elemAcc` and every element reader treated
+    /// anything carrying it as a record, so `JSON.stringify([{__elemAcc: true,
+    /// v: 5}])` answered `[null]` where node v25 answers
+    /// `[{"__elemAcc":true,"v":5}]` — and `arr.map(x => x)` the same. Direct
+    /// indexing (`arr[0]`) was already right, which is how the element readers
+    /// were identified as the mistaken ones.
+    element_accessor: bool,
     /// Symbol keys whose **enumerable** attribute is cleared (skipped by spread
     /// and `Object.assign`).
     non_enumerable_symbols: HashSet<SymbolId>,
@@ -115,6 +126,13 @@ impl PartialEq for DynamicObject {
             && self.accessor_set == other.accessor_set
             && self.symbol_properties == other.symbol_properties
             && self.weak_value == other.weak_value
+            // Included, unlike `raw_json` and `instance_bag`: an engine record
+            // and a program object that happens to hold the same `"v"` accessor
+            // are not the same thing, and leaving the marker out of equality is
+            // the same confusion this stage removes from the element readers.
+            // The two older markers want the same treatment; that is a separate
+            // change (see docs/refactor-findings.md).
+            && self.element_accessor == other.element_accessor
             && self.non_enumerable_symbols == other.non_enumerable_symbols
             && self.non_writable_symbols == other.non_writable_symbols
             && self.non_configurable_symbols == other.non_configurable_symbols
@@ -537,6 +555,15 @@ impl DynamicObject {
     /// Whether this object carries the `[[IsRawJSON]]` internal slot.
     pub fn is_raw_json(&self) -> bool {
         self.raw_json
+    }
+    /// Make this object the accessor record of an array element.
+    pub fn mark_element_accessor(&mut self) {
+        self.element_accessor = true;
+    }
+    /// Whether this object is an array element accessor record. A program's own
+    /// object can never answer `true` here, whatever keys it carries.
+    pub fn is_element_accessor(&self) -> bool {
+        self.element_accessor
     }
     /// Make this object the box of a weak-collection value, holding `value`.
     pub fn set_weak_value(&mut self, value: Any) {

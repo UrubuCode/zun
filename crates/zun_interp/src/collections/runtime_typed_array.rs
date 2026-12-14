@@ -517,7 +517,7 @@ impl<'a> Interp<'a> {
         };
         let record = unsafe { zun_gc::Obj::from_addr(addr as *mut u64) };
         let getter = zun_gc::with_current_heap(|heap| {
-            heap.dynamic_has(record, "__elemAcc")
+            heap.dynamic_is_element_accessor(record)
                 .then(|| heap.dynamic_accessor_getter(record, "v"))
         });
         match getter {
@@ -547,7 +547,7 @@ impl<'a> Interp<'a> {
             return Ok(element);
         };
         let getter = zun_gc::with_current_heap(|heap| {
-            (heap.array_len(array).is_some() && heap.dynamic_has(record, "__elemAcc"))
+            (heap.array_len(array).is_some() && heap.dynamic_is_element_accessor(record))
                 .then(|| heap.dynamic_accessor_getter(record, "v"))
         });
         match getter {
