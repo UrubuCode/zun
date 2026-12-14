@@ -740,6 +740,31 @@ impl Heap {
         }
     }
 
+    /// Box `value` into a fresh dynamic object so the ephemeron floor
+    /// (object -> object) can hold a weak-collection value that is not an
+    /// object. The payload lives in a nameless internal slot, so no program can
+    /// forge a box: a user object carrying any key whatsoever reads back as
+    /// itself from [`Self::dynamic_weak_value`].
+    pub fn alloc_weak_value_box(&mut self, value: zun_core::Any) -> Obj {
+        let cell = self.alloc_dynamic();
+        if let Some(properties) = self.dynamic_objects.get_mut(&(cell.addr() as usize)) {
+            properties.set_weak_value(value);
+        }
+        if let Some(child) = value.as_object() {
+            self.write_barrier(cell, child as u64);
+        }
+        cell
+    }
+
+    /// The value boxed by [`Self::alloc_weak_value_box`], or `None` when
+    /// `object` is anything else — including a program's own object that
+    /// happens to look like a box.
+    pub fn dynamic_weak_value(&self, object: Obj) -> Option<zun_core::Any> {
+        self.dynamic_objects
+            .get(&(object.addr() as usize))
+            .and_then(|properties| properties.weak_value())
+    }
+
     /// Whether a dynamic object is a `JSON.rawJSON` box.
     pub fn dynamic_is_raw_json(&self, object: Obj) -> bool {
         self.dynamic_objects

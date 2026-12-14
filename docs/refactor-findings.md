@@ -1110,3 +1110,72 @@ fixed in that stage:
   The fix is to scan only the crates the staticlib links — the dependency
   closure of `zun_vm` — rather than all of `crates/`. Any future
   compile-time-only stage hits this.
+
+## Engine state keyed by a user-writable string key — census, after fixing `WeakMap`
+
+Found while fixing the `WeakMap` value box. The engine marks several internal
+objects with a **string property name** and then recognises them by that name,
+so a program's own object carrying the same key is mistaken for engine state.
+`WeakMap`'s `__wmv` was the measured instance:
+
+```
+const val = { __wmv: 42, real: 1 };
+wm.set(key, val); const got = wm.get(key);
+            Zun (before)          node v25.9.0 / Bun
+got === val false                 true
+got.real    undefined             1
+got         42                    the object
+```
+
+Ordinary JavaScript — no cast, no function value, no exotic receiver. Fixed by
+moving the payload into a nameless typed slot (`DynamicObject::weak_value`,
+reached through `Heap::alloc_weak_value_box` / `dynamic_weak_value`), the
+hidden-slot analogue of a CLR MethodTable bit. Renaming was never an option: JS
+has computed keys, so no string is unreachable — the NUL-prefixed `"\0fn"` is
+forged by `p["\0fn"] = fn`.
+
+**The remaining keys, measured** (`grep -rn --include=*.rs`, non-test files
+only, at HEAD 63a7c728 + this stage). The later sweep starts here:
+
+| key | engine-side files | exploitability |
+|---|---|---|
+| `__boxedFn` | 16 (`zun_gc/dynamic.rs`, 14 in `zun_interp`, `zun_natives/collections.rs`) | a function cell is read back by name on every dynamic call path |
+| `__classDesc` | 14 (incl. 3 in `zun_sema`) | crosses the compile/runtime boundary, so the sweep touches sema too |
+| `"\0fn"` (`FUNCTION_CELL_KEY`) | 2 (`zun_core/dynamic_object.rs`, `zun_gc/dynamic.rs`) | NUL prefix is cosmetic; forgeable |
+| `"\u{1}sym"` (`SYMBOL_CELL_KEY`) | 1 (`zun_gc/dynamic.rs`) | same, forgeable |
+| `__target` / `__args` | 4 (function, runtime_class_proxy, runtime_iter, decorators) | bound-function and decorator state |
+| `__elemAcc` | 4 (array_iterate, runtime_typed_array, json, property_ops) | element accessor marker |
+| `__instance` | 2 (dynamic_call, namespace) | |
+| `__settleMode` / `__settlePromise` | 2 (collections/mod, runtime_class_proxy) | promise settle plumbing |
+| `__newTarget` | 1 (collections/reflect.rs) | |
+
+Three mechanisms already exist and no fourth is needed: a typed field on
+`DynamicObject` (as `raw_json`, `instance_bag` and now `weak_value`), an
+address-keyed side table on `Heap` (as `proxies`, `bigints`, `symbol_cells` —
+the sync-block analogue, with relocation and sweep plumbing written), and
+private symbols (weakest: only holds while every reflection path filters them).
+`__boxedFn` and `__classDesc` are each larger than this whole stage and want the
+side table, not a slot.
+
+**Not affected, by measurement** (same reproducer shape, run against node before
+the change): `WeakSet` keys each member to itself and never boxes a value;
+`WeakRef` holds its referent in `WeakSlot`'s typed fields; and
+`FinalizationRegistry` holds its held value as `FinalizerEntry::held`, an
+arbitrary `Any`. All three already answered as node does and are kept as the
+regression floor in `tests/gc-weak/weak-value-boxes-are-not-user-keys.ts`.
+
+**The `"\0fn"` sibling is not hypothetical — measured on the fixed binary**
+(`target/release/zun.exe`, 2026-12-13 22:34):
+
+```ts
+const faux: any = {}; faux["\u0000fn"] = () => 7; faux.real = 3;
+wm.set(k, faux); const got = wm.get(k);
+            Zun                      node v25.9.0
+got === faux  false                  true
+typeof got    "function"             "object"
+```
+
+So a stored object carrying the function-cell key comes back as a **function**.
+It needs a computed key, which `__wmv` did not, but it is the same defect and it
+is reachable from a program. It is `FUNCTION_CELL_KEY` /`__boxedFn`, deliberately
+out of this stage's scope; this is the reproducer for the stage that takes it.

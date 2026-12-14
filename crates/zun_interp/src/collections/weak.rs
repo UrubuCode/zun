@@ -20,7 +20,8 @@ impl<'a> Interp<'a> {
                 })?;
                 let raw = args.get(2).ok_or(RunError::BadToken)?;
                 // A non-object value is boxed into a hidden dynamic object so
-                // the ephemeron floor (object -> object) can hold it.
+                // the ephemeron floor (object -> object) can hold it. The box
+                // is recognised by a typed slot, never by a property name.
                 let value = match raw {
                     Value::Function(_) => weak_key(raw),
                     _ => object(raw),
@@ -28,9 +29,7 @@ impl<'a> Interp<'a> {
                 .unwrap_or_else(|| {
                     zun_gc::with_current_heap_mut(|heap| {
                         let boxed = raw.box_any(heap).unwrap_or_else(zun_core::Any::void);
-                        let cell = heap.alloc_dynamic();
-                        heap.dynamic_set(cell, "__wmv", boxed);
-                        cell
+                        heap.alloc_weak_value_box(boxed)
                     })
                 });
                 zun_gc::with_current_heap_mut(|heap| {
@@ -46,7 +45,11 @@ impl<'a> Interp<'a> {
                 };
                 Ok(zun_gc::with_current_heap(|heap| {
                     heap.weak_map_get_value_object(map_object, key)
-                        .map(|value| match heap.dynamic_get(value, "__wmv") {
+                        // Only the engine's own box unwraps. The marker is a
+                        // nameless internal slot, not a key: keying it as
+                        // `__wmv` made `wm.get(k)` return `42` for a stored
+                        // `{__wmv: 42, real: 1}` (node returns the object).
+                        .map(|value| match heap.dynamic_weak_value(value) {
                             Some(inner) => Value::Any(inner),
                             None => Value::Any(zun_core::Any::object(value.addr() as usize)),
                         })

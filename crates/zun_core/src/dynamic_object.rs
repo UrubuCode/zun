@@ -68,6 +68,15 @@ pub struct DynamicObject {
     instance_bag: bool,
     /// Internal slot of a `JSON.rawJSON` box.
     raw_json: bool,
+    /// Internal slot of a weak-collection value box: the primitive a `WeakMap`
+    /// was asked to store, boxed so the ephemeron floor (object -> object) can
+    /// hold it. A nameless slot, not a property: the previous encoding wrote the
+    /// payload under the string key `__wmv` and unwrapped anything carrying that
+    /// key, so `wm.set(k, {__wmv: 42, real: 1})` gave `42` back from `get`
+    /// instead of the stored object (node: the object). JS can produce any
+    /// string, including `"\0fn"`, so no key is unreachable; only a typed slot
+    /// is unforgeable.
+    weak_value: Option<Any>,
     /// Symbol keys whose **enumerable** attribute is cleared (skipped by spread
     /// and `Object.assign`).
     non_enumerable_symbols: HashSet<SymbolId>,
@@ -105,6 +114,7 @@ impl PartialEq for DynamicObject {
             && self.accessor_get == other.accessor_get
             && self.accessor_set == other.accessor_set
             && self.symbol_properties == other.symbol_properties
+            && self.weak_value == other.weak_value
             && self.non_enumerable_symbols == other.non_enumerable_symbols
             && self.non_writable_symbols == other.non_writable_symbols
             && self.non_configurable_symbols == other.non_configurable_symbols
@@ -528,6 +538,15 @@ impl DynamicObject {
     pub fn is_raw_json(&self) -> bool {
         self.raw_json
     }
+    /// Make this object the box of a weak-collection value, holding `value`.
+    pub fn set_weak_value(&mut self, value: Any) {
+        self.weak_value = Some(value);
+    }
+    /// The boxed weak-collection value, if this object is such a box. `None`
+    /// for every object a program can reach, whatever keys it carries.
+    pub fn weak_value(&self) -> Option<Any> {
+        self.weak_value
+    }
     pub fn is_extensible(&self) -> bool {
         !self.non_extensible && !self.frozen
     }
@@ -855,6 +874,11 @@ impl DynamicObject {
                 self.function_handles()
                     .filter_map(|handle| handle.environment()),
             )
+            // The weak-value slot is ordinary strong storage of this box; the
+            // box itself is what a `WeakMap` holds weakly, through the
+            // ephemeron, so an object stored by value must be traced from here
+            // or it is swept while the box is still reachable from a live key.
+            .chain(self.weak_value.iter().filter_map(|value| value.as_object()))
     }
 
     /// Every string-table handle this object stores as a value: string
@@ -873,6 +897,9 @@ impl DynamicObject {
                     .values()
                     .filter_map(|value| value.as_string()),
             )
+            // `wm.set(key, "hello")` boxes a string handle into this slot; a
+            // handle traced nowhere is swept out of the string table.
+            .chain(self.weak_value.iter().filter_map(|value| value.as_string()))
     }
 
     /// Every `FunctionHandle` this object stores. A closure environment is a
@@ -920,6 +947,16 @@ impl DynamicObject {
             }
         }
         for value in self.symbol_properties.values_mut() {
+            let mapped = value.map_object_address(map);
+            if mapped != *value {
+                rewritten += 1;
+                *value = mapped;
+            }
+        }
+        // Traced in `object_references`, so it must move with the rest: a slot
+        // traced but not rewritten keeps a stale address after a moving
+        // collection.
+        if let Some(value) = self.weak_value.as_mut() {
             let mapped = value.map_object_address(map);
             if mapped != *value {
                 rewritten += 1;

@@ -311,6 +311,40 @@ fn weak_map_promotion_traces_dynamic_value_children() {
 }
 
 #[test]
+fn weak_map_promotion_traces_the_nameless_weak_value_slot() {
+    // The boxed value of a non-object `WeakMap` entry lives in a typed slot,
+    // not in a property keyed `__wmv`: a program's own object carrying that key
+    // was otherwise unwrapped by `get`. The slot is strong storage of the box,
+    // so it has to be an out-edge like the properties beside it -- traced only
+    // from the properties, an object stored by value was reclaimed while a live
+    // key still reached the box.
+    let mut heap = Heap::new();
+    let weak_map = heap.weak_map_new();
+    let key = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let child = heap.alloc(2, crate::RuntimeKind::TypedInstance, 0);
+    let value = heap.alloc_weak_value_box(zun_core::Any::object(child.addr() as usize));
+    assert_eq!(
+        heap.dynamic_weak_value(value).and_then(|any| any.as_object()),
+        Some(child.addr() as usize)
+    );
+    heap.weak_map_set(weak_map, key, value);
+    assert_eq!(
+        unsafe { heap.collect(&[key], &|_| std::rc::Rc::from(Vec::new())) },
+        0
+    );
+    assert_eq!(heap.live_count(), 3);
+}
+
+#[test]
+fn a_plain_object_is_never_mistaken_for_a_weak_value_box() {
+    // Whatever keys it carries, including the one the old encoding used.
+    let mut heap = Heap::new();
+    let object = heap.alloc_dynamic();
+    heap.dynamic_set(object, "__wmv", zun_core::Any::int(42));
+    assert_eq!(heap.dynamic_weak_value(object), None);
+}
+
+#[test]
 fn weak_map_ephemeron_chain_promotes_transitively() {
     let mut heap = Heap::new();
     let first = heap.weak_map_new();
