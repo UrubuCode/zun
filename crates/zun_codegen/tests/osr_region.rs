@@ -99,3 +99,101 @@ fn eligible_loop_region_inside_ineligible_entry() {
         "the entry's numeric loop region must be eligible"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A closure's environment cannot arrive at an OSR entry.
+// ---------------------------------------------------------------------------
+
+/// The shape the guard exists for: the closure is made **before** the loop and
+/// only called inside it, so `op_make_closure`'s refusal to lower `mkclosure`
+/// inside an OSR region never fires, and the entry prologue would define the
+/// `Function` local's environment as the constant 0 — "no environment", which
+/// for a closure means its captures are read off nothing.
+///
+/// Today the region is *also* refused because `zun_sema` types every closure as
+/// `DYNAMIC_FUNCTION`, so the `call.indirect` token is rid 0. That is why this
+/// asserts on `loop_region_rejections` (every reason) rather than on
+/// `loop_region_eligible`: the guard has to be the reason that *survives* the
+/// stage which makes the token concrete, and a test that only checked
+/// ineligibility would still pass with the guard deleted.
+#[test]
+fn a_closure_call_in_a_loop_region_is_refused_for_its_osr_environment() {
+    let module = common::compile(
+        "function run(n: number, rounds: number): number { \
+           const add = (v: number): number => v + n; \
+           let s: number = 0; \
+           for (let i: number = 0; i < rounds; i = i + 1) { s = s + add(i); } \
+           return s; \
+         } \
+         function main(): number { return run(3, 10); }",
+    );
+    let rid = rid_of(&module, "run");
+    let header = first_backedge_target(&module, rid);
+    let reasons = zun_codegen::loop_region_rejections(&module, rid, header);
+    assert!(
+        reasons
+            .iter()
+            .any(|why| why.contains("cannot be re-entered at an OSR entry")),
+        "a loop region in a closure-making method must be refused for its \
+         environment, got {reasons:?}"
+    );
+    assert!(
+        !zun_codegen::loop_region_eligible(&module, rid, header),
+        "and therefore the region is not eligible"
+    );
+}
+
+/// The control, and the reason the guard tests `MakeClosure` rather than any
+/// function value: `const add = addTop` lowers to `ldftn` + `stloc`, a
+/// `Function` local whose environment genuinely *is* 0, so
+/// a one-word OSR entry re-enters it correctly. Refusing this would cost the one
+/// function-value loop shape that compiles today — measured at 492 ms against
+/// 1755 ms for the arrow above (2M iterations, release).
+#[test]
+fn a_plain_function_value_in_a_loop_region_keeps_its_osr_entry() {
+    let module = common::compile(
+        "function addTop(v: number): number { return v + 3; } \
+         function run(rounds: number): number { \
+           const add = addTop; \
+           let s: number = 0; \
+           for (let i: number = 0; i < rounds; i = i + 1) { s = s + add(i); } \
+           return s; \
+         } \
+         function main(): number { return run(10); }",
+    );
+    let rid = rid_of(&module, "run");
+    let header = first_backedge_target(&module, rid);
+    let reasons = zun_codegen::loop_region_rejections(&module, rid, header);
+    assert!(
+        !reasons
+            .iter()
+            .any(|why| why.contains("cannot be re-entered at an OSR entry")),
+        "a plain function value carries no environment to lose, got {reasons:?}"
+    );
+}
+
+/// The deliberate over-refusal, pinned so it is a decision and not a surprise:
+/// the closure here is never called in the loop, yet the region is refused
+/// because the method makes one. Keying the guard on a `Function` local instead
+/// would be narrower and would also never fire — sema erases closures to
+/// `DYNAMIC_FUNCTION`, so that local is an `any`.
+#[test]
+fn a_closure_a_loop_never_calls_still_refuses_the_region() {
+    let module = common::compile(
+        "function run(n: number, rounds: number): number { \
+           const unused = (v: number): number => v + n; \
+           let s: number = 0; \
+           for (let i: number = 0; i < rounds; i = i + 1) { s = s + i * 2; } \
+           return s + unused(1); \
+         } \
+         function main(): number { return run(3, 10); }",
+    );
+    let rid = rid_of(&module, "run");
+    let header = first_backedge_target(&module, rid);
+    assert!(
+        zun_codegen::loop_region_rejections(&module, rid, header)
+            .iter()
+            .any(|why| why.contains("cannot be re-entered at an OSR entry")),
+        "a closure anywhere in the method refuses the region"
+    );
+}

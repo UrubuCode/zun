@@ -268,9 +268,21 @@ pub fn translate_body(
             if let Some(env) = fn_env_vars[i] {
                 // A function value crosses a call boundary as one word, so an
                 // incoming `Function` parameter has no environment. Eligibility
-                // refuses a function-typed parameter outright; an OSR entry,
-                // which receives every local as a parameter, is refused in
-                // `op_make_closure` for the same reason.
+                // refuses a function-typed parameter outright.
+                //
+                // For an OSR entry, which receives *every* local as a parameter,
+                // this comment used to name `op_make_closure`'s refusal as the
+                // protection. **That was wrong**: `op_make_closure` fires only
+                // for a `mkclosure` inside the region, and the shape real code
+                // has creates the closure before the loop and calls it inside,
+                // which would re-enter here with a closure local and a constant
+                // 0 environment -- the closure's captures read off nothing, with
+                // the right rid, so neither Tier 0's nor the bridge's
+                // rid-equality assertion sees it. The protection is
+                // `eligible::osr_closure_environment_rejection`, which refuses a
+                // loop region in any method that makes a closure. A two-word OSR
+                // entry encoding for a `Function` local is the general fix and
+                // would let this `def_var` take a real environment.
                 let zero = builder.ins().iconst(types::I64, 0);
                 builder.def_var(env, zero);
             }

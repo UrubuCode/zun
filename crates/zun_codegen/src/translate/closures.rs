@@ -40,6 +40,19 @@
 //! A `Function` local is the one sink that was *made* to carry it, because that
 //! is the shape real code has: `const add = v => v + n;` then `add(i)` in a loop.
 //!
+//! "Made to carry it" means **within one JIT frame**, and the companion comment
+//! on `zun_ilgen::helpers::is_concrete_function` — which says flatly that a
+//! closure index must never be stamped `JitKind::Function` — is about crossing
+//! out of the frame. Both were written in the same change and neither says which
+//! it meant; the rule is that a `Function` *local* carries a closure because
+//! `fn_env_vars` gives it a second variable, while a parameter, a return value, a
+//! field slot and an OSR entry parameter are one word each and drop it. The
+//! refusal list above is that rule enumerated, and `eligible.rs` now also refuses
+//! a **loop region** in a method that makes a closure
+//! (`osr_closure_environment_rejection`): the refusal below fires only for a
+//! `mkclosure` *inside* the region, and real code creates the closure before the
+//! loop and calls it inside.
+//!
 //! # Reaching this from a `CallIndirect`
 //!
 //! The lowering above was unreachable from TypeScript when it landed, and the
@@ -53,13 +66,28 @@
 //! slot when reading the token's parameter kinds.
 //!
 //! What is still missing is sema: it types every closure as
-//! `DYNAMIC_FUNCTION`, so the token at a closure call site is still rid 0 and
-//! this path is still only reached by hand-built modules and by the tests that
-//! build them. Giving a provably non-escaping closure a concrete
-//! `Ty::Function(index)` is the next stage. The note at the end of the previous
-//! list — that ilgen "erases the type to `DYNAMIC_FUNCTION` anyway" across a
-//! method boundary — is what that stage has to stop doing, and only for a
-//! closure it can prove does not escape.
+//! `DYNAMIC_FUNCTION`, so the token at a closure call site is still rid 0.
+//!
+//! **That is not the only thing missing, and this doc used to say it was.**
+//! Measured on the release CLI, `ZUN_JIT_TRACE=1` on a captured arrow in a hot
+//! loop prints *two* declines, not one:
+//!
+//! ```text
+//! [jit] loop run@0x002c stays interpreted: dynamic indirect call or call
+//!       returning a function: CallIndirect at 0x0042
+//! [jit] method run stays interpreted (2 calls): opcode NewDynamic
+//! ```
+//!
+//! The second is the closure **environment**: `zun_ilgen`'s `lower_closure`
+//! builds it as a `DynamicObject` (`new.dynamic`, then `box.any` + `stdyn
+//! <name>` per capture), and `NewDynamic` has no lowering here, so every method
+//! that creates a closure declines as a whole however its closures are typed.
+//! A reader who makes sema concrete and expects the loop to get fast will find
+//! it still interpreted. Measured, 2M iterations, release: captured arrow
+//! 1755 ms, the same loop with a top-level function value (no environment at
+//! all) 492 ms, hand-inlined floor 93 ms. A typed, fixed-layout environment is
+//! what closes most of that gap; the concrete type is the step after it.
+//! See `docs/refactor-findings.md`.
 
 use super::*;
 

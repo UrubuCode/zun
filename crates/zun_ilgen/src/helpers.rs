@@ -17,9 +17,26 @@ use super::numkind_of;
 /// the same answer only while closures are untyped: a
 /// `hir::CLOSURE_FUNC_BASE`-tagged index is numerically below the sentinels, so
 /// that comparison would have stamped a closure local as `JitKind::Function` —
-/// a bare one-word method rid with nowhere to put the captured environment,
-/// which is precisely the representation the carrier work established a closure
-/// cannot use.
+/// a bare one-word method rid with nowhere to put the captured environment.
+///
+/// **Where exactly a closure may not be stamped `Function`, since the companion
+/// comment in `zun_codegen::translate::closures` says the opposite and both were
+/// written in the same change.** The distinction is the frame:
+///
+/// * *Within* one JIT frame a `Function` local **can** carry a closure: the
+///   environment rides beside the rid in `Translator::fn_env_vars`, and that is
+///   the sink `translate/closures.rs` means by "the one sink that was made to
+///   carry it".
+/// * Across a **method boundary** (a parameter, a return, a field or static
+///   slot) and at an **OSR entry** it cannot: each of those is one word, and the
+///   environment is dropped. `eligible.rs` refuses every one of them —
+///   including, since the OSR guard landed, a loop region in a method that makes
+///   a closure (`osr_closure_environment_rejection`).
+///
+/// So the stage that gives a non-escaping closure a concrete `Ty::Function` must
+/// flip this stamp *as well*, or the closure local becomes `JitKind::Other` and
+/// `StoreLocal` tries to box a function value into an `any`, which is refused —
+/// a sema-only change would move nothing.
 fn is_concrete_function(ty: Ty) -> bool {
     matches!(ty, Ty::Function(index) if hir::as_plain_function(index).is_some())
 }

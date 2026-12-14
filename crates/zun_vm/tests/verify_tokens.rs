@@ -192,15 +192,26 @@ fn a_null_field_token_is_rejected() {
 fn closure_call_module(param_count: u16, closure_env: bool, pushed_args: u16) -> Module {
     let mut module = Module::new();
     let kinds = vec![0u8; param_count as usize];
+    // The target needs a body that returns a value, because the caller below
+    // pops the call's result. An empty body made every fixture in this group
+    // fail with `FallsOffEnd` before the height check it exists to make was
+    // ever reached -- which is how they shipped green-looking and red.
+    let mut target_code = Vec::new();
+    for instr in [
+        Instruction::new(Opcode::ConstI32, Operand::Imm32(0)),
+        Instruction::simple(Opcode::Ret),
+    ] {
+        encode(&instr, &mut target_code);
+    }
     let target = if closure_env {
         write_closure_body_with_handlers(
             &mut module.code,
             param_count,
             param_count,
-            false,
+            true,
             0,
             &kinds,
-            &[],
+            &target_code,
             &[],
         )
     } else {
@@ -208,10 +219,10 @@ fn closure_call_module(param_count: u16, closure_env: bool, pushed_args: u16) ->
             &mut module.code,
             param_count,
             param_count,
-            false,
+            true,
             0,
             &kinds,
-            &[],
+            &target_code,
             &[],
         )
     };

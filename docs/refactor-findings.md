@@ -1831,3 +1831,80 @@ concrete shapes** because it sees no module. Its `CallIndirect => Some((2, 1))`
 is now documented as the dynamic shape, with a pointer to where the concrete
 and closure arities are covered, rather than being a silently partial mirror of
 `resolve_call_effect`.
+
+Discovered 2026-12-14 while scoping the stage that would give a non-escaping
+closure a concrete `Ty::Function`. The stage was **not** written: the four
+findings below say why, and the first of them is what this change fixes.
+
+## The closure fast path: four findings, measured at `f5399dd0`
+
+Release CLI on the build machine, 2M iterations, best of three, `find crates
+-name '*.rs' -newer target/release/zun` clean before each measurement:
+
+```text
+captured arrow   `const add = (v: number): number => v + n`   1755 ms
+top-level value  `const add = addTop` (no environment)         492 ms
+floor            arithmetic hand-inlined                        93 ms
+```
+
+**3.6x, not 5.8x.** The earlier 5.8x figure came from a different machine state;
+the ratio is what carries over and it is smaller. Start the next brief from
+these three numbers.
+
+**1. FIXED (this change) — an OSR entry cannot reconstruct a closure's
+environment.** `translate::build`'s entry prologue defines a `Function` local's
+environment as the constant 0, and its comment named `op_make_closure`'s refusal
+as the protection. That refusal only fires for a `mkclosure` *inside* the
+region; real code creates the closure before the loop and calls it inside, which
+re-enters with the right rid and no environment — so the closure's body reads
+its captures off nothing and neither Tier 0's nor the bridge's rid-equality
+assertion sees it. `loop_region_rejections` applies only per-instruction
+predicates, so none of the method-level function-value rules (function-typed
+parameter, closure into a field slot) protected the region either. Unreachable
+today only because sema erases every closure to `DYNAMIC_FUNCTION`, i.e. it is a
+hole that the concrete-type stage would have *armed*. Fixed conservatively:
+`eligible::osr_closure_environment_rejection` refuses a loop region in any method
+that makes a closure at all. Keying it on a `Function` local would be narrower
+and would also never fire: sema erases closures, so `jitkind_byte` stamps the
+local that holds one `JitKind::Other` and `local_kinds` holds no `Function` byte
+(measured — the fixture failed against that first version). What it over-refuses
+is a closure-making method with an unrelated hot numeric loop, pinned by a test.
+The general fix is a two-word OSR entry encoding for a `Function` local, which is
+an ABI change and deliberately not done here.
+
+**2. OPEN — the closure environment is a dictionary, and that, not the dynamic
+indirect call, is what pins the method.** `zun_ilgen`'s `lower_closure` opens
+with `NewDynamic` and stores each capture as `box.any` + `stdyn <name>`;
+`NewDynamic` has no Tier 1 lowering, so **every** closure-creating method
+declines as a whole, whatever its closures are typed as. `ZUN_JIT_TRACE=1` on
+the arrow loop prints two declines, not one:
+
+```text
+[jit] loop run@0x002c stays interpreted: dynamic indirect call or call
+      returning a function: CallIndirect at 0x0042
+[jit] method run stays interpreted (2 calls): opcode NewDynamic
+```
+
+The canary fixture's comment, `translate/closures.rs`'s module doc and
+`f5399dd0`'s commit message all named only the first. All three now name both.
+The consequence for sequencing: a typed, fixed-layout environment (a slot per
+capture) has to land *before* the concrete type, because it is both the larger
+share of the 3.6x and the only thing that lets a closure-creating method compile
+at all. It is also what makes a GC test of `op_make_closure`'s stack-map
+environment possible: that variable, added in `f5399dd0`, still cannot be
+exercised from TypeScript, because no method containing `mkclosure` compiles.
+
+**3. OPEN — the concrete-type stage must also flip `jitkind_byte`.**
+`zun_ilgen::helpers::is_concrete_function` asks `as_plain_function`, so a closure
+index becomes `JitKind::Other`. An `Other` local is an `any`, and `StoreLocal`
+into one boxes the value, which is refused for a function value. A sema-only
+change therefore moves nothing in Tier 1: the stamp has to change with it.
+
+**4. FIXED (this change) — two comments written in `f5399dd0` contradict each
+other.** `ilgen/helpers.rs` says a closure index must never be stamped
+`JitKind::Function`; `translate/closures.rs` says a `Function` local is "the one
+sink that was made to carry it". The rule is the frame: within one JIT frame a
+`Function` local carries a closure, because `fn_env_vars` gives it a second
+variable; a parameter, a return value, a field or static slot and an OSR entry
+parameter are one word each and drop it. Both comments now state it, because the
+next reader will find one and not the other.

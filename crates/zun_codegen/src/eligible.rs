@@ -903,6 +903,86 @@ fn function_value_call_ok(module: &Module, instr: &zun_il::Instruction) -> bool 
     }
 }
 
+/// Refuse a loop region in a method that makes a closure and keeps a function
+/// value in a local: an OSR entry cannot reconstruct that closure's environment.
+///
+/// A closure is carried as **one word, its method rid**, with the environment
+/// address riding beside it in `Translator::fn_envs` (a stack entry) or
+/// `fn_env_vars` (a local). An OSR entry receives every local as a single
+/// parameter word, so the environment has nowhere to arrive, and
+/// `translate::build`'s entry prologue defines it as the constant `0` —
+/// "no environment", which is correct for a plain `ldftn` function value and
+/// *wrong* for a closure. Calling it then runs the closure's method with no
+/// environment at local 0, and the body's first `lddyn <capture>` reads a
+/// capture off nothing. The rid-equality assertion in Tier 0 and in the bridge
+/// cannot catch it: the rid is right, only the environment is missing.
+///
+/// That prologue's comment claims the protection is `op_make_closure`'s refusal
+/// to lower `mkclosure` inside an OSR region. **It does not cover this case.**
+/// `op_make_closure` fires only when the closure is created *within* the region;
+/// the shape real code has creates it *before* the loop and only calls it
+/// inside:
+///
+/// ```text
+/// 0000: new.dynamic              ; the environment
+/// 000C: mkclosure MethodDef[790]
+/// 0011: stloc 2                  ; a Function local
+/// 002C: <loop header>            ; the OSR region starts here
+/// 0042: call.indirect MethodDef[790]
+/// ```
+///
+/// Nothing reaches this today only because `zun_sema` types every closure as
+/// `DYNAMIC_FUNCTION`, so the token at `0x0042` is rid 0 and
+/// `function_value_call_ok` refuses the region first. The day a non-escaping
+/// closure gets a concrete `Ty::Function`, this becomes reachable from ordinary
+/// TypeScript — which is why the guard lands before that stage rather than with
+/// it.
+///
+/// This is the **conservative half**. The general fix is a two-word OSR entry
+/// encoding for a `Function` local, so the environment arrives with the rid;
+/// that is an ABI change to the OSR entry contract and deliberately not done
+/// here. Until then a method that makes a closure keeps its loops on Tier 0,
+/// which is the always-correct fallback.
+///
+/// The test is `MakeClosure` in the body, and **not** "`MakeClosure` and a
+/// `Function` local", which is what this guard was first written as. That
+/// version could not fire: sema types every closure `DYNAMIC_FUNCTION`, so
+/// `jitkind_byte` stamps the local that holds it `JitKind::Other`, and
+/// `local_kinds` contains no `Function` byte at all. Measured — the fixture in
+/// `tests/osr_region.rs` failed against it. A guard that only starts working on
+/// the day the hole it covers becomes reachable is not a guard, so the rule is
+/// the carrier-independent one: if the method makes a closure, no environment
+/// can arrive at its OSR entry, whatever slot the closure ends up in.
+///
+/// What that over-refuses is a closure-making method with an *unrelated* hot
+/// numeric loop, which loses OSR for a closure it never calls in the region. The
+/// trade is deliberate: Tier 0 is the always-correct fallback, and the shape
+/// that matters for performance — a closure called in a hot loop — is refused
+/// either way until the environment is typed (see `docs/refactor-findings.md`).
+///
+/// A method with no `mkclosure` is not touched: there every `Function` slot
+/// holds a plain top-level function (`ldftn` + `stloc`) whose environment
+/// genuinely *is* 0, and that is the one function-value loop shape which
+/// re-enters correctly today.
+fn osr_closure_environment_rejection(instrs: &[zun_il::Instruction], out: &mut Vec<String>) {
+    let Some(offset) = instrs
+        .iter()
+        .scan(0usize, |offset, instr| {
+            let here = *offset;
+            *offset += instr.encoded_len();
+            Some((here, instr.opcode))
+        })
+        .find(|&(_, opcode)| opcode == Opcode::MakeClosure)
+        .map(|(offset, _)| offset)
+    else {
+        return;
+    };
+    out.push(format!(
+        "a closure environment cannot be re-entered at an OSR entry: \
+         MakeClosure at {offset:#06x}"
+    ));
+}
+
 /// Whether every instruction in the loop region at `target_pc` is JIT-lowerable,
 /// independent of any ineligible dynamic op in the method's head or tail. This
 /// is the gate an OSR entry compiler consumes: a method whose `<main>`-style
@@ -948,6 +1028,7 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
         .filter(|ty| module.strings.get(ty.name) == "String")
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
+    osr_closure_environment_rejection(&instrs, &mut reasons);
     unbox_any_use_rejections(&instrs, start..end, true, false, &mut reasons);
     typed_element_get_rejections(&instrs, start..end, false, &mut reasons);
     any_operand_forms_rejections(module, &body, &instrs, start..end, true, false, &mut reasons);

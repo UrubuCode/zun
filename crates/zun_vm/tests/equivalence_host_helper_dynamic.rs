@@ -338,6 +338,19 @@ fn an_inline_initialised_literal_is_refused_for_init_dynamic_as_well() {
 /// still rid 0 and eligibility still refuses it. Promoting this to `compiles`
 /// is the escape-analysis stage, which was split off so that a wrong shape
 /// would be found before an escape analysis sat on top of it.
+///
+/// **And the dynamic indirect call is not the only reason, which this comment
+/// used to imply.** The trace above is the *loop region*'s decline; the same run
+/// also prints `method run stays interpreted (2 calls): opcode NewDynamic`,
+/// because the closure environment is built as a `DynamicObject` (`new.dynamic`
+/// plus `box.any` + `stdyn <name>` per capture). So a concrete type alone does
+/// not make this loop compile: it clears the line quoted above and leaves the
+/// method declining on its environment. Measured, 2M iterations, release:
+/// captured arrow 1755 ms, the same loop with a top-level function value
+/// 492 ms, hand-inlined floor 93 ms — so the prize for the concrete type is
+/// ~3.6x at most, and only once the environment is typed. The stage order is
+/// recorded in `docs/refactor-findings.md`; promoting this fixture to
+/// `compiles` needs both.
 #[test]
 fn a_captured_arrow_is_still_refused_for_its_dynamic_indirect_call() {
     let src = "function run(n: number, rounds: number): number {\n\
