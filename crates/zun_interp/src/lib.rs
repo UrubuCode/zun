@@ -569,8 +569,7 @@ impl Interp<'_> {
                         // A function has no `Any` form: it rides in a `functionBox` record.
                         let any = match value {
                             Value::Function(handle) => {
-                                let record = heap.alloc_dynamic();
-                                heap.dynamic_set_function(record, "__boxedFn", *handle);
+                                let record = heap.alloc_function_box(*handle);
                                 Value::Object(record).box_any(heap)
                             }
                             other => other.box_any(heap),
@@ -981,8 +980,7 @@ impl Interp<'_> {
                     // through the element unwrap it again.
                     let any = zun_gc::with_current_heap_mut(|heap| match &value {
                         Value::Function(handle) => {
-                            let record = heap.alloc_dynamic();
-                            heap.dynamic_set_function(record, "__boxedFn", *handle);
+                            let record = heap.alloc_function_box(*handle);
                             Some(zun_core::Any::object(record.addr() as usize))
                         }
                         other => other.box_any(heap),
@@ -1065,8 +1063,7 @@ impl Interp<'_> {
                     }
                     let any = zun_gc::with_current_heap_mut(|heap| match &value {
                         Value::Function(handle) => {
-                            let record = heap.alloc_dynamic();
-                            heap.dynamic_set_function(record, "__boxedFn", *handle);
+                            let record = heap.alloc_function_box(*handle);
                             Some(zun_core::Any::object(record.addr() as usize))
                         }
                         other => other.box_any(heap),
@@ -1529,7 +1526,7 @@ impl Interp<'_> {
                         }
                         other => other,
                     };
-                    // A function stored in an array/`any` slot rides a `__boxedFn` record.
+                    // A function stored in an array/`any` slot rides a function-box record.
                     let function = zun_gc::with_current_heap(|heap| {
                         crate::collections::unbox_function_box(function, heap)
                     });

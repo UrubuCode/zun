@@ -212,7 +212,7 @@ impl<'a> Interp<'a> {
                     }
                     other => other.clone(),
                 };
-                // A function carried through `any` rides in a `__boxedFn` record.
+                // A function carried through `any` rides in a function-box record.
                 let receiver_concrete = zun_gc::with_current_heap(|heap| {
                     unbox_function_box(receiver_concrete, heap)
                 });
@@ -667,8 +667,7 @@ impl<'a> Interp<'a> {
                                 // it rides in a `functionBox` record the call path unwraps.
                                 let any = match value {
                                     Value::Function(function) => {
-                                        let record = heap.alloc_dynamic();
-                                        heap.dynamic_set_function(record, "__boxedFn", *function);
+                                        let record = heap.alloc_function_box(*function);
                                         Value::Object(record).box_any(heap)
                                     }
                                     other => other.box_any(heap),
@@ -922,8 +921,8 @@ impl<'a> Interp<'a> {
                 // is re-boxed to `Any` for the dynamic call site. Only when no
                 // such member exists is this a namespace call routed to the
                 // loader.
-                // A function stored through an `any` slot rides in a `__boxedFn`
-                // record; it is called the same way.
+                // A function stored through an `any` slot rides in a
+                // function-box record; it is called the same way.
                 if let Some(handle) = zun_gc::with_current_heap(|heap| {
                     heap.dynamic_get_function(namespace, &member).or_else(|| {
                         let any = heap.dynamic_get(namespace, &member)?;
@@ -1165,8 +1164,7 @@ impl<'a> Interp<'a> {
                             // `functionBox` record exactly like the typed push.
                             let boxed = match value {
                                 Value::Function(handle) => {
-                                    let record = heap.alloc_dynamic();
-                                    heap.dynamic_set_function(record, "__boxedFn", *handle);
+                                    let record = heap.alloc_function_box(*handle);
                                     Value::Object(record).box_any(heap)
                                 }
                                 other => other.box_any(heap),

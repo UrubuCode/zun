@@ -1139,10 +1139,10 @@ only, at HEAD 63a7c728 + this stage). The later sweep starts here:
 
 | key | engine-side files | exploitability |
 |---|---|---|
-| `__boxedFn` | 16 (`zun_gc/dynamic.rs`, 14 in `zun_interp`, `zun_natives/collections.rs`) | a function cell is read back by name on every dynamic call path |
+| ~~`__boxedFn`~~ | 0 -- **resolved**, see below | was the function-box marker |
 | `__classDesc` | 13 live sites, all now in `zun_interp` (was 14, incl. 1 in `zun_sema`) | **its `new.target` consumer is gone** (below); the carrier is not, and no longer crosses into sema |
-| `"\0fn"` (`FUNCTION_CELL_KEY`) | 2 (`zun_core/dynamic_object.rs`, `zun_gc/dynamic.rs`) | NUL prefix is cosmetic; forgeable |
-| `"\u{1}sym"` (`SYMBOL_CELL_KEY`) | 1 (`zun_gc/dynamic.rs`) | same, forgeable |
+| ~~`"\0fn"` (`FUNCTION_CELL_KEY`)~~ | 0 -- **resolved** with `__boxedFn`, see below | was the canonical function cell |
+| ~~`"\u{1}sym"` (`SYMBOL_CELL_KEY`)~~ | 0 -- **deleted**: the write had no reader | the cell is an identity, not a payload |
 | `__target` / `__args` | 4 (function, runtime_class_proxy, runtime_iter, decorators) | bound-function and decorator state |
 | ~~`__elemAcc`~~ | 0 — **resolved**, see below | was the element accessor marker |
 | `__instance` | 2 (dynamic_call, namespace) | |
@@ -1154,8 +1154,10 @@ Three mechanisms already exist and no fourth is needed: a typed field on
 address-keyed side table on `Heap` (as `proxies`, `bigints`, `symbol_cells` —
 the sync-block analogue, with relocation and sweep plumbing written), and
 private symbols (weakest: only holds while every reflection path filters them).
-`__boxedFn` and `__classDesc` are each larger than this whole stage and want the
-side table, not a slot.
+`__classDesc` is larger than that stage and may still want the side table.
+`__boxedFn` was expected to want one too; it did not -- a single typed slot on
+`DynamicObject` carried it, because a box holds exactly one callable (see
+"`__boxedFn` and `"\0fn"` resolved" below).
 
 **Not affected, by measurement** (same reproducer shape, run against node before
 the change): `WeakSet` keys each member to itself and never boxes a value;
@@ -1178,7 +1180,7 @@ typeof got    "function"             "object"
 So a stored object carrying the function-cell key comes back as a **function**.
 It needs a computed key, which `__wmv` did not, but it is the same defect and it
 is reachable from a program. It is `FUNCTION_CELL_KEY` /`__boxedFn`, deliberately
-out of this stage's scope; this is the reproducer for the stage that takes it.
+out of that stage's scope, and it is the reproducer the next stage took (below).
 
 ### `__elemAcc` resolved — the array element accessor record (2026-12-13)
 
@@ -1274,3 +1276,73 @@ all in `zun_interp` now that sema no longer names the key in code). It is
 what a constructor *record* is recognised by, so a program object carrying the
 key is still taken for a class value on the remaining paths — the reproducer
 above only stopped being reachable through `new.target`.
+
+### `__boxedFn` and `"\0fn"` resolved — the function box (2026-12-14)
+
+The first row of the census, fixed the same way as `__wmv` and `__elemAcc`. A
+callable has no `Any` tag, so every function that rides an `any` lane is wrapped
+in a hidden dynamic object; the box was marked by the string key `__boxedFn`,
+the canonical identity cell by `"\0fn"`, and every reader treated anything
+carrying one as the function it held. Measured against node v25.9.0 on the
+pre-change debug binary:
+
+```ts
+const o: any = {}; o.__boxedFn = function () { return 1; };
+typeof o                       Zun "function"   node "object"
+
+class K { v: number = 1; } const k: any = new K();
+k.__boxedFn = function () { return 2; };
+typeof k                       Zun "function"   node "object"
+k.v                            Zun undefined    node 1
+```
+
+The instance case cost more than `typeof`: a box is not a plain property holder,
+so recognising the instance as one disabled the inline dynamic read of every
+field. The *typed* read was always right, which is again how the dynamic readers
+were identified as the mistaken ones rather than the writer.
+
+Now two nameless slots on `DynamicObject`: `boxed_function: Option<FunctionHandle>`
+and `canonical_cell: bool`, written only through `Heap::alloc_function_box` /
+`Heap::function_cell` and read only through `Heap::boxed_function`. The two
+funnels landed first as a pure refactor over the old string keys (9 writers, 11
+reader sites, several of which already said
+`function_of_cell(x).or_else(|| dynamic_get_function(x, "__boxedFn"))` — the
+same thing spelled twice), so the representation flip touched `zun_core` and
+`zun_gc` only.
+
+**Why `canonical_cell` has to exist.** The `function_cells` index is rebuilt
+lazily from the live boxes after a collection, and it decides which object is a
+callable's identity for `Set`/`Map`. Under the string encoding the rebuild
+matched `get_function("\0fn")`, so carried boxes were *not* eligible — they used
+the other key — but a **program's own object** carrying `"\0fn"` was, and could
+be handed out as a callable's canonical cell. Collapsing both kinds onto one
+slot is what makes carried boxes eligible, so the flag is the price of the
+collapse: without it a carried box could be chosen and the entry filed under the
+real cell would be missed by `set.has(f)`. Pinned by
+`only_a_canonical_cell_is_indexed_as_a_callable_identity`.
+
+**The GC edges.** Unlike `element_accessor`, a `FunctionHandle` is a reference:
+its captured environment is a managed address. The slot therefore joined
+`function_handles()` / `function_handles_mut()` — the deliberate pair that feeds
+`object_references` and `rewrite_object_references` (full pass and young pass) —
+and `alloc_function_box` takes the write barrier, as `dynamic_set_function` does.
+No `string_references` edit was owed (a handle holds a method rid and an
+environment address, never a string handle) and no sweep edit (the slot dies
+with its `dynamic_objects` entry). `DynamicObject` is never cloned anywhere in
+the workspace, so no copy can inherit box-ness. Checked with `ZUN_GC_VERIFY=1`
+over a program that boxes 2000 closures and forces collections, and pinned by
+`an_evacuated_function_box_keeps_and_rewrites_its_closure_environment`.
+
+**Also deleted: the `"\u{1}sym"` write.** `symbol_cell` stored the symbol under
+that key and nothing ever read it back; the cell is an identity, held by the
+`symbol_cells` root table, and hashes by address.
+
+**Found and not fixed: `zun-node` reads the key from TypeScript.**
+`zun-node/src/{util,events,assert}` unwrap a function box with
+`value["__boxedFn"]` (`__utilUnbox`, `__evUnbox`, `__asUnboxFn`, `__evIsBox`,
+`__utilIsBox`). Measured on the fixed binary, that read is now `undefined` on a
+genuine box — which is what node answers for a function, so the fixture agrees,
+but those helpers stop unwrapping. The engine-side defect is the one this stage
+had to close; giving the submodule a supported way to ask (a `zun:core`
+intrinsic, not a property name) is the follow-up, and the five call sites above
+are the whole surface.

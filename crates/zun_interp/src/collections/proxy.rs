@@ -161,7 +161,7 @@ impl<'a> Interp<'a> {
             }
             "proxyNewCallable" => {
                 // A proxy over a callable: the target is a `functionBox` record
-                // (a GC object carrying the function under `__boxedFn`), so the
+                // (a GC object holding the callable in a nameless slot), so the
                 // proxy's stored target stays a GC object like every other
                 // proxy. The handler is an ordinary dynamic object.
                 let target =
@@ -216,7 +216,7 @@ impl<'a> Interp<'a> {
                 // `BadToken`, which is not a JS error and so could not be
                 // caught at all.
                 let Some(handle) = zun_gc::with_current_heap(|heap| {
-                    heap.dynamic_get_function(target, "__boxedFn")
+                    heap.boxed_function(target)
                 }) else {
                     return Err(RunError::Native(
                         "TypeError: proxy target is not a function".into(),

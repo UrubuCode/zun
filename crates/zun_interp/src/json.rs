@@ -145,8 +145,7 @@ impl Interp<'_> {
                 // An `apply` trap on a replacer is not honoured: the target's
                 // own callable answers.
                 match zun_gc::with_current_heap(|heap| {
-                    heap.dynamic_get_function(target, "__boxedFn")
-                        .or_else(|| heap.function_of_cell(target))
+                    heap.boxed_function(target)
                 }) {
                     Some(handle) => Value::Function(handle),
                     None => {
@@ -274,10 +273,9 @@ impl Interp<'_> {
             .into_iter()
             .map(|arg| {
                 zun_gc::with_current_heap_mut(|heap| match &arg {
-                    // A function rides an `Any` lane inside a `__boxedFn` record.
+                    // A function rides an `Any` lane inside a function-box record.
                     Value::Function(function) => {
-                        let record = heap.alloc_dynamic();
-                        heap.dynamic_set_function(record, "__boxedFn", *function);
+                        let record = heap.alloc_function_box(*function);
                         Value::Object(record).box_any(heap)
                     }
                     other => other.box_any(heap),
@@ -636,7 +634,7 @@ impl Interp<'_> {
                 let obj = ctx.slot_get(slot);
                 // A boxed function value (functions held in arrays/`any`).
                 if zun_gc::with_current_heap(|heap| {
-                    heap.dynamic_get_function(obj, "__boxedFn").is_some()
+                    heap.boxed_function(obj).is_some()
                 }) {
                     return Ok(None);
                 }
@@ -673,7 +671,7 @@ impl Interp<'_> {
                 let kind = proxy_root(obj);
                 if kind.addr() != obj.addr()
                     && zun_gc::with_current_heap(|heap| {
-                        heap.dynamic_get_function(kind, "__boxedFn").is_some()
+                        heap.boxed_function(kind).is_some()
                     })
                 {
                     return Ok(None);

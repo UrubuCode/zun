@@ -927,11 +927,13 @@ pub(super) fn real_now_millis(output: &mut dyn super::Output) -> i64 {
 /// Unwrap a `functionBox` wrapper back to its callable. Function values cannot
 /// be boxed into `Any`, so a function carried through an `Any`-boxing argument
 /// lane (the bound-function record's `__args` array) is wrapped in a dynamic
-/// object holding the callable in a `__boxedFn` function slot. A plain object
-/// without that slot, and every non-object value, passes through unchanged.
+/// object holding the callable in a nameless internal slot. A plain object
+/// without that slot, and every non-object value, passes through unchanged --
+/// a program's object carrying a property named `__boxedFn` included, which is
+/// what the old string-key encoding took for a box.
 pub(crate) fn unbox_function_box(value: Value, heap: &zun_gc::Heap) -> Value {
     if let Value::Object(object) = value {
-        if let Some(handle) = heap.dynamic_get_function(object, "__boxedFn") {
+        if let Some(handle) = heap.boxed_function(object) {
             return Value::Function(handle);
         }
     }
@@ -1062,8 +1064,8 @@ pub(super) fn unbox_arg(value: &Value) -> Result<Value, RunError> {
     // Also unwrap a function *cell*. A function stored in a container comes
     // back as an object holding the handle, and that cell was visible to every
     // native that inspects an argument: `Object.getOwnPropertyNames(f)` and
-    // `Object.keys(f)` answered `["__boxedFn"]`, leaking the internal slot
-    // name to user code, while `"length" in f`,
+    // `Object.keys(f)` answered `["__boxedFn"]`, leaking what was then the
+    // internal slot name to user code (it has no name now), while `"length" in f`,
     // `getOwnPropertyDescriptor(f, "length")`,
     // `getPrototypeOf(f) === Function.prototype` and `f instanceof Function`
     // all answered for the cell instead of the function. The cell carries a
@@ -1426,7 +1428,7 @@ pub(crate) fn callback_handle(value: &Value) -> Option<zun_core::FunctionHandle>
     match value {
         Value::Function(handle) => Some(*handle),
         Value::Object(object) => {
-            zun_gc::with_current_heap(|heap| heap.dynamic_get_function(*object, "__boxedFn"))
+            zun_gc::with_current_heap(|heap| heap.boxed_function(*object))
         }
         Value::Any(any) => {
             let inner = zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap))?;

@@ -159,8 +159,7 @@ impl Interp<'_> {
 
     fn function_box(handle: FunctionHandle) -> Value {
         zun_gc::with_current_heap_mut(|heap| {
-            let record = heap.alloc_dynamic();
-            heap.dynamic_set_function(record, "__boxedFn", handle);
+            let record = heap.alloc_function_box(handle);
             Value::Any(zun_core::Any::object(record.addr() as usize))
         })
     }
@@ -329,7 +328,7 @@ impl Interp<'_> {
                     // reflection the way a free `function*` does. It is therefore
                     // the raw function value a free function read through
                     // `any` is (`box.any` leaves a callable as it is), rather
-                    // than a `__boxedFn` record, which is a plain object to
+                    // than a function-box record, which is a plain object to
                     // every property operation. An ordinary method keeps the
                     // record: it is not a constructor and must not grow the
                     // `prototype` a function value is given.

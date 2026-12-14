@@ -88,6 +88,34 @@ pub struct DynamicObject {
     /// indexing (`arr[0]`) was already right, which is how the element readers
     /// were identified as the mistaken ones.
     element_accessor: bool,
+    /// Internal slot of a **function box**: the callable this object stands
+    /// for. A function has no `Any` tag, so every function that rides an `Any`
+    /// lane (an array element, a dynamic call argument, a `Set`/`Map` entry) is
+    /// wrapped in one of these. A nameless slot for the same reason as
+    /// `weak_value`: the previous encoding stored the callable under the string
+    /// key `__boxedFn` (or `"\0fn"` for the canonical cell) and every reader
+    /// treated anything carrying one as the function it held, so measured
+    /// against node v25.9.0:
+    ///
+    /// ```text
+    ///   const o: any = {}; o.__boxedFn = function () { return 1; };
+    ///   typeof o                    Zun "function"   node "object"
+    ///   class K { v: number = 1 } const k: any = new K();
+    ///   k.__boxedFn = function () {}; k.v   Zun undefined   node 1
+    /// ```
+    ///
+    /// A NUL prefix bought nothing: `faux["\u0000fn"] = () => 7` forged the
+    /// canonical cell just as easily, and a `WeakMap` then handed back the
+    /// callable in place of the stored object.
+    boxed_function: Option<FunctionHandle>,
+    /// Whether this box is the **canonical** cell of its callable, the one
+    /// `Heap::function_cell` hands out, as opposed to a carried box an array or
+    /// a call minted for one value. The distinction is load-bearing: the lazy
+    /// `function_cells` index is rebuilt from the live boxes after a
+    /// collection, and if it indexed carried boxes too, a later `function_cell`
+    /// could answer with one of those, so a `Set` entry filed under the
+    /// canonical cell would no longer be found by `set.has(f)`.
+    canonical_cell: bool,
     /// Symbol keys whose **enumerable** attribute is cleared (skipped by spread
     /// and `Object.assign`).
     non_enumerable_symbols: HashSet<SymbolId>,
@@ -133,6 +161,10 @@ impl PartialEq for DynamicObject {
             // The two older markers want the same treatment; that is a separate
             // change (see docs/refactor-findings.md).
             && self.element_accessor == other.element_accessor
+            // Same reasoning: a box around a callable and a program's object
+            // that happens to hold the same properties are not the same thing.
+            && self.boxed_function == other.boxed_function
+            && self.canonical_cell == other.canonical_cell
             && self.non_enumerable_symbols == other.non_enumerable_symbols
             && self.non_writable_symbols == other.non_writable_symbols
             && self.non_configurable_symbols == other.non_configurable_symbols
@@ -565,6 +597,24 @@ impl DynamicObject {
     pub fn is_element_accessor(&self) -> bool {
         self.element_accessor
     }
+    /// Make this object a box around `function`.
+    pub fn set_boxed_function(&mut self, function: FunctionHandle) {
+        self.boxed_function = Some(function);
+    }
+    /// The callable this object is a box around, if it is one. `None` for every
+    /// object a program can reach, whatever keys it carries.
+    pub fn boxed_function(&self) -> Option<FunctionHandle> {
+        self.boxed_function
+    }
+    /// Make this box the canonical cell of its callable (see `canonical_cell`).
+    pub fn mark_canonical_cell(&mut self) {
+        self.canonical_cell = true;
+    }
+    /// Whether this is the canonical cell of its callable, rather than a box an
+    /// array or a call minted for one value.
+    pub fn is_canonical_cell(&self) -> bool {
+        self.canonical_cell
+    }
     /// Make this object the box of a weak-collection value, holding `value`.
     pub fn set_weak_value(&mut self, value: Any) {
         self.weak_value = Some(value);
@@ -944,6 +994,11 @@ impl DynamicObject {
             .chain(self.string_functions.values())
             .chain(self.accessor_get.values())
             .chain(self.accessor_set.values())
+            // The box slot is a function-valued slot like the maps beside it:
+            // its captured environment is a managed reference, so it must be
+            // traced and rewritten through this pair, or a moving collection
+            // leaves the box pointing at reclaimed storage.
+            .chain(self.boxed_function.iter())
     }
 
     /// The mutable counterpart of [`Self::function_handles`].
@@ -955,6 +1010,9 @@ impl DynamicObject {
             .chain(self.string_functions.values_mut())
             .chain(self.accessor_get.values_mut())
             .chain(self.accessor_set.values_mut())
+            // The mutable half of the pair above: adding to one and not the
+            // other is the bug both comments exist to prevent.
+            .chain(self.boxed_function.iter_mut())
     }
 
     pub fn rewrite_object_references(&mut self, map: impl Fn(usize) -> usize + Copy) -> usize {

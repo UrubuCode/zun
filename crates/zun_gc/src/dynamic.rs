@@ -838,9 +838,6 @@ impl Heap {
     }
 }
 
-/// Property name under which a function-cell dynamic object stores its callee.
-const FUNCTION_CELL_KEY: &str = "\0fn";
-
 impl Heap {
     /// The dynamic object that stands for `function` inside an `Any` (a
     /// `Set`/`Map` entry, for instance): functions have no `Any` tag, so each
@@ -848,27 +845,36 @@ impl Heap {
     /// dynamic object. The same callable always maps to the same cell while one
     /// is alive: an index finds it, rebuilt from the cells themselves after a
     /// collection has moved them.
+    ///
+    /// The rebuild indexes **only canonical cells**. A carried box
+    /// ([`Self::alloc_function_box`]) holds the same callable, so indexing one
+    /// would let a later call answer with it, and the `Set`/`Map` entry filed
+    /// under the canonical cell would no longer be found by `set.has(f)`. Under
+    /// the previous string-key encoding the rebuild matched anything carrying
+    /// `"\0fn"`, so a *program's* object (`faux["\u{0}fn"] = f`) could be
+    /// chosen as a callable's canonical cell.
     pub fn function_cell(&mut self, function: zun_core::FunctionHandle) -> Obj {
         let objects = &self.dynamic_objects;
         let cells = self.function_cells.get_or_insert_with(|| {
             objects
                 .iter()
+                .filter(|(_, properties)| properties.is_canonical_cell())
                 .filter_map(|(address, properties)| {
-                    Some((properties.get_function(FUNCTION_CELL_KEY)?, *address))
+                    Some((properties.boxed_function()?, *address))
                 })
                 .collect()
         });
         let existing = cells.get(&function).copied().filter(|address| {
             // The cell may have died, and its address have been given away.
-            objects
-                .get(address)
-                .is_some_and(|it| it.get_function(FUNCTION_CELL_KEY) == Some(function))
+            objects.get(address).is_some_and(|it| {
+                it.is_canonical_cell() && it.boxed_function() == Some(function)
+            })
         });
         if let Some(address) = existing {
             return unsafe { Obj::from_addr(address as *mut u64) };
         }
         let cell = self.alloc_dynamic();
-        self.dynamic_set_function(cell, FUNCTION_CELL_KEY, function);
+        self.set_boxed_function(cell, function, true);
         if let Some(cells) = &mut self.function_cells {
             cells.insert(function, cell.addr() as usize);
         }
@@ -888,8 +894,10 @@ impl Heap {
         if let Some(&cell) = self.symbol_cells.get(&symbol.get()) {
             return cell;
         }
+        // The cell carries no payload: it is an identity, and `symbol_cells`
+        // already maps the symbol to it. It used to store the symbol under the
+        // key `"\u{1}sym"`, which nothing ever read back.
         let cell = self.alloc_dynamic();
-        self.dynamic_set(cell, SYMBOL_CELL_KEY, zun_core::Any::symbol(symbol));
         self.symbol_cells.insert(symbol.get(), cell);
         cell
     }
@@ -910,9 +918,7 @@ impl Heap {
 pub(super) fn boxed_function(
     properties: &zun_core::DynamicObject,
 ) -> Option<zun_core::FunctionHandle> {
-    properties
-        .get_function(BOXED_FUNCTION_KEY)
-        .or_else(|| properties.get_function(FUNCTION_CELL_KEY))
+    properties.boxed_function()
 }
 
 impl Heap {
@@ -920,26 +926,57 @@ impl Heap {
     pub fn boxed_function(&self, object: Obj) -> Option<zun_core::FunctionHandle> {
         self.dynamic_objects.get(&(object.addr() as usize)).and_then(boxed_function)
     }
+
+    /// Wrap `function` in a fresh dynamic object so it can ride an `Any` lane
+    /// (an array element, a dynamic call argument, a `JSON` callback): a
+    /// callable has no `Any` tag of its own.
+    ///
+    /// The **carried** box, as opposed to the canonical
+    /// [`Self::function_cell`]: a call or an array makes one per value, so two
+    /// of them may stand for the same callable and neither is the identity a
+    /// `Set`/`Map` keys on. Every writer goes through here and every reader
+    /// through [`Self::boxed_function`], so the marker has exactly one
+    /// encoding.
+    pub fn alloc_function_box(&mut self, function: zun_core::FunctionHandle) -> Obj {
+        let record = self.alloc_dynamic();
+        self.set_boxed_function(record, function, false);
+        record
+    }
+
+    /// Install the box slot on `record`: `canonical` for [`Self::function_cell`],
+    /// otherwise a carried box.
+    fn set_boxed_function(
+        &mut self,
+        record: Obj,
+        function: zun_core::FunctionHandle,
+        canonical: bool,
+    ) {
+        if let Some(properties) = self.dynamic_objects.get_mut(&(record.addr() as usize)) {
+            properties.set_boxed_function(function);
+            if canonical {
+                properties.mark_canonical_cell();
+            }
+        }
+        // A captured environment is a managed reference, and the box may
+        // already be old while the environment is young: without the barrier
+        // that old-to-young edge is invisible to a young collection, exactly as
+        // it would be for `dynamic_set_function` or `alloc_weak_value_box`.
+        if let Some(environment) = function.environment() {
+            self.write_barrier(record, environment as u64);
+        }
+    }
 }
-
-/// Property name under which a symbol-cell dynamic object stores its symbol.
-const SYMBOL_CELL_KEY: &str = "\u{1}sym";
-
-/// Property name under which a boxed-function cell stores its callee (the
-/// interpreter's `unbox_function_box` reads the same key).
-const BOXED_FUNCTION_KEY: &str = "__boxedFn";
 
 impl Heap {
     /// Whether `object`, which owns the property table `properties`, is a
-    /// plain dynamic object. A typed-instance expando bag, a function cell, a
+    /// plain dynamic object. A typed-instance expando bag, a function box, a
     /// Proxy, a BigInt, a typed array, an `ArrayBuffer`, a `DataView` and a
     /// RegExp all answer some named reads or writes through rules of their
     /// own rather than through the table alone, so they are not plain.
     fn is_plain_property_holder(&self, object: Obj, properties: &zun_core::DynamicObject) -> bool {
         let address = object.addr() as usize;
         !properties.is_instance_bag()
-            && properties.get_function(FUNCTION_CELL_KEY).is_none()
-            && properties.get_function(BOXED_FUNCTION_KEY).is_none()
+            && properties.boxed_function().is_none()
             && !self.proxies.contains_key(&address)
             && !self.bigints.contains_key(&address)
             && !self.typed_views.contains_key(&address)

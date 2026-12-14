@@ -2189,6 +2189,86 @@ fn a_function_property_keeps_and_rewrites_its_closure_environment() {
 }
 
 #[test]
+fn an_evacuated_function_box_keeps_and_rewrites_its_closure_environment() {
+    // The callable a function box holds lives in a nameless typed slot, not in
+    // a property keyed `__boxedFn`: a program's own object carrying that key
+    // was otherwise read back as the function it held. The slot stores a
+    // `FunctionHandle`, whose captured environment is a managed address, so it
+    // has to be traced *and* rewritten like the function-valued maps beside it
+    // -- traced but not rewritten, the box points at reclaimed storage after a
+    // moving collection; rewritten but not traced, the environment is swept
+    // while the box still names it.
+    let mut heap = Heap::new();
+    let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());
+    let cell = heap.alloc_dynamic();
+    heap.dynamic_set(cell, "$value", zun_core::Any::int(7));
+    let environment = heap.alloc_dynamic();
+    heap.dynamic_set(environment, "c0", zun_core::Any::object(cell.addr() as usize));
+    let box_object = heap
+        .alloc_function_box(zun_core::FunctionHandle::new(1, Some(environment.addr() as usize)));
+
+    let mut roots = vec![box_object];
+    unsafe { heap.collect_young_evacuating(&mut roots, &ref_slots, &mut |_| {}) };
+    let box_object = roots[0];
+
+    let moved = heap
+        .boxed_function(box_object)
+        .expect("the box slot survived the move")
+        .environment()
+        .expect("the handle kept an environment");
+    assert!(
+        heap.addr_index.contains(moved),
+        "the box's environment address was rewritten after the move"
+    );
+    let environment = unsafe { Obj::from_addr(moved as *mut u64) };
+    let cell = heap
+        .dynamic_get(environment, "c0")
+        .and_then(|any| any.as_object())
+        .expect("the capture slot survived");
+    let cell = unsafe { Obj::from_addr(cell as *mut u64) };
+    assert_eq!(
+        heap.dynamic_get(cell, "$value").and_then(|any| any.as_int()),
+        Some(7),
+        "the captured value is still readable through the rewritten chain"
+    );
+}
+
+#[test]
+fn a_plain_object_is_never_mistaken_for_a_function_box() {
+    // Whatever keys it carries, including the two the old encoding used. A NUL
+    // prefix bought nothing: `faux["\0fn"] = f` is ordinary JavaScript.
+    let mut heap = Heap::new();
+    let handle = zun_core::FunctionHandle::new(1, None);
+    let object = heap.alloc_dynamic();
+    heap.dynamic_set_function(object, "__boxedFn", handle);
+    heap.dynamic_set_function(object, "\0fn", handle);
+    assert_eq!(heap.boxed_function(object), None);
+    assert_eq!(heap.function_of_cell(object), None);
+}
+
+#[test]
+fn only_a_canonical_cell_is_indexed_as_a_callable_identity() {
+    // The `function_cells` index is rebuilt lazily from the live boxes, so what
+    // it accepts decides which object answers as a callable's identity. Under
+    // the string-key encoding the rebuild matched anything carrying `"\0fn"`:
+    // both a carried box and a program's own object were eligible, and a `Set`
+    // entry filed under the canonical cell would then be missed by `has`.
+    let mut heap = Heap::new();
+    let handle = zun_core::FunctionHandle::new(1, None);
+    let cell = heap.function_cell(handle);
+    let carried = heap.alloc_function_box(handle);
+    let faux = heap.alloc_dynamic();
+    heap.dynamic_set_function(faux, "\0fn", handle);
+    assert_ne!(cell.addr(), carried.addr());
+    // Both boxes are the function they hold ...
+    assert_eq!(heap.boxed_function(carried), Some(handle));
+    // ... but only the canonical cell is its identity, and a forced rebuild of
+    // the index must not change that.
+    heap.function_cells = None;
+    assert_eq!(heap.function_cell(handle).addr(), cell.addr());
+}
+
+#[test]
 fn an_evacuated_generator_keeps_its_state_and_frame() {
     let mut heap = Heap::new();
     let ref_slots = |_: u32| std::rc::Rc::from(Vec::new());

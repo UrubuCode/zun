@@ -22,7 +22,7 @@ pub(crate) fn descriptor_object(value: &Value) -> Option<zun_gc::Obj> {
         return Some(super::function_expando_bag(*handle));
     }
     let obj = object(value)?;
-    match zun_gc::with_current_heap(|heap| heap.dynamic_get_function(obj, "__boxedFn")) {
+    match zun_gc::with_current_heap(|heap| heap.boxed_function(obj)) {
         Some(handle) => Some(super::function_expando_bag(handle)),
         None => Some(obj),
     }

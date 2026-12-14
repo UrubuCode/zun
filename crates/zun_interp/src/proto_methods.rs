@@ -740,7 +740,7 @@ pub(crate) fn bigint_to_radix(value: &zun_core::BigInt, radix: u64) -> String {
 }
 
 /// The concrete value behind an `any` carrier, with a callable stored in a
-/// `__boxedFn` record turned back into a function value.
+/// function-box record turned back into a function value.
 pub(crate) fn proto_concrete(value: Value) -> Value {
     zun_gc::with_current_heap(|heap| {
         let inner = match value {

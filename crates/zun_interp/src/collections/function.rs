@@ -106,18 +106,16 @@ impl<'a> Interp<'a> {
             }
             "functionBox" => {
                 // Wrap a callable in a GC-traced object so it can ride through
-                // an `Any`-boxing argument lane. The function is stored in a
-                // function slot (its captured environment stays traced); the
-                // `__boxedFn` key is the sole marker `unbox_function_box` keys on.
+                // an `Any`-boxing argument lane. The callable lives in a
+                // nameless internal slot (its captured environment stays
+                // traced), which is the sole marker `unbox_function_box` keys
+                // on: a string key made every user object carrying it a
+                // function.
                 let target = match args.first().ok_or(RunError::BadToken)? {
                     Value::Function(handle) => *handle,
                     _ => return Err(RunError::BadToken),
                 };
-                let record = zun_gc::with_current_heap_mut(|heap| {
-                    let record = heap.alloc_dynamic();
-                    heap.dynamic_set_function(record, "__boxedFn", target);
-                    record
-                });
+                let record = zun_gc::with_current_heap_mut(|heap| heap.alloc_function_box(target));
                 Ok(Value::Object(record))
             }
             _ => Err(RunError::BadToken),

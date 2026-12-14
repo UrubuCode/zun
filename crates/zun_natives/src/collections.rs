@@ -1419,7 +1419,7 @@ pub const MODULE: crate::Module = crate::Module {
         },
         // NUCLEUS #10: Proxy `apply` trap + callable proxy targets. A proxy's
         // target is stored as a GC object; `proxyNewCallable` wraps a *function*
-        // target (boxed via `functionBox` into a GC record carrying `__boxedFn`)
+        // target (boxed via `functionBox` into a GC record holding the callable in a nameless slot)
         // so a proxy can stand in for a callable. `proxyApply` routes
         // `proxy(...args)` and `Reflect.apply(proxy, thisArg, args)` through the
         // handler's `apply` trap (absent trap → the underlying function). The

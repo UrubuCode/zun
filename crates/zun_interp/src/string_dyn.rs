@@ -572,8 +572,7 @@ impl<'a> Interp<'a> {
         match value {
             Value::Function(handle) => Some(*handle),
             Value::Object(object) => zun_gc::with_current_heap(|heap| {
-                heap.function_of_cell(*object)
-                    .or_else(|| heap.dynamic_get_function(*object, "__boxedFn"))
+                heap.boxed_function(*object)
             }),
             _ => None,
         }

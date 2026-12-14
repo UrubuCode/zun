@@ -482,8 +482,7 @@ impl<'a> Interp<'a> {
                     }
                     let boxed = match &element {
                         Value::Function(handle) => zun_gc::with_current_heap_mut(|heap| {
-                            let record = heap.alloc_dynamic();
-                            heap.dynamic_set_function(record, "__boxedFn", *handle);
+                            let record = heap.alloc_function_box(*handle);
                             Value::Object(record).box_any(heap)
                         }),
                         other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap)),

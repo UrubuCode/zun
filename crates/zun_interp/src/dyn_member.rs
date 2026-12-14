@@ -2554,7 +2554,7 @@ impl Interp<'_> {
     }
 
     /// Whether `value` is a function value, bare or carried through `any`
-    /// (a callable rides in a `__boxedFn` record there).
+    /// (a callable rides in a function-box record there).
     fn is_function_value(value: &Value) -> bool {
         let concrete = match value {
             Value::Any(any) => zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap)),

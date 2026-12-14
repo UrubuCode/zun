@@ -1413,8 +1413,7 @@ impl<'a> Interp<'a> {
                     if zun_gc::with_current_heap(|heap| heap.bigint_value(obj).is_some()) {
                         "bigint"
                     } else if zun_gc::with_current_heap(|heap| {
-                        heap.function_of_cell(obj).is_some()
-                            || heap.dynamic_get_function(obj, "__boxedFn").is_some()
+                        heap.boxed_function(obj).is_some()
                     }) {
                         "function"
                     } else if zun_gc::with_current_heap(|heap| {
@@ -1492,9 +1491,8 @@ impl<'a> Interp<'a> {
                         // trap, and answered nothing.
                         let brand = zun_gc::with_current_heap(|heap| {
                             // A proxy over a callable keeps its target in a
-                            // `functionBox` record, under `__boxedFn`.
-                            if heap.function_of_cell(target).is_some()
-                                || heap.dynamic_get_function(target, "__boxedFn").is_some()
+                            // function-box record.
+                            if heap.boxed_function(target).is_some()
                             {
                                 Some("Function")
                             } else {
