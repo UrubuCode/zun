@@ -529,6 +529,50 @@ impl Interp<'_> {
         .unwrap_or(user)
     }
 
+    /// `new.target` inside a class constructor: the canonical class descriptor
+    /// of the class the receiver **is**, read off its header rid.
+    ///
+    /// Why a native and not two property reads: sema used to lower `new.target`
+    /// to `box(this).constructor.__classDesc`, which walks the prototype chain,
+    /// so a script that reassigned `C.prototype.constructor` rewrote it.
+    /// Measured against node v25.9.0: with `(A.prototype as any).constructor = B`
+    /// Zun answered `new A().seen === A` -> `false` (node: `true`), and with
+    /// `(C.prototype as any).constructor = { __classDesc: 5 }` it answered
+    /// `typeof new C().t` -> `"number"` (node: `"function"`), a type
+    /// `new.target` cannot have in JavaScript. The header rid is the same fact,
+    /// stored where no program can reach it.
+    ///
+    /// `undefined` for anything that is not a typed class instance -- a
+    /// native-carrier subclass (`class X extends Array`) builds the native value
+    /// itself, and that case already answered `undefined` before this change.
+    pub(crate) fn new_target_class(&self, args: &[Value]) -> Result<Value, RunError> {
+        let receiver = args.first().and_then(|value| match value {
+            Value::Object(object) => Some(*object),
+            Value::Any(any) => any
+                .as_object()
+                .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) }),
+            _ => None,
+        });
+        let Some(receiver) = receiver else {
+            return Ok(Value::Void);
+        };
+        // The same shape test `constructor_record` applies: an expando bag of a
+        // typed instance counts, a plain dynamic object and an array do not.
+        let typed = zun_gc::with_current_heap(|heap| {
+            (!heap.is_dynamic_object(receiver) || heap.is_instance_bag(receiver))
+                && heap.array_len(receiver).is_none()
+        });
+        let rid = receiver.typedef_rid();
+        if !typed
+            || !receiver.has_typed_layout()
+            || (rid as usize) > self.module.tables.type_defs.len()
+            || !self.type_rid_describes_object(receiver)
+        {
+            return Ok(Value::Void);
+        }
+        Ok(Value::Any(self.canonical_class_descriptor(rid)))
+    }
+
     /// The real `Class.prototype` object of the user class with TypeDef `rid`:
     /// created on first use, anchored (non-enumerable) on the realm global so
     /// it is rooted, and linked to its base class's prototype.

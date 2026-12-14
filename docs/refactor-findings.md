@@ -1140,7 +1140,7 @@ only, at HEAD 63a7c728 + this stage). The later sweep starts here:
 | key | engine-side files | exploitability |
 |---|---|---|
 | `__boxedFn` | 16 (`zun_gc/dynamic.rs`, 14 in `zun_interp`, `zun_natives/collections.rs`) | a function cell is read back by name on every dynamic call path |
-| `__classDesc` | 14 (incl. 3 in `zun_sema`) | crosses the compile/runtime boundary, so the sweep touches sema too |
+| `__classDesc` | 13 live sites, all now in `zun_interp` (was 14, incl. 1 in `zun_sema`) | **its `new.target` consumer is gone** (below); the carrier is not, and no longer crosses into sema |
 | `"\0fn"` (`FUNCTION_CELL_KEY`) | 2 (`zun_core/dynamic_object.rs`, `zun_gc/dynamic.rs`) | NUL prefix is cosmetic; forgeable |
 | `"\u{1}sym"` (`SYMBOL_CELL_KEY`) | 1 (`zun_gc/dynamic.rs`) | same, forgeable |
 | `__target` / `__args` | 4 (function, runtime_class_proxy, runtime_iter, decorators) | bound-function and decorator state |
@@ -1229,3 +1229,48 @@ in `crates/zun_vm/tests/end_to_end_element_accessor_records.rs`
 and kept out of the `tests/` fixture, where it would read as a regression of
 this stage.
 
+### `new.target` stopped reading a user-writable property (2026-12-13)
+
+Not the `__classDesc` *carrier* — one consumer of it. Sema lowered `new.target`
+inside a class constructor to `box(this).constructor.__classDesc`
+(`zun_sema/src/check/expr/ident.rs`): two `DynamicGet`s through the prototype
+chain, so `C.prototype.constructor` was where the engine kept it, and that is a
+property any program assigns. Measured against node v25.9.0 on the pre-change
+binary:
+
+```ts
+class A { seen: any = null; constructor() { this.seen = new.target; } }
+class B {}
+(A.prototype as any).constructor = B;
+new A().seen === A            // Zun: false    node: true
+
+class C { t: any = null; constructor() { this.t = new.target; } }
+(C.prototype as any).constructor = { __classDesc: 5 };
+typeof new C().t              // Zun: "number" node: "function"
+```
+
+`typeof new.target` cannot be `"number"` in JavaScript: the second read found
+the forged key on the program's own object. Replaced by one native,
+`newTarget.newTargetClass` (new module, appended last in `MODULES`), reached
+through `CallBuiltin` exactly as `realm_descriptor_expr` does, returning
+`canonical_class_descriptor(this.typedef_rid())`. The header rid is the same
+fact, and `zun_gc/verify.rs` already gates its consistency. No opcode, no `.zm`
+format change, no verifier fixture.
+
+**`Reflect.construct(C, args, newTarget)` was checked first, and the intrinsic
+does not regress it** — because it was already wrong. `reflectConstructNew`
+(`zun_interp/src/collections/reflect.rs`) builds the instance with
+`construct_class_from_descriptor`, which *runs the constructor body*, and only
+then relinks the result's prototype to `newTarget.prototype`. The body therefore
+never sees an explicit new-target under either encoding. Measured, pre- and
+post-change identically: `Reflect.construct(P, [], Q)` gives `new.target === P`
+where node gives `Q`. Pinned as a known divergence in
+`crates/zun_vm/tests/end_to_end_new_target_class.rs`. Threading an explicit
+new-target through construction is its own stage; whoever does it will have to
+pass it to the intrinsic rather than derive it from the receiver.
+
+**Still open, deliberately**: the `__classDesc` carrier itself (13 live sites,
+all in `zun_interp` now that sema no longer names the key in code). It is
+what a constructor *record* is recognised by, so a program object carrying the
+key is still taken for a class value on the remaining paths — the reproducer
+above only stopped being reachable through `new.target`.

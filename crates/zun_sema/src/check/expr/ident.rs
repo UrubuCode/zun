@@ -43,18 +43,22 @@ impl Checker<'_> {
                     ty: Ty::Any,
                     span,
                 };
-                let record = hir::Expr {
-                    kind: hir::ExprKind::DynamicGet {
-                        object: Box::new(boxed),
-                        name: "constructor".to_string(),
-                    },
-                    ty: Ty::Any,
-                    span,
-                };
+                // One native read of the receiver's header rid, not
+                // `this.constructor.__classDesc`. Those were two `DynamicGet`s
+                // through the prototype chain, so a script that reassigned
+                // `C.prototype.constructor` rewrote `new.target`. Measured
+                // against node v25.9.0: `(A.prototype as any).constructor = B`
+                // made `new A().seen === A` answer `false` (node: `true`), and
+                // `(C.prototype as any).constructor = { __classDesc: 5 }` made
+                // `typeof new C().t` answer `"number"` (node: `"function"`) --
+                // a type `new.target` cannot have in JavaScript. The header rid
+                // is the same fact, stored where no program can write it.
+                let (id, _) = zun_natives::resolve("newTarget", "newTargetClass")
+                    .expect("newTargetClass intrinsic must exist");
                 return hir::Expr {
-                    kind: hir::ExprKind::DynamicGet {
-                        object: Box::new(record),
-                        name: "__classDesc".to_string(),
+                    kind: hir::ExprKind::CallBuiltin {
+                        id,
+                        args: vec![boxed],
                     },
                     ty: Ty::Any,
                     span,

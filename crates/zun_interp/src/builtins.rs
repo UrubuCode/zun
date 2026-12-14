@@ -65,6 +65,7 @@ fn resolve_route(id: u32) -> Option<Route> {
         .or_else(|| managed_brand_builtin(id))
         .or_else(|| managed_shared_buffer_builtin(id))
         .or_else(|| managed_class_shape_builtin(id))
+        .or_else(|| managed_new_target_builtin(id))
         .or_else(|| managed_typed_array_any_builtin(id))
         .or_else(|| managed_array_ext_builtin(id))
         .or_else(|| managed_number_builtin(id))?;
@@ -962,6 +963,14 @@ pub(crate) fn managed_typed_array_any_builtin(id: u32) -> Option<&'static str> {
 pub(crate) fn managed_class_shape_builtin(id: u32) -> Option<&'static str> {
     ["nullPrototype", "dynamicBase"].into_iter().find(|&name| {
         zun_natives::resolve("classShape", name).map(|(candidate, _)| candidate) == Some(id)
+    })
+}
+
+/// Recognize the `newTarget` intrinsic, serviced on the interpreter floor
+/// because the answer is the receiver's header rid, which only the heap reads.
+pub(crate) fn managed_new_target_builtin(id: u32) -> Option<&'static str> {
+    ["newTargetClass"].into_iter().find(|&name| {
+        zun_natives::resolve("newTarget", name).map(|(candidate, _)| candidate) == Some(id)
     })
 }
 

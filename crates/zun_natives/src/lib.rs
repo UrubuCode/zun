@@ -91,6 +91,7 @@ pub use string::{collate, locale_case};
 pub use math::to_int32;
 pub use math::{apply_math, js_max, js_min, js_random, js_round};
 mod net;
+mod new_target;
 mod number;
 pub use number::{js_to_exponential, js_to_fixed, js_to_precision, js_to_radix_string};
 mod string;
@@ -474,6 +475,10 @@ pub static MODULES: &[Module] = &[
     // Callbacks for failures no script catches. Appended last so every existing
     // dispatch id stays stable.
     host_hooks::MODULE,
+    // `new.target` inside a class constructor, read off the receiver's header
+    // rid instead of `this.constructor.__classDesc`. Appended last so every
+    // existing dispatch id stays stable.
+    new_target::MODULE,
 ];
 
 /// `print(value)` — the implicit builtin (no import). Id 0 by construction.
@@ -928,15 +933,20 @@ mod tests {
     fn late_groups_are_appended_in_order() {
         // Every id before a group is unchanged when the group lands: each one is
         // appended after the previous last (`classShape`, then one read per
-        // element kind plus the index coercion, then the host hooks).
-        let [.., reads, hooks] = MODULES else {
+        // element kind plus the index coercion, then the host hooks, then
+        // `newTarget`).
+        let [.., reads, hooks, target] = MODULES else {
             panic!("modules");
         };
-        assert_eq!((reads.name, hooks.name), ("typedArrayAny", "hostHooks"));
+        assert_eq!(
+            (reads.name, hooks.name, target.name),
+            ("typedArrayAny", "hostHooks", "newTarget")
+        );
         assert_eq!(reads.functions.len(), 13, "12 reads and `numberToIndex`");
         let before: usize = MODULES.iter().map(|m| m.functions.len()).sum::<usize>()
             - reads.functions.len()
-            - hooks.functions.len();
+            - hooks.functions.len()
+            - target.functions.len();
         let (first, f) = resolve("typedArrayAny", reads.functions[0].name).unwrap();
         assert_eq!(first as usize, before);
         assert_eq!(f.ret, NativeTy::Opaque);
@@ -944,6 +954,11 @@ mod tests {
         assert_eq!(shape as usize, before - 1);
         let (hook, _) = resolve("hostHooks", hooks.functions[0].name).unwrap();
         assert_eq!(hook as usize, before + reads.functions.len());
+        let (class_of, _) = resolve("newTarget", "newTargetClass").unwrap();
+        assert_eq!(
+            class_of as usize,
+            before + reads.functions.len() + hooks.functions.len()
+        );
     }
 
     #[test]

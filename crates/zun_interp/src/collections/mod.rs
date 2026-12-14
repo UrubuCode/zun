@@ -857,6 +857,7 @@ impl<'a> Interp<'a> {
             "proxyDetails" | "privateSymbol" | "collectGarbage" | "garbageCollections"
             | "heapStatistics" | "eventLoopMetrics" => self.host_inspection(name, args),
             "takeNewTarget" => Ok(self.take_new_target()),
+            "newTargetClass" => self.new_target_class(args),
             "replacedMethod" => {
                 if let Some(Value::Str(name)) = args.first() {
                     self.replaced_methods.insert(name.to_string());
