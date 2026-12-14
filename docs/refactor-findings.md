@@ -1346,3 +1346,86 @@ but those helpers stop unwrapping. The engine-side defect is the one this stage
 had to close; giving the submodule a supported way to ask (a `zun:core`
 intrinsic, not a property name) is the follow-up, and the five call sites above
 are the whole surface.
+
+## A method's fixed facts are computed once, not per call (`PreparedMethod`)
+
+Tier 0 recomputed, on **every** call, facts that cannot change for the life of a
+method: `read_body` twice (once in the caller's `Call` arm purely to learn the
+callee's `param_count`, once in `call_inner`), each parsing the body header and
+building a handler `Vec`; a thread-local hash lookup plus a `memcmp` of the whole
+method body to find the decoded instruction table, plus an `Rc` clone;
+`strings.get(method.name).ends_with("@rest>")`, a string-heap fetch and a suffix
+compare; and a `decode_one` of the first instruction to test for `async_start`.
+
+Now `crates/zun_interp/src/prepared.rs`: a `PreparedMethod` per method rid, built
+on first call, in a `Vec<Option<Rc<PreparedMethod>>>` indexed by rid - 1. It holds
+the parsed `MethodBody` whole (the dispatch loop and every cold arm it calls
+already thread `&MethodBody`, so owning it there is what removes the parse), the
+`DecodedBody`, `has_rest` and `starts_with_async_start`. The prepared form is the
+existing `Instruction` plus cached facts; there is no second opcode encoding.
+
+**What it cost, measured.** A method the JIT declines stays on Tier 0, which the
+benchmark needs: `ZUN_JIT_TRACE=1` is the only check that the measurement is of
+Tier 0 at all, and silence from it means *compiled*, not declined. An unreachable
+`CallRest` inside the loop declines both the callee (`method add3 stays
+interpreted: opcode CallRest`) and the caller's loop (`loop run@0x0014 stays
+interpreted`), the second being necessary -- with the `CallRest` outside the loop
+the caller still printed `osr-enter run@0x0033` and the loop ran natively.
+20,000,000 calls against the same loop with the callee inlined as the floor:
+
+| release, before | with the call | floor | per call |
+|---|---|---|---|
+| | 10,988 ms | 4,645 ms | **317 ns** |
+
+The after number on the release build is not in this entry: the local machine was
+not to run a release build, and the measurement is owed from the fast machine.
+What *was* measured locally is the size of the removed work, with the old
+per-call recomputation re-done behind an env var in a debug build and thrown
+away: 2,673 ns per call with it, 1,520 ns without. So 1,153 ns -- 43% of the
+debug call -- was this recomputation.
+
+**The `new Function` trap, and what it actually is.** `Module::link` appends to a
+*clone* of the live module, so after it `self.module` is a different module.
+The brief expected the appended rids to "read as zero flags"; they do not, and
+the reason is worth recording. The table is grown on demand, so an appended rid
+simply misses it and is prepared from `self.module`, which is already the new
+one. A table sized once at load would have had the defect. The entries left over
+from before the link do describe the previous module, but `link` only appends:
+every pre-existing rid keeps its body offset and its bytes, and the previous
+module is leaked so an `Rc` a running frame holds stays valid. The explicit
+`forget_prepared_methods()` in `link_generated` is therefore belt-and-braces, not
+a bug fix -- it keeps the invariant "every entry describes `self.module`" true
+rather than true-by-coincidence. Pinned by
+`a_rest_parameter_function_linked_after_load_packs_its_arguments`, which fails
+when `has_rest` is forced to `false` (checked) and so really tests the flag of a
+post-load rid, and by
+`methods_linked_after_load_are_prepared_from_the_new_module`.
+
+**Found and not fixed.**
+
+- **The per-call thread-locals are not method facts.** The brief listed "five
+  thread-local accesses per call (`ASYNC_BYPASS`, `CALL_ARGC_MARK`,
+  `CALL_ARGC_CURRENT`, `CALL_ARGC_RAW_RID`)" among the fixed properties.
+  They are not: all four carry per-*call* information from the call site to the
+  callee (how many arguments the caller really passed, whether this entry is the
+  adapted re-entry of a coroutine). Preparation cannot remove any of them. The
+  count is also four in the common path, not five -- the second `ASYNC_BYPASS`
+  read is behind `&&` after the `async_start` test, so a method that does not
+  start with `async_start` never reaches it. Retiring them means threading the
+  announced argc through the dispatch signature, which belongs with the
+  contiguous value stack stage, not here.
+- **`read_body` still runs per call on the colder call arms**: `call_rest.rs`
+  (five sites), `CallVirtRest` and the `Function`-as-a-value arms in `lib.rs`,
+  and the arity queries in `metadata.rs`, `property_ops.rs`,
+  `collections/runtime_iter.rs` and `collections/runtime_class_proxy.rs`. Each is
+  the same header parse the prepared table already holds; the plain `Call` and
+  `CallVirt` arms were converted here because they are the hot ones.
+- **The `ends_with("@rest>")` suffix compare survives** at
+  `collections/runtime_iter.rs:1321` (`Function.prototype.length`),
+  `collections/runtime_typed_array.rs:636`. Neither is per call on a hot path.
+  A third name test nearby, `collections/dynamic_call.rs:733-737`, is *not* the
+  same question -- it asks whether the method takes a receiver (`"@this>"`,
+  `"@this@rest>"`, `"@this"`) -- so it wants its own prepared flag, not this one.
+- **`end_to_end_arrays_and_functions::array_custom_extensions_are_preserved`
+  fails at HEAD** with a *sema* diagnostic (`SEM0001: array length must be an
+  integer`), so nothing in the interpreter can have caused it.

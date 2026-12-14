@@ -98,6 +98,11 @@ pub(super) struct Interp<'a> {
     /// prototype object itself is still looked up on the global each time, so
     /// relocation stays correct.
     pub(super) prototype_keys: std::cell::RefCell<HashMap<u32, String>>,
+    /// Fixed per-method facts, indexed by method rid - 1, built on first call.
+    /// See [`crate::prepared`]; emptied by `forget_prepared_methods` when
+    /// `new Function` replaces the module.
+    pub(super) prepared:
+        std::cell::RefCell<Vec<Option<std::rc::Rc<crate::prepared::PreparedMethod<'a>>>>>,
     /// The calling activation while a native builtin runs, so a managed callee
     /// the native re-enters is dispatched with the caller still in the GC root
     /// chain. See [`ErasedRootLink`]; read through [`Interp::caller_link`].

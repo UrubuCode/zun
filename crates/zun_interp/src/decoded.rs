@@ -1,18 +1,20 @@
-//! Per-method decoded instruction cache for the Tier 0 dispatch loop.
+//! Decoded instruction table for one method body.
 //!
 //! A method body is decoded once into `(Instruction, size)` pairs plus a dense
 //! byte-offset -> index map, so the loop indexes instead of re-decoding. `pc`
 //! stays a byte offset everywhere else (branches, handlers, OSR, generators).
+//!
+//! The table is owned by the method's [`crate::prepared::PreparedMethod`], so
+//! it is built once per method. It used to live behind a thread-local map keyed
+//! by the body slice's address and validated with a `memcmp` of the whole body
+//! on every hit; that lookup was pure per-call overhead for a fact that never
+//! changes.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-use zun_il::{decode_one, Instruction};
+use zun_il::{decode_one, Instruction, Opcode};
 
 const NOT_START: u32 = u32::MAX;
 
 pub(crate) struct DecodedBody {
-    /// Copy of the code bytes; guards against a freed module's address being reused.
-    code: Box<[u8]>,
     instructions: Vec<(Instruction, u32)>,
     /// Byte offset -> index into `instructions`, `NOT_START` between instructions.
     index_of: Vec<u32>,
@@ -22,7 +24,7 @@ impl DecodedBody {
     /// Whether the body replaces an omitted typed parameter `slot` with its
     /// default: the `slot === undefined` test the default-value prologue emits.
     pub(crate) fn tests_omitted_param(&self, slot: u16) -> bool {
-        use zun_il::{Opcode, Operand};
+        use zun_il::Operand;
         self.instructions.windows(4).any(|window| {
             window[0].0.opcode == Opcode::LoadLocal
                 && matches!(window[0].0.operand, Operand::Local(local) if local == slot)
@@ -32,7 +34,12 @@ impl DecodedBody {
         })
     }
 
-    fn build(code: &[u8]) -> Self {
+    /// The opcode of the body's first instruction, if it decodes.
+    pub(crate) fn first_opcode(&self) -> Option<Opcode> {
+        self.instructions.first().map(|(instr, _)| instr.opcode)
+    }
+
+    pub(crate) fn build(code: &[u8]) -> Self {
         let mut instructions = Vec::new();
         let mut index_of = vec![NOT_START; code.len()];
         let mut pc = 0;
@@ -47,7 +54,6 @@ impl DecodedBody {
             pc += size;
         }
         Self {
-            code: code.into(),
             instructions,
             index_of,
         }
@@ -63,29 +69,4 @@ impl DecodedBody {
         let (instruction, size) = self.instructions[index as usize];
         Some((instruction, size as usize))
     }
-}
-
-type Cache = zun_gc::fast_hash::HashMap<usize, Rc<DecodedBody>>;
-
-thread_local! {
-    static CACHE: RefCell<Cache> = RefCell::new(Cache::default());
-}
-
-/// The decoded form of `code`, which is a method body slice borrowed from a
-/// module's code section. Keyed by the slice address (unique per module and
-/// per method) and validated against the bytes, so several loaded modules and a
-/// reused address both stay correct.
-pub(crate) fn decoded_for(code: &[u8]) -> Rc<DecodedBody> {
-    let key = code.as_ptr() as usize;
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(found) = cache.get(&key) {
-            if *found.code == *code {
-                return found.clone();
-            }
-        }
-        let built = Rc::new(DecodedBody::build(code));
-        cache.insert(key, built.clone());
-        built
-    })
 }

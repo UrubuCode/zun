@@ -33,6 +33,7 @@ mod node_buffer_checked;
 mod node_buffer_ops;
 mod operands;
 mod output;
+mod prepared;
 mod property_ops;
 mod proto_methods;
 mod static_methods;
@@ -512,17 +513,11 @@ impl Interp<'_> {
         mut args: Vec<Value>,
         parent: Option<&RootLink>,
     ) -> Result<Value, RunError> {
-        let method = self
-            .module
-            .tables
-            .method_defs
-            .get(method_rid as usize - 1)
-            .ok_or(RunError::BadToken)?;
-        if method.body_offset == u32::MAX {
-            return Err(RunError::BadToken);
-        }
-        let body = read_body(&self.module.code, method.body_offset)
-            .map_err(|e| RunError::Malformed(e.to_string()))?;
+        // Every fixed fact of this method (header, decoded instructions,
+        // `has_rest`, `async_start`) comes from one lookup; `prepare` runs once
+        // per method. See `prepared.rs` for what this replaced.
+        let prepared = self.prepared(method_rid)?;
+        let body = &prepared.body;
 
         let resumed = self.resume_frame.is_some();
         if resumed {
@@ -555,7 +550,7 @@ impl Interp<'_> {
             // trailing arguments into an array; any other callee drops
             // surplus arguments (missing ones read as `undefined`).
             let declared = body.param_count as usize;
-            if !adapted && self.module.strings.get(method.name).ends_with("@rest>") && declared > 0 {
+            if !adapted && prepared.has_rest && declared > 0 {
                 let fixed = declared - 1;
                 let rest_values: Vec<Value> = if args.len() > fixed {
                     args.split_off(fixed)
@@ -605,8 +600,7 @@ impl Interp<'_> {
                             // `undefined` for a parameter with a default value
                             // is left for the prologue to replace.
                             (JitKind::Num(NumKind::F32 | NumKind::F64), Value::Void)
-                                if decoded::decoded_for(body.code)
-                                    .tests_omitted_param(index as u16) =>
+                                if prepared.decoded.tests_omitted_param(index as u16) =>
                             {
                                 Some(Value::Void)
                             }
@@ -631,7 +625,7 @@ impl Interp<'_> {
                     }
                 }
             }
-            if matches!(decode_one(body.code), Ok((first, _)) if first.opcode == Opcode::AsyncStart)
+            if prepared.starts_with_async_start
                 && !unwind::ASYNC_BYPASS.with(|flag| flag.replace(false))
             {
                 // `async_start` runs the body to its first `await` through
@@ -650,7 +644,7 @@ impl Interp<'_> {
         let mut stack = &mut frame.stack;
         let locals = &mut frame.locals;
         let code = body.code;
-        let decoded = decoded::decoded_for(code);
+        let decoded = &prepared.decoded;
         let mut pc = &mut frame.pc;
 
         if resumed && unwind::GENERATOR_RETURN_PENDING.with(|flag| flag.replace(false)) {
@@ -1416,18 +1410,11 @@ impl Interp<'_> {
                         return Err(RunError::BadToken);
                     }
                     let callee_rid = token.rid();
-                    let callee = self
-                        .module
-                        .tables
-                        .method_defs
-                        .get(callee_rid as usize - 1)
-                        .ok_or(RunError::BadToken)?;
-                    if callee.body_offset == u32::MAX {
-                        return Err(RunError::BadToken);
-                    }
-                    let callee_body = read_body(&self.module.code, callee.body_offset)
-                        .map_err(|e| RunError::Malformed(e.to_string()))?;
-                    let args = pop_n(stack, callee_body.param_count as usize)?;
+                    // The callee's own dispatch prepares it anyway; reading the
+                    // arity from the prepared form here means the header is
+                    // parsed once per method instead of twice per call.
+                    let callee_params = self.prepared(callee_rid)?.body.param_count;
+                    let args = pop_n(stack, callee_params as usize)?;
                     let link = RootLink {
                         stack: std::ptr::from_mut(stack.as_mut_slice()),
                         locals: std::ptr::from_mut(locals.as_mut_slice()),
@@ -2225,9 +2212,10 @@ impl Interp<'_> {
                         .method_defs
                         .get(token.rid() as usize - 1)
                         .ok_or(RunError::BadToken)?;
-                    let static_body = read_body(&self.module.code, static_method.body_offset)
-                        .map_err(|e| RunError::Malformed(e.to_string()))?;
-                    let args = pop_n(stack, static_body.param_count as usize)?;
+                    // Arity from the prepared form: the same header parse the
+                    // callee's own dispatch would do, done once per method.
+                    let static_params = self.prepared(token.rid())?.body.param_count;
+                    let args = pop_n(stack, static_params as usize)?;
                     // Primitive-backed classes use static method binding: the
                     // receiver is still passed as `this`, but has no heap type
                     // to consult for virtual dispatch.
@@ -2937,4 +2925,4 @@ impl Interp<'_> {
 mod string_sweep_tests;
 
 #[cfg(test)]
-mod add_any_tests;
+mod add_any_tests;

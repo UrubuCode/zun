@@ -96,6 +96,7 @@ impl<'a> OwnedGeneratorSession<'a> {
             instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
             instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
             prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
+            prepared: Default::default(),
             native_link: None,
         };
         let outcome = if let Some(frame) = self.pending.take() {
@@ -436,6 +437,7 @@ impl<'a> ResumableSession<'a> {
                 instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
                 instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
                 prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
+                prepared: Default::default(),
                 native_link: None,
             },
             method_rid,
@@ -594,6 +596,7 @@ pub(super) fn run_method_with(
         instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
+        prepared: Default::default(),
         native_link: None,
     };
     // Run the module initializer once before the entry point (PLAN §3.1, doc 02
@@ -689,6 +692,7 @@ pub(crate) fn construct_class_loaded(
         instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
+        prepared: Default::default(),
         native_link: None,
     };
     // Run the defining module's initializer first so field defaults, field
@@ -765,6 +769,7 @@ pub(crate) fn bare_interp<'a>(
         instance_method_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
+        prepared: Default::default(),
         native_link: None,
     })
 }

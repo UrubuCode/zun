@@ -230,3 +230,43 @@ fn eval_value_without_a_host_throws_and_marks_the_module() {
     // mentions `eval` does not ask for the capability.
     assert!(!prelude_module("console.log(1);").requires_codegen);
 }
+
+#[test]
+fn methods_linked_after_load_are_prepared_from_the_new_module() {
+    // `new Function` links into a *clone* of the live module, so the appended
+    // rids are absent from the interpreter's per-method prepared table and
+    // every entry already in it describes the previous module. A function
+    // prepared before the link must keep working; the appended one must get
+    // real facts, exercised here through its arity (the surplus argument is
+    // dropped, which only happens if the prepared param count is 1, not 0); and
+    // a second link must not resurrect the first module's entries.
+    let out = run_source(
+        "function twice(n: number): number { return n * 2.0; }\n\
+         function main() {\n\
+            print(twice(1.0));\n\
+            let f = new Function(\"a\", \"return a + 1.0;\");\n\
+            print((f(41.0, 99.0)) as number);\n\
+            print(twice(2.0));\n\
+            let g = new Function(\"a\", \"b\", \"return a * b;\");\n\
+            print((g(6.0, 7.0)) as number);\n\
+            print(twice(3.0));\n\
+         }",
+    );
+    assert_eq!(out, ["2", "42", "4", "42", "6"]);
+}
+
+#[test]
+fn a_rest_parameter_function_linked_after_load_packs_its_arguments() {
+    // The rest-packing decision is a prepared per-method flag (`has_rest`).
+    // A method appended by `new Function` has a rid past everything the module
+    // was loaded with, so a prepared table that cannot grow past load would
+    // read the flag as `false` and hand `xs` a loose argument instead of an
+    // array. Asserting on the packed length is what makes that visible.
+    let out = run_source(
+        "function main() {\n\
+            let f = new Function(\"return ((...xs: number[]) => xs.length)(10.0, 20.0, 30.0);\");\n\
+            print((f()) as number);\n\
+         }",
+    );
+    assert_eq!(out, ["3"]);
+}

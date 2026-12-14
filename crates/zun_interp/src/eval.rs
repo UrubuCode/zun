@@ -199,6 +199,11 @@ impl Interp<'_> {
         // bounded by the number of distinct sources (see `eval_cache`).
         let linked: &'static Module = Box::leak(Box::new(linked));
         self.module = linked;
+        // `link` appended to a *clone*: the rids it added are missing from the
+        // prepared table, and every entry in it describes the previous module.
+        // Without this the appended methods would be prepared from a module
+        // that does not contain them.
+        self.forget_prepared_methods();
         self.global_code
             .first_generated_rid
             .get_or_insert(placed.first_rid);

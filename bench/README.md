@@ -201,3 +201,28 @@ Two cautions about reading this table, both learned the hard way:
   true, and it was used to pick optimization targets. Re-measure before
   choosing a target; do not cite this table without checking its date against
   `git log`.
+
+## `call_t0.ts` / `call_t0_floor.ts`: the cost of one interpreted call
+
+These two isolate a **Tier 0** call: the same loop with and without a call to a
+one-line callee. Both files carry an unreachable `CallRest`, inside the loop
+where there is one, so the JIT declines the callee (`method add3 stays
+interpreted: opcode CallRest`) *and* the caller's loop (`loop run@0x0014 stays
+interpreted`). Both declines are needed: with the `CallRest` outside the loop the
+caller still reported `osr-enter run@0x0033` and ran natively, and the
+measurement was of Tier 1, not Tier 0. `DEFAULT_THRESHOLD = 2` in
+`crates/zun_vm/src/jit_hook.rs` is why an *eligible* callee cannot be used at
+all: it leaves Tier 0 after two calls.
+
+Always confirm with `ZUN_JIT_TRACE=1` before trusting a number here, and read the
+trace the right way round: a *decline* prints, a compile does not, so silence
+means compiled.
+
+Committed numbers, 20,000,000 calls, release, best of 3:
+
+| | total | per iteration |
+|---|---|---|
+| `call_t0.ts`, 2026-12-13 (before `PreparedMethod`) | 10,988 ms | 549 ns |
+| `call_t0_floor.ts`, 2026-12-13 | 4,645 ms | 232 ns |
+
+so 317 ns for the call itself.
