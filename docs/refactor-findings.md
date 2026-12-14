@@ -1464,3 +1464,49 @@ post-load rid, and by
   threshold to 1 byte, so the test's `assert!(!heap.string_sweep_wanted())`
   cannot hold. It is a test that is not stress-safe, independent of the
   collection policy.
+
+## Scalar replacement of object literals: what is left on the table
+
+**Found and not fixed.**
+
+- **The dynamic `+` is now the whole remaining gap.** After scalarisation,
+  `for (..) { const o = { x: i, y: i }; a += o.x; }` lowers to `ldloc; box.any;
+  ldloc; box.any; call.builtin 337; unbox.any 9; conv 9` -- no allocation and no
+  dictionary, but still two boxes and a bridged builtin call per iteration,
+  because the read is typed `any` and the pass restores that type with
+  `BoxAny`. Measured with the *debug* CLI, 300k iterations: literal 11680 ->
+  2010 ns, class-with-fields 703 ns, floor 3.3 ns. The remaining 2010 vs 703 is
+  that `+`. A fold of `unbox(call.builtin(add, box(a:f64), box(b:f64)))` to a
+  plain `add.f64` -- JS `+` on two numbers *is* f64 addition -- would close it,
+  and would help every `any` arithmetic site, not only scalarised literals. It
+  is a separate pass over a separate shape, which is why it is not in this one.
+- **A second dynamic add in one expression declines the loop.** `a = a + o.x +
+  o.y` after scalarisation reports `[jit] loop run@0x0018 stays interpreted: a
+  bridged builtin result without a lowered consumer (Some(LoadLocal)) at
+  0x0044`. The first `+` leaves a bridged builtin result that the second
+  consumes through `ldloc`, which `zun_codegen::eligible` does not accept. This
+  predates the pass and has nothing to do with literals; it is pinned as a
+  `refused` fixture in
+  `crates/zun_vm/tests/equivalence_scalar_object_literals.rs` so it is not
+  mistaken for a refusal of the literal.
+- **A literal-string computed key is refused where it need not be.** `o["a-b"]`
+  and `{ ["a-b"]: 1 }` are as static as `o.a_b`, but the first arrives as
+  `DynamicGetValue` and the second as an `Install` of `objectDefineProperty`
+  (`check::literals` routes every string computed key through `define`, because
+  `["__proto__"]` must not set the prototype). Folding a constant-string key to
+  `ObjectKey::Named` / `DynamicGet` in the checker would widen this pass and
+  several others for free.
+- **An unread property's store is dead.** `const o = { x: i, y: i }` with only
+  `o.x` read leaves `ldloc 2; stloc 5` for `y`. It is one move, and dropping it
+  needs a side-effect-free test on the initializer, so it was left; a general
+  dead-store pass over HIR locals would take it.
+- **`crate::inline` and `crate::loop_counters` have no tests at all.** Their
+  `InlineBail` / `PromotionBail` enums are not referenced anywhere outside their
+  own module, so no fixture asserts either pass's decision. The trick used by
+  `scalar_literals`'s tests works for both: run the pass a second time over the
+  already-rewritten HIR and the bail list of the first run is reproduced.
+- **`crates/zun_vm/tests/any_values.rs::a_mismatching_unbox_in_compiled_code_fails_the_run_like_tier0_and_does_not_fault`
+  fails at HEAD.** Tier 0 now *succeeds* where the test expects the run to fail
+  with `cannot convert Bool(true)` (`expect_err` receives `Ok(Void)`). Verified
+  independent of this stage: the failure is byte-identical with
+  `ZUN_NO_SCALAR_LITERALS=1`, and the program contains no object literal.

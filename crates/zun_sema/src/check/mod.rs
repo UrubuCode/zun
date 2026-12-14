@@ -842,6 +842,10 @@ fn check_once(
     // observes it (`undefined` vs `NaN`); this runs before specialization so the
     // synthesized copies see the final slot types.
     typed_element_locals::promote_typed_element_locals(&mut hir_program);
+    // An object literal no use can observe as an object becomes one local per
+    // property; see `scalar_literals`. Before specialization, like the pass
+    // above, so the synthesized copies see the final slot types.
+    crate::scalar_literals::scalarize_object_literals(&mut hir_program);
     // Phase 3b: synthesize static monomorphic specializations for the certified
     // candidates and route the agreeing intra-module call sites to them. This is
     // purely additive — the generic functions stay unchanged and present as the

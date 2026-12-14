@@ -12,6 +12,7 @@ pub mod inline;
 pub mod loop_counters;
 pub mod prove;
 mod realm;
+pub mod scalar_literals;
 pub mod typed_arrays;
 
 pub use check::{
