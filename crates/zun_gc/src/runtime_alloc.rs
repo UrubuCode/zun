@@ -2,7 +2,7 @@
 
 use super::{
     append_native_roots, current_heap_ptr, with_active_stack_map_registry,
-    with_current_heap_mut, Heap, SuspendedFrameScope,
+    with_current_heap_mut, Heap, SafepointCollection, SuspendedFrameScope,
 };
 
 /// Allocate through a raw `Heap` pointer for the `newobj` runtime call.
@@ -51,7 +51,7 @@ pub unsafe extern "C" fn zun_rt_alloc(
         // SAFETY: `HeapScope` keeps the registered heap valid on this thread.
         let due = {
             let heap = unsafe { &mut *heap };
-            heap.native_allocation_due() || heap.nursery_collection_due()
+            heap.collection_due()
         };
         if !due {
             return unsafe { alloc_typed_instance(heap, type_rid, field_count) };
@@ -106,19 +106,52 @@ unsafe extern "C" fn zun_rt_alloc_collecting(
         let ref_slots = |rid: u32| layouts.get(&rid).cloned().unwrap_or_else(|| empty.clone());
         // SAFETY: the published frames and all registered roots remain stopped
         // and valid for this allocation slow path.
-        unsafe {
-            if heap.native_compaction_due() {
-                heap.collect_and_compact_with_registered_native_frames(
-                    &mut Vec::new(),
-                    &ref_slots,
-                );
-            } else {
-                // The compiled frames' references come with the native roots.
-                let mut roots = Vec::new();
-                append_native_roots(&mut roots);
-                heap.collect_young_evacuating(&mut roots, &ref_slots, &mut |_| {});
+        let reclaimed = unsafe {
+            match heap.next_collection() {
+                SafepointCollection::Compacting => {
+                    heap.collect_and_compact_with_registered_native_frames(
+                        &mut Vec::new(),
+                        &ref_slots,
+                    )
+                    .reclaimed_objects
+                }
+                SafepointCollection::Full => {
+                    // The backstop: collect the whole heap without moving it,
+                    // and copy the live set only if the sweep left enough free
+                    // storage behind to pay for the copy. Compacting here
+                    // unconditionally cost ~130 ms per compaction (debug build,
+                    // 100 000 tenured objects) to reclaim nothing, because a
+                    // steady state that promotes nothing fragments nothing.
+                    let mut roots = Vec::new();
+                    append_native_roots(&mut roots);
+                    let reclaimed = heap.collect(&roots, &ref_slots);
+                    let compacted = heap.compaction_warranted();
+                    if compacted {
+                        // The marks from the collection above are still current,
+                        // so this compacts without marking the heap twice.
+                        heap.compact_with_registered_native_frames(&mut Vec::new(), &ref_slots);
+                    } else {
+                        // A non-moving full collection promotes the nursery
+                        // survivors where they stand and leaves the nursery
+                        // pinned; the evacuation releases it at once, so old
+                        // objects do not sit at nursery addresses for a whole
+                        // epoch of record-path write barriers.
+                        let mut roots = Vec::new();
+                        append_native_roots(&mut roots);
+                        heap.collect_young_evacuating(&mut roots, &ref_slots, &mut |_| {});
+                    }
+                    heap.note_backstop_collection(compacted);
+                    reclaimed
+                }
+                SafepointCollection::Young => {
+                    // The compiled frames' references come with the native roots.
+                    let mut roots = Vec::new();
+                    append_native_roots(&mut roots);
+                    heap.collect_young_evacuating(&mut roots, &ref_slots, &mut |_| {})
+                }
             }
-        }
+        };
+        heap.note_collection_outcome(reclaimed);
         heap.reference_slots = layouts;
         heap.alloc(type_rid, zun_core::RuntimeKind::TypedInstance, field_count).addr()
     })
@@ -162,10 +195,13 @@ mod tests {
             unsafe { super::zun_rt_alloc(2, 0, caller_sp, 0) };
         }
 
-        // The 64th young collection (the backstop; this test promotes almost
-        // nothing) compacts the heap, 16-byte objects spending the 32 KiB
-        // nursery budget every 2048 allocations. The stack-map slot,
-        // rather than the stale pre-compaction Obj, is the authoritative root.
+        // 16-byte objects spend the 32 KiB nursery budget every 2048
+        // allocations, so 140 000 of them run some 68 young collections: past
+        // the 64th, which is the backstop (this test promotes almost nothing).
+        // The backstop collects the whole heap and then moves the survivors,
+        // either by compacting or by evacuating the pinned nursery, so the
+        // stack-map slot rather than the stale `Obj` is the authoritative root
+        // either way.
         assert!(heap.addr_index.contains(native_frame[1]));
     }
 }

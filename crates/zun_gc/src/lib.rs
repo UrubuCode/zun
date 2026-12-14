@@ -51,6 +51,7 @@ pub use stack_maps::{
 };
 
 mod addr_index;
+mod alloc_policy;
 mod allocation;
 mod arrays;
 mod bigints;
@@ -125,6 +126,19 @@ pub struct CompactionPlan {
     pub reclaimable_objects: usize,
     pub live_slots: usize,
     pub reclaimable_slots: usize,
+}
+
+/// What a safepoint whose allocation budget is spent should collect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafepointCollection {
+    /// Evacuate the nursery; every old object is kept whether it is live or not.
+    Young,
+    /// Collect the whole heap without moving anything, then compact only if the
+    /// fragmentation left behind pays for the copy.
+    Full,
+    /// Collect the whole heap and compact it: tenured storage has grown by as
+    /// much as the last compaction left alive, so the copy is paid for.
+    Compacting,
 }
 
 /// Result of an explicit stop-the-world heap compaction.
@@ -207,13 +221,6 @@ fn poison_from_env() -> bool {
     *ON.get_or_init(|| parse_stress_on(std::env::var("ZUN_GC_STRESS").ok().as_deref()))
 }
 
-/// Allocation count after which a native safepoint collects even if the byte
-/// budget is not spent, at the smallest nursery budget. It is only a backstop
-/// (an object that owns a large side-table payload costs a few bytes of
-/// nursery but may cost far more of the process): it scales with the budget,
-/// see `Heap::native_allocation_backstop`.
-const NATIVE_ALLOCATION_BACKSTOP: usize = 4096;
-
 /// Smallest nursery byte budget; also the budget when none was configured.
 const NURSERY_BUDGET_FLOOR: usize = 32 * 1024;
 
@@ -247,11 +254,33 @@ const COMPACT_MIN_PROMOTED_BYTES: usize = 64 * 1024;
 /// doubling and costs O(1) amortised per promoted byte.
 const COMPACT_GROWTH_PERCENT: usize = 100;
 
-/// Young collections after which a compaction may run even if little was
+/// Young collections after which a full collection may run even if little was
 /// promoted, so a tenured object that died without any new promotion is still
 /// reclaimed. It also waits until the allocation since the last compaction
-/// equals the live tenured size, so the backstop copy is paid for by allocation.
+/// reaches `COMPACT_BACKSTOP_MULTIPLE_START * tenured live bytes`, so the work
+/// is paid for by allocation.
 const COMPACT_BACKSTOP_INTERVAL: usize = 64;
+
+/// Tenured free storage, as a percentage of the tenured storage in use, below
+/// which compacting would free nothing worth a full copy of the live set.
+///
+/// Measured in the steady state this gate exists for (`policy_tests.rs`,
+/// `measure_backstop_pauses_with_a_large_steady_live_set`): 100 000 tenured
+/// objects with short-lived objects allocated over them promote nothing, so
+/// every backstop compaction copied the whole live set and reclaimed nothing,
+/// at a pause of ~130 ms per compaction (debug build) every ~120 young
+/// collections.
+const COMPACT_MIN_FRAGMENTATION_PERCENT: usize = 10;
+
+/// The first allocation multiple the backstop waits for: allocating as much as
+/// is tenured pays for one copy of it.
+const COMPACT_BACKSTOP_MULTIPLE_START: usize = 1;
+
+/// The largest allocation multiple the backstop grows to. Each backstop full
+/// collection that finds nothing worth compacting doubles the multiple, so a
+/// program whose old objects never die converges on one full collection per
+/// eight live-set's worth of allocation instead of one per live set.
+const COMPACT_BACKSTOP_MAX_MULTIPLE: usize = 8;
 
 /// The runtime heap: bump-allocated chunks, object records for mark-sweep, a
 /// per-size free list, and a string handle table.
@@ -307,10 +336,22 @@ pub struct Heap {
     /// keyed by type rid, so a second module overwrites the first; only the most
     /// recent publisher is known to be in place.
     reference_layout_key: Option<u64>,
-    /// Allocations since the last native safepoint collection.
-    native_allocations: usize,
+    /// Allocations a safepoint lets pass before it collects (0 = not yet read
+    /// from the environment; see `Heap::allocation_budget`). One budget for
+    /// both tiers, in `alloc_policy.rs`.
+    gc_interval: u32,
+    /// Young objects the heap held when `next_collection` last chose to
+    /// collect, which is what the budget adaptation measures survival against.
+    young_before_collection: usize,
     /// Young native safepoint collections since the last native compaction.
     native_young_collections: usize,
+    /// Multiple of the tenured live size that must be allocated before the
+    /// backstop fires again, in `[COMPACT_BACKSTOP_MULTIPLE_START,
+    /// COMPACT_BACKSTOP_MAX_MULTIPLE]`; 0 means the start value. It doubles
+    /// after a backstop collection that found nothing worth compacting and
+    /// resets as soon as one does, the same adaptation shape the nursery
+    /// budget uses for its survival rate.
+    compact_backstop_multiple: usize,
     /// Bytes evacuated into tenured storage since the last compaction. Old
     /// storage only grows by promotion, so a compaction has nothing new to
     /// reclaim until something has been promoted.
@@ -632,22 +673,6 @@ impl Heap {
             .insert(type_rid, std::rc::Rc::from(slots));
     }
 
-    pub(crate) fn native_allocation_due(&mut self) -> bool {
-        self.native_allocations = self.native_allocations.saturating_add(1);
-        if self.native_allocations >= self.native_allocation_backstop() {
-            self.native_allocations = 0;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The allocation count backstop: it grows with the byte budget so that a
-    /// larger nursery is not cut short by the count of small objects.
-    fn native_allocation_backstop(&self) -> usize {
-        NATIVE_ALLOCATION_BACKSTOP * (self.nursery_budget() / NURSERY_BUDGET_FLOOR).max(1)
-    }
-
     /// Whether the current nursery epoch has exhausted its allocation budget.
     pub fn nursery_collection_due(&self) -> bool {
         self.nursery_bytes >= self.nursery_budget()
@@ -688,28 +713,104 @@ impl Heap {
         self.nursery_budget = next.clamp(NURSERY_BUDGET_FLOOR, self.nursery_budget_ceiling());
     }
 
-    /// Whether this young collection should be a full collection plus
-    /// compaction instead. A compaction copies every live object into fresh
-    /// chunks, so it is paid for once tenured storage has grown by as much as
-    /// the last compaction left alive (and by at least
+    /// What this safepoint should collect. A compaction copies every live
+    /// object into fresh chunks, so it is paid for once tenured storage has
+    /// grown by as much as the last compaction left alive (and by at least
     /// `COMPACT_MIN_PROMOTED_BYTES`), and not more often than every
-    /// `COMPACT_MIN_INTERVAL` young collections. A longer backstop reclaims an
-    /// old object that died on its own, once enough has been allocated that the
-    /// copy is amortised.
-    pub(crate) fn native_compaction_due(&mut self) -> bool {
+    /// `COMPACT_MIN_INTERVAL` young collections.
+    ///
+    /// The longer backstop reclaims an old object that died on its own. It asks
+    /// for a *full* collection, not a compaction: in a steady state that
+    /// promotes nothing there is nothing to compact, and compacting anyway
+    /// copied the whole live set to free nothing. Whether that full collection
+    /// then compacts is decided from the fragmentation it leaves behind, by
+    /// [`Heap::compaction_warranted`].
+    pub fn next_collection(&mut self) -> SafepointCollection {
+        self.young_before_collection = self.generation_counts().0;
         self.native_young_collections = self.native_young_collections.saturating_add(1);
         let threshold = (self.tenured_live_bytes / 100 * COMPACT_GROWTH_PERCENT)
             .max(COMPACT_MIN_PROMOTED_BYTES);
         let grown = self.promoted_since_compaction >= threshold;
-        let allocated = self.allocated_since_compaction.saturating_add(self.nursery_bytes);
-        let backstop = self.native_young_collections >= COMPACT_BACKSTOP_INTERVAL
-            && allocated >= self.tenured_live_bytes;
-        if (grown && self.native_young_collections >= COMPACT_MIN_INTERVAL) || backstop {
+        if grown && self.native_young_collections >= COMPACT_MIN_INTERVAL {
             self.native_young_collections = 0;
-            true
-        } else {
-            false
+            return SafepointCollection::Compacting;
         }
+        let allocated = self.allocated_since_compaction.saturating_add(self.nursery_bytes);
+        let paid_for = self
+            .tenured_live_bytes
+            .saturating_mul(self.compact_backstop_multiple());
+        if self.native_young_collections >= COMPACT_BACKSTOP_INTERVAL && allocated >= paid_for {
+            self.native_young_collections = 0;
+            return SafepointCollection::Full;
+        }
+        SafepointCollection::Young
+    }
+
+    /// The allocation multiple the backstop currently waits for.
+    fn compact_backstop_multiple(&self) -> usize {
+        self.compact_backstop_multiple
+            .max(COMPACT_BACKSTOP_MULTIPLE_START)
+    }
+
+    /// Bytes of tenured storage on the old generation's free list: blocks a
+    /// full collection reclaimed from old objects, which only a promotion of
+    /// exactly that size, or a compaction, hands back. This is the storage a
+    /// compaction would return to fresh allocation; dead *young* objects are
+    /// not in it, because releasing the nursery already reclaims them.
+    fn tenured_free_bytes(&self) -> usize {
+        self.free
+            .iter()
+            .map(|(body, blocks)| {
+                (body + zun_core::OBJECT_HEADER_SLOTS) * SLOT_SIZE * blocks.len()
+            })
+            .sum()
+    }
+
+    /// Tenured free storage as a percentage of the tenured storage in use:
+    /// the share of a compaction's copy that would actually be reclaimed.
+    ///
+    /// The live figure is measured rather than read from `tenured_live_bytes`,
+    /// which only a compaction updates.
+    pub fn tenured_fragmentation_percent(&self) -> usize {
+        let free = self.tenured_free_bytes();
+        let live = self.compaction_plan().live_slots * SLOT_SIZE;
+        let total = free + live;
+        if total == 0 {
+            return 0;
+        }
+        free * 100 / total
+    }
+
+    /// Whether compacting now would free enough storage to pay for copying the
+    /// live set. Ask it right after a full collection: before one, an old
+    /// object that has died is still marked live and counts as live storage.
+    pub fn compaction_warranted(&self) -> bool {
+        self.tenured_fragmentation_percent() >= COMPACT_MIN_FRAGMENTATION_PERCENT
+    }
+
+    /// Fold the outcome of a backstop full collection into the backstop
+    /// multiple: one that found nothing worth compacting doubles it, one that
+    /// compacted resets it. Either way the backstop is the point from which
+    /// growth is measured again, so the counters restart here.
+    pub fn note_backstop_collection(&mut self, compacted: bool) {
+        if compacted {
+            // `compact_impl` already reset the byte counters and recorded what
+            // it left alive.
+            self.compact_backstop_multiple = COMPACT_BACKSTOP_MULTIPLE_START;
+            return;
+        }
+        self.compact_backstop_multiple = self
+            .compact_backstop_multiple()
+            .saturating_mul(2)
+            .min(COMPACT_BACKSTOP_MAX_MULTIPLE);
+        // A non-moving full collection does not go through `compact_impl`, so
+        // record what it left alive here; without it the backstop would keep
+        // measuring growth against the size of a compaction that may never have
+        // run (0 bytes on a heap that has only ever evacuated), and so fire
+        // again on the very next `COMPACT_BACKSTOP_INTERVAL` collections.
+        self.tenured_live_bytes = self.compaction_plan().live_slots * SLOT_SIZE;
+        self.promoted_since_compaction = 0;
+        self.allocated_since_compaction = 0;
     }
 
     /// Calculate the amount of live and reclaimable object storage.

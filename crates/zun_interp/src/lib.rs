@@ -18,7 +18,6 @@ mod dyn_fast;
 mod errors;
 mod eval;
 pub mod feedback;
-mod gc_policy;
 mod hooks;
 mod indexed_strings;
 mod integrity;
@@ -101,7 +100,6 @@ macro_rules! throw_native_arm {
 }
 pub(crate) use throw_native_arm;
 
-use gc_policy::next_gc_interval;
 use operands::{
     branch_target, operand_f64, operand_i32, operand_i64, operand_local, operand_strref,
     operand_token, operand_token_imm32,
@@ -2452,6 +2450,7 @@ impl Interp<'_> {
         locals: &mut [Value],
         parent: Option<&RootLink>,
         full: bool,
+        compact: bool,
     ) -> usize {
         // This collection reports the parked side tables itself; the registration the
         // parking scope made for other collectors must not report them a second time.
@@ -2468,7 +2467,8 @@ impl Interp<'_> {
         // a resumed frame is executing: root them here so a promise still owed a
         // reaction is not reclaimed, and rewrite them when the heap moves.
         self.append_parked_roots(&mut extra_roots);
-        if full && parent.is_none() {
+        debug_assert!(full || !compact, "a compaction is a full collection");
+        if compact && parent.is_none() {
             let hook = self.hook;
             roots::collect_and_compact_current(
                 &self.types,
@@ -2647,7 +2647,7 @@ impl Interp<'_> {
         parent: Option<&RootLink>,
     ) {
         if zun_gc::with_current_heap_mut(|heap| heap.take_collection_request()) {
-            self.collect(stack, locals, parent, true);
+            self.collect(stack, locals, parent, true, true);
         }
     }
 
@@ -2708,27 +2708,39 @@ impl Interp<'_> {
         if zun_gc::with_current_heap(|heap| heap.string_sweep_wanted()) {
             self.maybe_sweep_strings(stack, locals, parent);
         }
-        // The budget is read from the heap, which counts every managed
-        // allocation. Counting `newobj` here instead meant that a program
-        // allocating only dynamic objects, arrays, strings or promises never
-        // reached the budget and so never collected at all.
-        let allocations = zun_gc::with_current_heap(|heap| heap.allocations_since_collection());
-        if allocations < self.gc_interval as usize {
+        // The budget and the choice of collection both come from the heap,
+        // which counts every managed allocation and owns the one policy both
+        // tiers follow (`zun_gc::alloc_policy`). Counting `newobj` here instead
+        // meant that a program allocating only dynamic objects, arrays, strings
+        // or promises never reached the budget and so never collected at all;
+        // deciding the kind here instead meant the same program had different
+        // pause behaviour depending on which tier allocated.
+        if !zun_gc::with_current_heap(|heap| heap.collection_due()) {
             return;
         }
-        let young_before = zun_gc::with_current_heap(|heap| heap.generation_counts().0);
-        let full = self.minor_collections >= 7;
-        let reclaimed = self.collect(stack, locals, parent, full);
-        if full {
-            self.minor_collections = 0;
-        } else {
-            self.minor_collections = self.minor_collections.saturating_add(1);
-        }
-        let live_objects = zun_gc::with_current_heap(|heap| {
-            let (young, old) = heap.generation_counts();
-            young + old
-        });
-        self.gc_interval = next_gc_interval(self.gc_interval, reclaimed, young_before, live_objects);
+        let reclaimed = match zun_gc::with_current_heap_mut(|heap| heap.next_collection()) {
+            zun_gc::SafepointCollection::Young => self.collect(stack, locals, parent, false, false),
+            zun_gc::SafepointCollection::Compacting => {
+                self.collect(stack, locals, parent, true, true)
+            }
+            zun_gc::SafepointCollection::Full => {
+                // The backstop: collect the whole heap without moving it, and
+                // copy the live set only if the storage that freed pays for the
+                // copy. A nested frame cannot compact at all (see
+                // `collect_and_compact_current`), so there it never does.
+                let reclaimed = self.collect(stack, locals, parent, true, false);
+                let compacted = parent.is_none()
+                    && zun_gc::with_current_heap(|heap| heap.compaction_warranted());
+                let moved = if compacted {
+                    self.collect(stack, locals, parent, true, true)
+                } else {
+                    0
+                };
+                zun_gc::with_current_heap_mut(|heap| heap.note_backstop_collection(compacted));
+                reclaimed + moved
+            }
+        };
+        zun_gc::with_current_heap_mut(|heap| heap.note_collection_outcome(reclaimed));
     }
 }
 

@@ -1429,3 +1429,38 @@ post-load rid, and by
 - **`end_to_end_arrays_and_functions::array_custom_extensions_are_preserved`
   fails at HEAD** with a *sema* diagnostic (`SEM0001: array length must be an
   integer`), so nothing in the interpreter can have caused it.
+
+## GC collection policy: one policy, adaptive backstop, no pointless compaction
+
+**Found and not fixed.**
+
+- **`tenured_live_bytes` is written only by a compaction.** It names "bytes the
+  last compaction left in tenured storage", so on a heap that has only ever
+  evacuated it stays 0, and the backstop condition `allocated >=
+  tenured_live_bytes` is then trivially true: the first backstop always fires at
+  the 64th young collection whatever has been allocated. The backstop's
+  non-moving arm now records it (`Heap::note_backstop_collection`), but the
+  nursery budget ceiling (`nursery_budget_ceiling`) still reads a figure that a
+  non-compacting heap never updates, so a large program that never compacts
+  keeps the `NURSERY_TENURED_MIN_CEILING` nursery rather than one proportional
+  to its live set. Fixing that means accounting promotion into
+  `tenured_live_bytes` on every evacuation, which is a separate change.
+- **`CompactionPlan` measures the whole record table, not tenured storage.**
+  Its `reclaimable_slots` counts every dead record, including young ones whose
+  storage the nursery release reclaims for free, so it reads as high
+  fragmentation in exactly the steady state where a compaction would free
+  nothing. The compaction gate therefore uses
+  `Heap::tenured_fragmentation_percent` (the old generation's free list) instead.
+  `CompactionPlan` is still the public plan primitive; nothing else should read
+  it as a compaction signal.
+- **`ZUN_GC_STRESS` now also pins the JIT allocation path's budget**, because
+  both tiers read one budget. That is the point (a stress mode that only
+  stresses Tier 0 cannot find a Tier 1 root bug), but it makes
+  allocation-heavy tests much slower under stress: the 140 000-allocation
+  `jit_allocation_helper_collects_using_the_registered_stack_map` goes from
+  instant to 24.5 s in a debug build.
+- **`string_sweep_tests::a_rope_node_is_accounted_at_its_own_size_until_it_is_flattened`
+  fails under `ZUN_GC_STRESS=1`** (and only there): stress sets the string-sweep
+  threshold to 1 byte, so the test's `assert!(!heap.string_sweep_wanted())`
+  cannot hold. It is a test that is not stress-safe, independent of the
+  collection policy.

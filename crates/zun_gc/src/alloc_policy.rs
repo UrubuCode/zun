@@ -1,6 +1,24 @@
+//! When a safepoint collects, and what it collects: the one collection policy
+//! both execution tiers consult.
+//!
+//! It used to be two. The interpreter kept its own count-based budget
+//! (`zun_interp::gc_policy`) and ran a full collection every eighth
+//! collection, while the JIT allocation path used the nursery byte budget and
+//! the compaction trigger in `lib.rs`. The same program therefore had
+//! different pause behaviour depending on which tier allocated, and under
+//! `ZUN_GC_STRESS` the two tiers did not even stress the same decisions, which
+//! is an equivalence hazard: Tier 0 is the always-correct reference, so its
+//! collection points must be the ones Tier 1 also takes.
+//!
+//! The policy decides *when*, never *what*: every arm of
+//! [`SafepointCollection`] is an existing collection with unchanged semantics.
+
+use super::Heap;
 use std::sync::OnceLock;
 
+/// Allocations a safepoint lets pass before collecting, before any adaptation.
 const GC_INTERVAL: u32 = 256;
+/// The ceiling the interval doubles towards.
 const MAX_GC_INTERVAL: u32 = 16 * 1024;
 /// The allocation budget never drops below `live objects / LIVE_BUDGET_DIVISOR`.
 const LIVE_BUDGET_DIVISOR: usize = 2;
@@ -12,23 +30,16 @@ fn parse_stress(value: Option<&str>) -> Option<u32> {
     value?.trim().parse::<u32>().ok().filter(|&n| n > 0)
 }
 
-/// Read once per process: `poll_gc` runs on every allocation and loop backedge.
+/// Read once per process: the budget is read on every allocation and loop
+/// backedge.
 fn stress() -> Option<u32> {
     static STRESS: OnceLock<Option<u32>> = OnceLock::new();
     *STRESS.get_or_init(|| parse_stress(std::env::var("ZUN_GC_STRESS").ok().as_deref()))
 }
 
-pub(super) fn initial_gc_interval() -> u32 {
+/// The budget a fresh heap starts with.
+pub(crate) fn initial_gc_interval() -> u32 {
     initial_interval_with(stress())
-}
-
-pub(super) fn next_gc_interval(
-    current: u32,
-    reclaimed: usize,
-    young_before: usize,
-    live_objects: usize,
-) -> u32 {
-    next_interval_with(stress(), current, reclaimed, young_before, live_objects)
 }
 
 fn initial_interval_with(stress: Option<u32>) -> u32 {
@@ -67,9 +78,54 @@ fn next_interval_with(
     base.max(live_budget)
 }
 
+impl Heap {
+    /// The allocations this safepoint lets pass before it collects.
+    pub fn allocation_budget(&self) -> u32 {
+        if self.gc_interval == 0 {
+            // `Heap::default()` cannot run the environment lookup.
+            return initial_gc_interval();
+        }
+        self.gc_interval
+    }
+
+    /// Whether a safepoint should collect now: either budget is spent, the
+    /// count one or the nursery's byte one.
+    ///
+    /// Both tiers ask this. The count is the coarse fallback that catches an
+    /// object whose nursery footprint understates its true cost (a large side
+    /// table), and the nursery budget is the generational trigger.
+    pub fn collection_due(&self) -> bool {
+        self.allocations_since_collection() >= self.allocation_budget() as usize
+            || self.nursery_collection_due()
+    }
+
+    /// Fold the outcome of a collection into the count budget: `reclaimed`
+    /// objects were recovered from the `young_before` young objects the heap
+    /// held when [`Heap::next_collection`] chose to collect.
+    pub fn note_collection_outcome(&mut self, reclaimed: usize) {
+        let (young, old) = self.generation_counts();
+        self.gc_interval = next_interval_with(
+            stress(),
+            self.allocation_budget(),
+            reclaimed,
+            self.young_before_collection,
+            young + old,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{initial_interval_with, next_gc_interval, next_interval_with, parse_stress};
+    use super::{initial_interval_with, next_interval_with, parse_stress};
+
+    fn next_gc_interval(
+        current: u32,
+        reclaimed: usize,
+        young_before: usize,
+        live_objects: usize,
+    ) -> u32 {
+        next_interval_with(None, current, reclaimed, young_before, live_objects)
+    }
 
     #[test]
     fn increases_budget_when_the_nursery_has_high_survival() {
@@ -80,6 +136,11 @@ mod tests {
     #[test]
     fn resets_budget_when_collection_is_productive() {
         assert_eq!(next_gc_interval(2048, 8, 16, 0), 256);
+    }
+
+    #[test]
+    fn scales_the_budget_with_the_live_heap() {
+        assert_eq!(next_gc_interval(256, 8, 16, 100_000), 50_000);
     }
 
     #[test]
@@ -94,13 +155,6 @@ mod tests {
             budget = next_interval_with(Some(1), budget, 0, 16, 0);
         }
         assert_eq!(budget, 1);
-    }
-
-    #[test]
-    fn unset_stress_keeps_the_adaptive_policy() {
-        assert_eq!(next_interval_with(None, 256, 1, 16, 0), 512);
-        assert_eq!(next_interval_with(None, 16 * 1024, 1, 16, 0), 16 * 1024);
-        assert_eq!(next_interval_with(None, 2048, 8, 16, 0), 256);
     }
 
     #[test]
@@ -119,5 +173,11 @@ mod tests {
         assert_eq!(parse_stress(Some("-1")), None);
         assert_eq!(parse_stress(Some("")), None);
         assert_eq!(parse_stress(None), None);
+    }
+
+    #[test]
+    fn a_fresh_heap_starts_at_the_configured_budget() {
+        let heap = super::Heap::new();
+        assert_eq!(heap.allocation_budget(), super::initial_gc_interval());
     }
 }
