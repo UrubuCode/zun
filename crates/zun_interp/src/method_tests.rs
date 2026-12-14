@@ -1193,6 +1193,228 @@ fn executes_indirect_call_with_closure_environment() {
     assert!(matches!(result, Value::Float(42.0, zun_il::NumKind::F64)));
 }
 
+/// Build a module whose method 1 is a closure method
+/// `(env, x) => env.captured + x + 1`, and whose `main` makes a closure over a
+/// captured 41 and calls it with `0` through a `call.indirect` carrying
+/// `token_rid` (0 for the dynamic form). `flag_closure_env` chooses whether the
+/// body is written with `MethodBody::closure_env` set.
+///
+/// This is the shape the stage defines: a concrete token naming a closure
+/// method, dispatched on a function value that carries an environment. No
+/// TypeScript source produces it yet — sema still types every closure as
+/// `DYNAMIC_FUNCTION`, and giving a non-escaping closure a concrete type is the
+/// next stage — so it is built here by hand.
+fn closure_indirect_module(token_rid: u32, flag_closure_env: bool, allocations: u32) -> zun_module::Module {
+    let mut module = zun_module::Module::new();
+    let environment_field = module.tables.add_field_def(FieldDef {
+        name: module.strings.intern("captured"),
+        signature: zun_metadata::BlobIndex(0),
+        kind: zun_il::JitKind::Num(zun_il::NumKind::F64).to_byte(),
+        is_static: false,
+        is_private: false,
+    });
+    let environment_type = module.tables.add_type_def(TypeDef {
+        name: module.strings.intern("ClosureEnvironment"),
+        namespace: zun_metadata::StringIndex(0),
+        base: Token::null(TableKind::TypeDef),
+        field_start: environment_field.rid(),
+        field_end: environment_field.rid() + 1,
+        method_start: 1,
+        method_end: 2,
+    });
+    let body = [
+        Instruction::new(Opcode::LoadLocal, Operand::Local(1)),
+        Instruction::new(Opcode::LoadLocal, Operand::Local(0)),
+        Instruction::new(Opcode::LoadField, Operand::Token(environment_field)),
+        Instruction::new(Opcode::ConstF64, Operand::Float64(1.0)),
+        Instruction::simple(Opcode::AddF64),
+        Instruction::simple(Opcode::AddF64),
+        Instruction::simple(Opcode::Ret),
+    ];
+    let mut code = Vec::new();
+    for instruction in body {
+        encode(&instruction, &mut code);
+    }
+    let f64_kind = zun_il::JitKind::Num(zun_il::NumKind::F64).to_byte();
+    let local_kinds = [zun_il::JitKind::Object.to_byte(), f64_kind];
+    // param_count counts the environment: local 0 is it, local 1 is `x`.
+    let target_offset = if flag_closure_env {
+        zun_module::write_closure_body_with_handlers(
+            &mut module.code,
+            2,
+            2,
+            true,
+            f64_kind,
+            &local_kinds,
+            &code,
+            &[],
+        )
+    } else {
+        write_body(&mut module.code, 2, 2, true, f64_kind, &local_kinds, &code)
+    };
+    module.tables.add_method_def(MethodDef {
+        name: module.strings.intern("capturedAddOne"),
+        signature: zun_metadata::BlobIndex(0),
+        body_offset: target_offset,
+        is_static: false,
+    });
+    // Rid 2 is a decoy: a second closure method with the *same* body shape, so
+    // a token naming it agrees with the handle about arity and parameter kinds
+    // and the call is stopped by the rid check alone. Pointing the mismatch
+    // test at a differently shaped method (`main`) would instead fail earlier,
+    // on the argument count, and prove nothing about the guard.
+    module.tables.add_method_def(MethodDef {
+        name: module.strings.intern("decoyAddOne"),
+        signature: zun_metadata::BlobIndex(0),
+        body_offset: target_offset,
+        is_static: false,
+    });
+    let token = if token_rid == 0 {
+        Token::null(TableKind::MethodDef)
+    } else {
+        Token::new(TableKind::MethodDef, token_rid)
+    };
+    let scratch_type = module.tables.add_type_def(TypeDef {
+        name: module.strings.intern("Scratch"),
+        namespace: zun_metadata::StringIndex(0),
+        base: Token::null(TableKind::TypeDef),
+        field_start: 0,
+        field_end: 0,
+        method_start: 0,
+        method_end: 0,
+    });
+    let mut main_body = vec![
+        Instruction::new(Opcode::ConstF64, Operand::Float64(41.0)),
+        Instruction::new(Opcode::NewObj, Operand::Token(environment_type)),
+        Instruction::new(
+            Opcode::MakeClosure,
+            Operand::Token(Token::new(TableKind::MethodDef, 1)),
+        ),
+    ];
+    // Allocation pressure between making the closure and calling it, so a
+    // compacting collection happens while the function value (and so the
+    // environment it points at) is live on the operand stack.
+    for _ in 0..allocations {
+        main_body.push(Instruction::new(
+            Opcode::NewObj,
+            Operand::Token(scratch_type),
+        ));
+        main_body.push(Instruction::simple(Opcode::Pop));
+    }
+    main_body.extend([
+        Instruction::new(Opcode::ConstF64, Operand::Float64(0.0)),
+        Instruction::new(Opcode::CallIndirect, Operand::Token(token)),
+        Instruction::simple(Opcode::Ret),
+    ]);
+    let mut main_code = Vec::new();
+    for instruction in &main_body {
+        encode(instruction, &mut main_code);
+    }
+    let main_offset = write_body(&mut module.code, 0, 0, true, f64_kind, &[], &main_code);
+    module.tables.add_method_def(MethodDef {
+        name: module.strings.intern("main"),
+        signature: zun_metadata::BlobIndex(0),
+        body_offset: main_offset,
+        is_static: false,
+    });
+    module.entry_point = Some(Token::new(TableKind::MethodDef, 3));
+    module
+}
+
+/// A closure called through a **concrete** token now runs, and reads its
+/// capture: 41 + 0 + 1.
+///
+/// This is the half of Tier 0's guard that changed. It used to read
+///
+/// ```text
+/// if !dynamic && (handle.environment().is_some() || handle.method_rid() != token.rid())
+/// ```
+///
+/// and so faulted with `BadToken` on *every* environment-carrying handle —
+/// which is every closure, since `MakeClosure` always sets an environment even
+/// with no captures. That refused the whole shape rather than an unsafe subset
+/// of it, and it is why making sema emit a concrete type could never have been
+/// a sema-only change: the result would have been an engine fault, not a faster
+/// loop.
+#[test]
+fn a_closure_called_through_a_concrete_token_runs_and_reads_its_capture() {
+    let module = closure_indirect_module(1, true, 0);
+    let mut output = CaptureOutput::default();
+    let result = run(&module, &mut output).expect("run concrete-token closure call");
+    assert!(
+        matches!(result, Value::Float(42.0, zun_il::NumKind::F64)),
+        "expected 41 + 0 + 1, got {result:?}"
+    );
+}
+
+/// The half of the guard that stays. A concrete token is a monomorphism
+/// assertion: the compiler claims this site only ever reaches that one method.
+/// A handle naming a different method must fault rather than dispatch, because
+/// the call site's argument count came from the *token* and would otherwise be
+/// interpreted against the wrong frame.
+#[test]
+fn a_concrete_token_naming_another_method_still_faults() {
+    // The handle names rid 1; the token names the identically shaped decoy at
+    // rid 2, so the rid check is the only thing that can stop the call.
+    let module = closure_indirect_module(2, true, 0);
+    let mut output = CaptureOutput::default();
+    let result = run(&module, &mut output);
+    // The fault is annotated with the frame it happened in, so the cause is one
+    // level down.
+    let cause = match &result {
+        Err(RunError::SourceFrame { cause, .. }) => Some(&**cause),
+        Err(other) => Some(other),
+        Ok(_) => None,
+    };
+    assert!(
+        matches!(cause, Some(RunError::BadToken)),
+        "a rid mismatch must fault with BadToken, got {result:?}"
+    );
+}
+
+/// The dynamic form of the same program answers the same thing, which is the
+/// equivalence the stage rests on: the concrete token changes how the call is
+/// dispatched, never what it computes.
+#[test]
+fn the_dynamic_and_concrete_forms_of_a_closure_call_agree() {
+    let mut dynamic_output = CaptureOutput::default();
+    let dynamic = run(&closure_indirect_module(0, true, 0), &mut dynamic_output)
+        .expect("run dynamic closure call");
+    let mut concrete_output = CaptureOutput::default();
+    let concrete = run(&closure_indirect_module(1, true, 0), &mut concrete_output)
+        .expect("run concrete closure call");
+    assert_eq!(format!("{dynamic:?}"), format!("{concrete:?}"));
+    assert_eq!(dynamic_output.lines, concrete_output.lines);
+}
+
+/// The captured environment survives a **moving** collection while the call is
+/// dispatched through a concrete token.
+///
+/// 300 typed allocations sit between the `mkclosure` and the `call.indirect`,
+/// well past the nursery budget, so a compacting collection runs while the
+/// function value is live on the operand stack. The closure then reads
+/// `env.captured`, which is only 41 if the collector rooted the environment
+/// through the function value *and* rewrote the handle's second carrier word to
+/// the object's new address.
+///
+/// The dynamic form of this program was already covered
+/// (`executes_indirect_call_with_closure_environment`). What is new is that the
+/// concrete-token path reaches the same environment-prepending code — it used
+/// to fault before getting there — so this pins that relaxing the guard did not
+/// bypass the rooting, which happens below it.
+#[test]
+fn a_concrete_token_closure_environment_survives_a_moving_collection() {
+    let mut heap = zun_gc::Heap::new();
+    let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
+    let module = closure_indirect_module(1, true, 300);
+    let mut output = CaptureOutput::default();
+    let result = run(&module, &mut output).expect("run closure call across a collection");
+    assert!(
+        matches!(result, Value::Float(42.0, zun_il::NumKind::F64)),
+        "the capture must read back as 41 after the move, got {result:?}"
+    );
+}
+
 #[test]
 fn closure_environment_is_an_interpreter_gc_root() {
     let mut heap = zun_gc::Heap::new();

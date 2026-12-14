@@ -11,8 +11,17 @@ use super::numkind_of;
 /// function value is representable in the JIT as a bare one-word method rid; the
 /// dynamic ones may carry a closure environment or bound arguments and stay on
 /// Tier 0.
+///
+/// This asks `hir::as_plain_function`, a **positive** test for "an index into
+/// `Program::functions`". It used to be `index < hir::DYNAMIC_REDUCER`, which is
+/// the same answer only while closures are untyped: a
+/// `hir::CLOSURE_FUNC_BASE`-tagged index is numerically below the sentinels, so
+/// that comparison would have stamped a closure local as `JitKind::Function` —
+/// a bare one-word method rid with nowhere to put the captured environment,
+/// which is precisely the representation the carrier work established a closure
+/// cannot use.
 fn is_concrete_function(ty: Ty) -> bool {
-    matches!(ty, Ty::Function(index) if index < hir::DYNAMIC_REDUCER)
+    matches!(ty, Ty::Function(index) if hir::as_plain_function(index).is_some())
 }
 
 /// Choose between the integer and float opcode for a numeric operation.

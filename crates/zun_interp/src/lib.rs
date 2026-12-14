@@ -1497,9 +1497,13 @@ impl Interp<'_> {
                             .method_defs
                             .get(token.rid() as usize - 1)
                             .ok_or(RunError::BadToken)?;
-                        read_body(&self.module.code, signature.body_offset)
-                            .map_err(|e| RunError::Malformed(e.to_string()))?
-                            .param_count as usize
+                        let body = read_body(&self.module.code, signature.body_offset)
+                            .map_err(|e| RunError::Malformed(e.to_string()))?;
+                        // A closure method's local 0 is the capture
+                        // environment, carried by the function value and not
+                        // pushed by the call site (see `MethodBody::closure_env`
+                        // and the arity table in `zun_module::stack_effect`).
+                        body.param_count as usize - usize::from(body.closure_env)
                     };
                     let args = pop_n(stack, expected_params)?;
                     let function = pop(stack)?;
@@ -1771,9 +1775,18 @@ impl Interp<'_> {
                         push(stack, result);
                         continue;
                     }
-                    if !dynamic
-                        && (handle.environment().is_some() || handle.method_rid() != token.rid())
-                    {
+                    // A concrete token is a *monomorphism assertion*: the
+                    // compiler proved this site only ever reaches that one
+                    // method, so the value's rid must match. That half stays.
+                    //
+                    // The half that used to be here, rejecting any handle
+                    // carrying an environment, is gone: a closure's function
+                    // value always carries one (`MakeClosure` passes
+                    // `Some(..)` unconditionally, even with no captures), so
+                    // that test refused the entire shape rather than an unsafe
+                    // subset of it. The environment is supplied below, as local
+                    // 0, which is what `MethodBody::closure_env` records.
+                    if !dynamic && handle.method_rid() != token.rid() {
                         return Err(RunError::BadToken);
                     }
                     let environment = handle

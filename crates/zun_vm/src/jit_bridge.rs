@@ -130,14 +130,26 @@ pub(crate) fn bridge_call(
 /// dispatch of [`bridge_call`] cannot carry. Only the concrete function values a
 /// JIT `CallIndirect` can reach are handled (plain and closure); dynamic and
 /// bound function values stay on Tier 0 and never arrive here.
+///
+/// `expected_rid` is the call site's `CallIndirect` token rid, or 0 to make no
+/// claim. A concrete token is a monomorphism assertion, and Tier 0 enforces it
+/// (`handle.method_rid() == token.rid()`) before dispatching. The bridge makes
+/// the same check, because the JIT derived this call's argument count and
+/// parameter kinds from the *token* while dispatch happens on the handle: if
+/// the two could differ, a mismatched arity would be interpreted against the
+/// wrong frame and only a word-count coincidence would stand in the way.
 pub(crate) fn bridge_call_indirect(
     module: &Module,
     loader: Option<&ModuleLoader>,
     output: &mut dyn Output,
     handle: zun_core::FunctionHandle,
     packed_user_args: &[u64],
+    expected_rid: u32,
 ) -> Result<BridgeOutcome, RunError> {
     let rid = handle.method_rid();
+    if expected_rid != 0 && rid != expected_rid {
+        return Err(RunError::BadToken);
+    }
     let method = module
         .tables
         .method_defs
@@ -618,6 +630,7 @@ pub(crate) extern "C" fn zun_jit_call_indirect(
     environment: i64,
     args_ptr: *const u64,
     argc: i64,
+    expected_rid: i64,
     caller_sp: usize,
     caller_fp: usize,
 ) -> u64 {
@@ -634,7 +647,7 @@ pub(crate) extern "C" fn zun_jit_call_indirect(
     } else {
         &[]
     };
-    match bridge_call_indirect(module, loader, output, handle, args) {
+    match bridge_call_indirect(module, loader, output, handle, args, expected_rid as u32) {
         Ok(outcome) => {
             if outcome.status == STATUS_THREW {
                 set_pending_exception(outcome.packed);
@@ -1530,6 +1543,7 @@ mod tests {
             &mut output,
             handle,
             &[19, 23],
+            rid,
         )
         .unwrap();
         assert_eq!(outcome.status, STATUS_RETURNED);
@@ -1591,10 +1605,29 @@ mod tests {
             &mut output,
             handle,
             &[10.0f64.to_bits()],
+            handle.method_rid(),
         )
         .unwrap();
         assert_eq!(outcome.status, STATUS_RETURNED);
         assert_eq!(f64::from_bits(outcome.packed), 15.0);
+
+        // The other half of the monomorphism assertion: a token rid that does
+        // not name the handle's method is refused rather than dispatched, which
+        // is what Tier 0's `handle.method_rid() != token.rid()` check does. A
+        // mismatch here would interpret the call's token-derived arity against
+        // the wrong frame.
+        let wrong = bridge_call_indirect(
+            scope.module(),
+            Some(&loader),
+            &mut output,
+            handle,
+            &[10.0f64.to_bits()],
+            handle.method_rid() + 1,
+        );
+        assert!(
+            matches!(wrong, Err(RunError::BadToken)),
+            "a mismatched expected rid must fault, got {wrong:?}"
+        );
     }
 
     /// A pending exception survives a collection that moves it: the slot is a GC

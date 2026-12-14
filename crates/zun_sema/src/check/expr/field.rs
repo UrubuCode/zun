@@ -24,8 +24,7 @@ impl Checker<'_> {
     /// twin.
     pub(in crate::check) fn is_instance_method(&self, func: u32) -> bool {
         if self
-            .signatures
-            .get(func as usize)
+            .signature_of(func)
             .is_some_and(|signature| signature.is_static)
         {
             return false;
@@ -836,6 +835,10 @@ impl Checker<'_> {
         // signature of a function value; a dynamic function value (a
         // closure) has no statically known name or declared arity.
         if let Ty::Function(func) = object.ty {
+            // Normalised where it leaves the type: a closure index has no
+            // signature, and folding `.name`/`.length` off the wrong row would
+            // be a silently wrong literal rather than a fault.
+            let func = self.callable_func_index(func);
             // `prototype` is not folded here: it is one object per function,
             // created lazily by the runtime, so every read (and the
             // `instanceof` / `new` that consult it) must see the same one.

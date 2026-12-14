@@ -838,6 +838,9 @@ impl Checker<'_> {
         }
         let callee = self.check_expr(cx, callee);
         if let Ty::Function(func) = callee.ty {
+            // Normalised where it leaves the type: a closure index has no
+            // signature to read and must not be taken for a `functions` index.
+            let func = self.callable_func_index(func);
             let mut args: Vec<hir::Expr> = args
                 .iter()
                 .map(|argument| self.check_expr(cx, argument))

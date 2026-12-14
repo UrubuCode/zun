@@ -355,7 +355,17 @@ impl Translator<'_> {
             .ok_or("callindirect without a concrete signature (rid 0)")?;
         let signature =
             read_body(&self.zm.code, method.body_offset).map_err(|e| e.to_string())?;
-        let argc = signature.param_count as usize;
+        // A closure method's local 0 is the capture environment, supplied by
+        // the function value rather than pushed by the call site, so it is
+        // neither on the ZIL stack nor among the parameter kinds to coerce
+        // (`MethodBody::closure_env`; the arity table is in
+        // `zun_module::stack_effect`).
+        let env_offset = usize::from(signature.closure_env);
+        let total_params = signature.param_count as usize;
+        if total_params < env_offset {
+            return Err("closure body with no environment slot".into());
+        }
+        let argc = total_params - env_offset;
         if stack.len() < argc + 1 {
             return Err("stack underflow at callindirect".into());
         }
@@ -363,7 +373,7 @@ impl Translator<'_> {
         let mut arg_values: Vec<Slot> = Vec::with_capacity(argc);
         for (slot, &param_kind_byte) in raw_args
             .into_iter()
-            .zip(&signature.local_kinds[..argc])
+            .zip(&signature.local_kinds[env_offset..total_params])
         {
             arg_values.push(self.coerce_slot(
                 slot,
@@ -388,6 +398,7 @@ impl Translator<'_> {
             environment,
             &arg_values,
             return_kind,
+            token.rid(),
             stack,
         )?;
         self.after_call_pending_check(block_sigs, stack, offset_of_index[i], index_of_offset)?;
@@ -443,9 +454,9 @@ impl Translator<'_> {
 
     pub(crate) fn call_indirect_fref(&mut self) -> cranelift_codegen::ir::FuncRef {
         // (handle identity, closure environment address or 0, packed args
-        // pointer, argument count, caller stack pointer, caller frame pointer)
-        // -> packed result
-        self.import("zun_jit_call_indirect", &[types::I64; 6], &[types::I64])
+        // pointer, argument count, expected method rid, caller stack pointer,
+        // caller frame pointer) -> packed result
+        self.import("zun_jit_call_indirect", &[types::I64; 7], &[types::I64])
     }
 
     /// Lower a direct call to an ineligible, non-throwing callee as a bridged
@@ -595,12 +606,20 @@ impl Translator<'_> {
     ///
     /// The environment word is a managed reference live across this call (a GC
     /// safepoint), so it joins the call's stack map like any object argument.
+    ///
+    /// `expected_rid` is the call site's token rid. Tier 0 checks
+    /// `handle.method_rid() == token.rid()` before dispatching; the bridge used
+    /// to dispatch on the handle's rid while the JIT had derived the argument
+    /// count and kinds from the *token*, with only a word-count check between
+    /// them. Passing the rid down lets the host make the identical assertion,
+    /// so the two tiers agree about what a concrete token promises.
     pub(crate) fn emit_bridged_indirect_dispatch(
         &mut self,
         identity: Value,
         environment: Value,
         arg_values: &[Slot],
         return_kind: Option<JitKind>,
+        expected_rid: u32,
         stack: &mut Vec<Slot>,
     ) -> Result<(), String> {
         let (buf, arg_words) = self.pack_bridge_args(arg_values, return_kind)?;
@@ -608,12 +627,13 @@ impl Translator<'_> {
         self.builder.declare_value_needs_stack_map(environment);
         let fref = self.call_indirect_fref();
         let argc_c = self.builder.ins().iconst(types::I64, arg_words as i64);
+        let rid_c = self.builder.ins().iconst(types::I64, expected_rid as i64);
         let caller_sp = self.builder.ins().get_stack_pointer(types::I64);
         let caller_fp = self.builder.ins().get_frame_pointer(types::I64);
-        let call = self
-            .builder
-            .ins()
-            .call(fref, &[identity, environment, buf, argc_c, caller_sp, caller_fp]);
+        let call = self.builder.ins().call(
+            fref,
+            &[identity, environment, buf, argc_c, rid_c, caller_sp, caller_fp],
+        );
         let result = self.builder.inst_results(call)[0];
         self.unpack_bridge_result(buf, arg_words, result, return_kind, stack);
         Ok(())

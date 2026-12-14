@@ -138,7 +138,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             } else if *func == hir::DYNAMIC_REDUCER {
                 Token::null(TableKind::MemberRef)
             } else {
-                Token::new(TableKind::MethodDef, *func + 1)
+                Token::new(TableKind::MethodDef, self.method_rid(*func))
             };
             self.emit(Instruction::new(
                 Opcode::CallIndirect,
@@ -158,7 +158,15 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         for arg in args {
             self.expr(arg);
         }
-        let token = Token::new(TableKind::MethodDef, *func + 1);
+        // A sentinel has no method. This used to be an unguarded `*func + 1`,
+        // which for `DYNAMIC_FUNCTION` (`u32::MAX`) wrapped to rid 0 and so
+        // happened to emit the sanctioned null token; spelling that out keeps
+        // the behaviour and stops it depending on release-mode wrapping.
+        let token = if hir::is_dynamic_sentinel(*func) {
+            Token::null(TableKind::MethodDef)
+        } else {
+            Token::new(TableKind::MethodDef, self.method_rid(*func))
+        };
         self.emit(Instruction::new(
             Opcode::CallIndirectRest,
             Operand::TokenImm32(token, args.len() as i32),
@@ -195,7 +203,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             } else if *func == hir::DYNAMIC_REDUCER {
                 Token::null(TableKind::MemberRef)
             } else {
-                Token::new(TableKind::MethodDef, *func + 1)
+                Token::new(TableKind::MethodDef, self.method_rid(*func))
             };
             self.emit(Instruction::new(
                 Opcode::CallIndirect,

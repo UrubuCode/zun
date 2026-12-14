@@ -368,7 +368,8 @@ impl Checker<'_> {
         }
         let callee = callee_hir;
         let func = match callee.ty {
-            Ty::Function(func) => func,
+            // Normalised where it leaves the type (`callable_func_index`).
+            Ty::Function(func) => self.callable_func_index(func),
             // A dynamic callee: null/undefined short-circuits, otherwise
             // the counted dynamic call applies.
             Ty::Any | Ty::DynamicObject => hir::DYNAMIC_FUNCTION,

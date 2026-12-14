@@ -1,6 +1,58 @@
 use crate::check::*;
 
 impl Checker<'_> {
+    /// The signature of a [`hir::FuncIndex`], or `None` when the index does not
+    /// denote a declared function with one.
+    ///
+    /// **This is the only sanctioned way to get a `Signature` from a
+    /// `FuncIndex`.** `self.signatures` is parallel to `Program::functions`
+    /// alone: it holds no entry for a closure (`Program::closures` is a
+    /// separate vector, and `check_closure_expr` pushes a `ClosureFunction`,
+    /// not a `Signature`) and none for the three dynamic sentinels. Indexing it
+    /// with `self.signatures[func as usize]` after an `if let
+    /// Ty::Function(func)` is therefore only correct while no closure index can
+    /// reach that type — see the warning on [`hir::FuncIndex`], where the tag
+    /// sits *below* the sentinels and so passes every `func < DYNAMIC_*` test.
+    ///
+    /// `None` must be treated as "take the dynamic path", never as "assume
+    /// index 0": a wrong signature here is a wrong arity, a wrong `.name`, or a
+    /// wrong call target, and nothing downstream would notice.
+    pub(in crate::check) fn signature_of(&self, func: hir::FuncIndex) -> Option<&Signature> {
+        let plain = hir::as_plain_function(func)?;
+        self.signatures.get(plain as usize)
+    }
+
+    /// Whether `func` denotes a declared function whose signature is readable,
+    /// i.e. the concrete case of an `if let Ty::Function(func)`. The positive
+    /// test to use in place of `func < hir::DYNAMIC_REDUCER`.
+    pub(in crate::check) fn has_plain_signature(&self, func: hir::FuncIndex) -> bool {
+        self.signature_of(func).is_some()
+    }
+
+    /// Normalise a `FuncIndex` taken out of a `Ty::Function` at the point it is
+    /// extracted: keep it if it is a dynamic sentinel or a plain function index
+    /// with a readable signature, and otherwise erase it to
+    /// [`hir::DYNAMIC_FUNCTION`].
+    ///
+    /// This is the one guard that makes the many `self.signatures[func as
+    /// usize]` reads downstream of an `if let Ty::Function(func)` sound. The
+    /// case it erases is a [`hir::CLOSURE_FUNC_BASE`]-tagged closure index: no
+    /// closure signature table exists yet, so there is nothing to read, and the
+    /// tag is numerically *below* the sentinels and would otherwise be taken
+    /// for a `functions` index and silently read the wrong row.
+    ///
+    /// Erasing to the dynamic sentinel is the conservative answer — a dynamic
+    /// indirect call is always correct, merely slower — and it keeps the
+    /// `FuncIndex` that reaches `zun_ilgen` inside the one index space
+    /// `lower_indirect_call` can tokenise.
+    pub(in crate::check) fn callable_func_index(&self, func: hir::FuncIndex) -> hir::FuncIndex {
+        if hir::is_dynamic_sentinel(func) || self.has_plain_signature(func) {
+            func
+        } else {
+            hir::DYNAMIC_FUNCTION
+        }
+    }
+
     /// `(this as any).#x`: the cast only silences the type checker, so inside a
     /// class body a cast-wrapped `this` is the typed instance receiver again.
     pub(in crate::check) fn peel_this_cast(&self, cx: &FunctionCx, expr: &ast::Expr) -> ast::Expr {

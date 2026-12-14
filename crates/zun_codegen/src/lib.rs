@@ -141,11 +141,14 @@ pub struct BridgeConfig {
     /// `extern "C" zun_jit_call_interp(rid, args_ptr, argc, caller_sp, caller_fp) -> u64`
     /// (`caller_sp`/`caller_fp`: the calling compiled frame, published to the GC).
     pub call_interp: *const u8,
-    /// `extern "C" zun_jit_call_indirect(identity, environment, args_ptr, argc, caller_sp,
-    /// caller_fp) -> u64`:
+    /// `extern "C" zun_jit_call_indirect(identity, environment, args_ptr, argc,
+    /// expected_rid, caller_sp, caller_fp) -> u64`:
     /// dispatch a `CallIndirect` on a concrete function value, reconstructing a
     /// `FunctionHandle` from the two carrier words so a captured closure
-    /// environment reaches the callee.
+    /// environment reaches the callee. `expected_rid` is the call site's token
+    /// rid; the host asserts the handle names that method, the same
+    /// monomorphism check Tier 0 makes, because the argument count and kinds
+    /// were derived from the token while dispatch is on the handle.
     pub call_indirect: *const u8,
     /// `extern "C" zun_jit_call_virtual(static_rid, target_rid, args_ptr, argc, caller_sp,
     /// caller_fp) -> u64`: the cold path of a `callvirt` whose vtable slot holds no compiled

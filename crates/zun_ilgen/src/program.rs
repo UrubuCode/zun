@@ -153,7 +153,10 @@ pub fn lower(program: &hir::Program) -> Module {
             jitkind_byte(closure.return_ty),
             false,
         );
-        let offset = write_body_with_handlers(
+        // A closure body's local 0 is the capture environment: `param_count`
+        // counts it, and the flag tells every reader that the function value
+        // supplies it, so a call site pushes `param_count - 1` arguments.
+        let offset = write_closure_body_with_handlers(
             &mut module.code,
             closure.param_count + 1,
             local_kinds.len() as u16,

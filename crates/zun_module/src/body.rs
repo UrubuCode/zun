@@ -7,7 +7,8 @@
 //! offset  size  field
 //!      0     2  parameter count (u16, little-endian)
 //!      2     2  local slot count including parameters (u16, little-endian)
-//!      4     1  flags (bit 0: returns a value)
+//!      4     1  flags (bit 0: returns a value; bit 1: local 0 is the closure
+//!               environment)
 //!      5     1  return value-type code (opaque to this crate)
 //!      6     2  reserved (zero)
 //!      8     4  code length in bytes (u32, little-endian)
@@ -15,17 +16,41 @@
 //!      …     …  ZIL instruction bytes
 //! ```
 //!
-//! Parameters occupy the leading `param_count` local slots; a caller pushes
-//! exactly `param_count` arguments. The per-local and return **value-type
-//! codes** are opaque bytes here — the compiler and the typed JIT interpret
-//! them (as `zun_il::JitKind`) so the backend knows each slot's machine type
-//! without re-deriving it. This is the body's standing in for a signature.
+//! Parameters occupy the leading `param_count` local slots. The per-local and
+//! return **value-type codes** are opaque bytes here — the compiler and the
+//! typed JIT interpret them (as `zun_il::JitKind`) so the backend knows each
+//! slot's machine type without re-deriving it. This is the body's standing in
+//! for a signature.
+//!
+//! # Who pushes the arguments ([`MethodBody::closure_env`])
+//!
+//! For an ordinary method a caller pushes exactly `param_count` arguments. A
+//! **closure** method is different: its local 0 is the capture environment,
+//! which the *function value* carries, not the call site. `param_count`
+//! counts that slot (`zun_ilgen` writes `closure.param_count + 1`), so a call
+//! site pushes `param_count - 1` arguments and the handle supplies the rest.
+//!
+//! This is the same arrangement `callvirt` already uses for `this`: the
+//! receiver is a hidden leading parameter that the dispatched-on value
+//! provides. Making it a *flag* rather than a convention inferred from the
+//! method's name or table position is what lets the verifier — which sees only
+//! the module — compute the right stack height (see
+//! `crate::stack_effect::stack_effect`).
+//!
+//! Bit 1 is a previously unused bit of an existing byte, so a module written
+//! before the flag existed reads back `closure_env: false`, which is the
+//! correct answer for every method such a module could contain: nothing could
+//! emit a concrete-token `call.indirect` at a closure method, because the
+//! interpreter rejected that shape outright.
 
 use crate::ReadError;
 use zun_metadata::Token;
 
 const HEADER_LEN: usize = 12;
 const FLAG_RETURNS_VALUE: u8 = 0b0000_0001;
+/// Local 0 is the closure capture environment, supplied by the function value
+/// rather than pushed by the call site. See the module docs.
+const FLAG_CLOSURE_ENV: u8 = 0b0000_0010;
 const HANDLER_RECORD_LEN: usize = 24;
 
 /// The kind of transfer performed when a protected region is unwound.
@@ -63,6 +88,10 @@ pub struct MethodBody<'a> {
     pub returns_value: bool,
     /// Opaque value-type code of the return value.
     pub return_kind: u8,
+    /// Local 0 is the closure capture environment, which the function value
+    /// supplies; a call site pushes `param_count - 1` arguments. See the
+    /// module docs for why this is a flag and not a naming convention.
+    pub closure_env: bool,
     /// Opaque value-type code per local slot (`local_count` bytes).
     pub local_kinds: &'a [u8],
     /// Exception regions attached to this method body.
@@ -106,6 +135,62 @@ pub fn write_body_with_handlers(
     code: &[u8],
     handlers: &[ExceptionHandler],
 ) -> u32 {
+    write_body_full(
+        code_section,
+        param_count,
+        local_count,
+        returns_value,
+        return_kind,
+        local_kinds,
+        code,
+        handlers,
+        false,
+    )
+}
+
+/// Append a **closure** method body: local 0 is the capture environment, so a
+/// call site pushes `param_count - 1` arguments and the function value
+/// supplies the first. See the module docs.
+#[allow(clippy::too_many_arguments)] // mirrors the on-disk method-body header fields
+pub fn write_closure_body_with_handlers(
+    code_section: &mut Vec<u8>,
+    param_count: u16,
+    local_count: u16,
+    returns_value: bool,
+    return_kind: u8,
+    local_kinds: &[u8],
+    code: &[u8],
+    handlers: &[ExceptionHandler],
+) -> u32 {
+    assert!(
+        param_count >= 1,
+        "a closure body's local 0 is the environment, so param_count counts it"
+    );
+    write_body_full(
+        code_section,
+        param_count,
+        local_count,
+        returns_value,
+        return_kind,
+        local_kinds,
+        code,
+        handlers,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // mirrors the on-disk method-body header fields
+fn write_body_full(
+    code_section: &mut Vec<u8>,
+    param_count: u16,
+    local_count: u16,
+    returns_value: bool,
+    return_kind: u8,
+    local_kinds: &[u8],
+    code: &[u8],
+    handlers: &[ExceptionHandler],
+    closure_env: bool,
+) -> u32 {
     debug_assert_eq!(local_kinds.len(), local_count as usize);
     assert!(handlers.len() <= u16::MAX as usize);
     for handler in handlers {
@@ -120,7 +205,10 @@ pub fn write_body_with_handlers(
     let offset = code_section.len() as u32;
     code_section.extend_from_slice(&param_count.to_le_bytes());
     code_section.extend_from_slice(&local_count.to_le_bytes());
-    let flags = if returns_value { FLAG_RETURNS_VALUE } else { 0 };
+    let mut flags = if returns_value { FLAG_RETURNS_VALUE } else { 0 };
+    if closure_env {
+        flags |= FLAG_CLOSURE_ENV;
+    }
     code_section.push(flags);
     code_section.push(return_kind);
     code_section.extend_from_slice(&(handlers.len() as u16).to_le_bytes());
@@ -151,6 +239,7 @@ pub fn read_body(code_section: &[u8], offset: u32) -> Result<MethodBody<'_>, Rea
     let param_count = u16::from_le_bytes(header[..2].try_into().unwrap());
     let local_count = u16::from_le_bytes(header[2..4].try_into().unwrap());
     let returns_value = header[4] & FLAG_RETURNS_VALUE != 0;
+    let closure_env = header[4] & FLAG_CLOSURE_ENV != 0;
     let return_kind = header[5];
     let handler_count = u16::from_le_bytes(header[6..8].try_into().unwrap()) as usize;
     let code_len = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
@@ -211,6 +300,7 @@ pub fn read_body(code_section: &[u8], offset: u32) -> Result<MethodBody<'_>, Rea
         local_count,
         returns_value,
         return_kind,
+        closure_env,
         local_kinds,
         handlers,
         code,
@@ -240,6 +330,48 @@ mod tests {
         assert_eq!(b.local_count, 0);
         assert!(!b.returns_value);
         assert_eq!(b.code, &[0x63]);
+    }
+
+    /// The `closure_env` flag survives a write/read round trip, and an
+    /// ordinary body reads back `false`.
+    ///
+    /// The flag is what tells a reader that local 0 is supplied by the function
+    /// value rather than the call site, so losing it in the encoding would make
+    /// every concrete-token `call.indirect` at a closure method expect one
+    /// argument too many — a stack-height mismatch at verification, or a frame
+    /// built one slot out if verification let it through.
+    #[test]
+    fn the_closure_environment_flag_round_trips() {
+        let mut section = Vec::new();
+        // One user parameter plus the environment, so param_count is 2.
+        let closure =
+            write_closure_body_with_handlers(&mut section, 2, 2, true, 9, &[7, 9], &[0x63], &[]);
+        let plain = write_body(&mut section, 2, 2, true, 9, &[9, 9], &[0x63]);
+
+        let a = read_body(&section, closure).unwrap();
+        assert!(a.closure_env, "the flag must survive the round trip");
+        assert_eq!(a.param_count, 2);
+        assert!(a.returns_value, "the returns-value bit shares the byte");
+        assert_eq!(a.return_kind, 9);
+        assert_eq!(a.local_kinds, &[7, 9]);
+
+        let b = read_body(&section, plain).unwrap();
+        assert!(!b.closure_env, "an ordinary body carries no environment");
+        assert!(b.returns_value);
+    }
+
+    /// A body written before the flag existed reads back `closure_env: false`.
+    /// Bit 1 of the flags byte was previously always zero, so this is what
+    /// every already-built `.zm` module — and every cached prelude — answers,
+    /// which is the correct answer for anything such a module can contain.
+    #[test]
+    fn an_old_body_without_the_flag_reads_as_not_a_closure() {
+        let mut section = Vec::new();
+        let offset = write_body(&mut section, 1, 1, true, 9, &[9], &[0x63]);
+        // Byte 4 is the flags byte; assert the bit really is clear on disk
+        // rather than only that the reader says so.
+        assert_eq!(section[offset as usize + 4] & 0b0000_0010, 0);
+        assert!(!read_body(&section, offset).unwrap().closure_env);
     }
 
     #[test]

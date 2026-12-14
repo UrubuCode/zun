@@ -417,7 +417,15 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // cache would keep serving the previous (still valid, less informative) module.
 // Version 5: a typed-array element read is `any` (`<kind>ArrayGetAny`) until a numeric
 // consumer narrows it, so the prelude's bytes change with the compiler alone.
-const PRELUDE_CACHE_VERSION: u16 = 5;
+// Version 6: a closure method body sets `MethodBody::closure_env` (bit 1 of the body
+// header's flags byte), which says that local 0 is the capture environment and so that
+// a concrete-token `call.indirect` pops `param_count - 1` arguments. A version-5 cache
+// has the bit clear on every closure body. That cache would still *run* correctly today
+// -- nothing emits a concrete token at a closure method, so the flag is never consulted
+// -- but it would be wrong the moment one does, and the arity it implies is one operand
+// out. Rejecting it now is cheaper than a stale prelude that verifies and dispatches a
+// frame one slot off.
+const PRELUDE_CACHE_VERSION: u16 = 6;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {

@@ -194,6 +194,30 @@ impl Ty {
 }
 
 /// Index of a function within the checked program.
+///
+/// A `FuncIndex` denotes one of three things, and **which one is not decidable
+/// by comparing it against the sentinels**:
+///
+/// * a plain index into [`Program::functions`] — [`as_plain_function`],
+/// * an index into [`Program::closures`], offset by [`CLOSURE_FUNC_BASE`] —
+///   [`as_closure_function`],
+/// * one of the three dynamic sentinels below.
+///
+/// Read that list as a warning. `Program::functions` and `Program::closures`
+/// are separate vectors with separate numbering, and so are the tables keyed by
+/// them (`Checker::signatures`, `receiver_funcs`, `by_name`, `deleted_fn_meta`,
+/// `methods_by_class`). A closure index used as a `functions` index is an
+/// out-of-bounds panic at best; where the consumer uses `.get()` it is a
+/// *silently wrong answer* — the wrong `.name`, the wrong arity, or the wrong
+/// call target.
+///
+/// Nothing stops that mistake by type, because the tag is a numeric offset and
+/// `CLOSURE_FUNC_BASE` is far **below** `DYNAMIC_REDUCER`: a closure index
+/// passes `func < DYNAMIC_FUNCTION` and `!matches!(func, DYNAMIC_*)` as though
+/// it were a concrete `functions` index. The protection is therefore
+/// procedural: go through the accessors here, `Checker::signature_of`, and
+/// `zun_ilgen`'s `method_rid`, and never re-derive "is this concrete?" from an
+/// ordering comparison.
 pub type FuncIndex = u32;
 /// Sentinel function index for the generic unary `Function` callback type.
 pub const DYNAMIC_FUNCTION: FuncIndex = u32::MAX;
@@ -201,6 +225,52 @@ pub const DYNAMIC_FUNCTION: FuncIndex = u32::MAX;
 pub const DYNAMIC_PREDICATE: FuncIndex = u32::MAX - 1;
 /// Sentinel function index for the generic binary reducer callback type.
 pub const DYNAMIC_REDUCER: FuncIndex = u32::MAX - 2;
+/// Offset distinguishing a [`Program::closures`] index from a
+/// [`Program::functions`] index inside a [`FuncIndex`]. See the type's docs:
+/// this is below the sentinels on purpose only because there is nowhere above
+/// them to put it, and the ordering comparisons that would misread it have been
+/// replaced by the accessors.
+pub const CLOSURE_FUNC_BASE: FuncIndex = 0x4000_0000;
+
+/// The largest number of entries either function vector may hold before the two
+/// tagged ranges would meet. Both are per-module, so this is unreachable in
+/// practice; the constructors assert it rather than wrap silently.
+pub const MAX_FUNCS_PER_SPACE: u32 = CLOSURE_FUNC_BASE;
+
+/// Tag a [`Program::closures`] index as a [`FuncIndex`].
+pub fn closure_func_index(closure: u32) -> FuncIndex {
+    assert!(
+        closure < MAX_FUNCS_PER_SPACE,
+        "closure index {closure} does not fit the tagged FuncIndex range"
+    );
+    CLOSURE_FUNC_BASE + closure
+}
+
+/// The [`Program::closures`] index this `FuncIndex` denotes, if it denotes one.
+pub fn as_closure_function(func: FuncIndex) -> Option<u32> {
+    if is_dynamic_sentinel(func) || func < CLOSURE_FUNC_BASE {
+        return None;
+    }
+    Some(func - CLOSURE_FUNC_BASE)
+}
+
+/// The [`Program::functions`] index this `FuncIndex` denotes, if it denotes
+/// one. This is the **positive** test for "a plain function index": prefer it
+/// to any `func < DYNAMIC_*` comparison, which a closure index passes.
+pub fn as_plain_function(func: FuncIndex) -> Option<u32> {
+    if is_dynamic_sentinel(func) || func >= CLOSURE_FUNC_BASE {
+        return None;
+    }
+    Some(func)
+}
+
+/// Whether this is one of the three erased dynamic-callback sentinels.
+pub fn is_dynamic_sentinel(func: FuncIndex) -> bool {
+    matches!(
+        func,
+        DYNAMIC_FUNCTION | DYNAMIC_PREDICATE | DYNAMIC_REDUCER
+    )
+}
 /// A local variable slot within one function (params occupy the first slots).
 pub type LocalSlot = u16;
 

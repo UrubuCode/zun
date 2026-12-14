@@ -156,6 +156,10 @@ impl Checker<'_> {
                 });
             }
             if let Ty::Function(func) = function_ty {
+                // Normalised where it leaves the type: a closure index has no
+                // signature to read and must not be taken for a `functions`
+                // index (see `Checker::callable_func_index`).
+                let func = self.callable_func_index(func);
                 return Some(self.call_function_value(
                     cx,
                     callee_proto,

@@ -2,13 +2,36 @@ use super::*;
 use crate::function::capture_name;
 
 impl<'a, 'b> FnLowerer<'a, 'b> {
+    /// The MethodDef **rid** a `hir::FuncIndex` names, across both function
+    /// index spaces.
+    ///
+    /// This is the only place the mapping is written. `zun_ilgen::program` lays
+    /// the MethodDef table out as `functions` followed by `closures`, so a
+    /// plain index is `index + 1` while a closure index is
+    /// `closure_method_base + closure + 1`. Deriving one from the other by hand
+    /// — `*func + 1` at a call site and `closure_method_base + function + 1` at
+    /// a `MakeClosure` — is how a concrete type would resolve to the *wrong
+    /// method*, silently, since both produce a rid that exists.
+    ///
+    /// Panics on a dynamic sentinel: those have no method and the caller must
+    /// emit a null token instead.
+    pub(crate) fn method_rid(&self, func: hir::FuncIndex) -> u32 {
+        if let Some(plain) = hir::as_plain_function(func) {
+            return plain + 1;
+        }
+        if let Some(closure) = hir::as_closure_function(func) {
+            return self.closure_method_base + closure + 1;
+        }
+        panic!("a dynamic sentinel FuncIndex ({func}) names no method");
+    }
+
     /// Push the enclosing closure itself as a closure value.
     pub(super) fn lower_self_closure(&mut self) {
         let function = self.self_closure.expect("SelfClosure outside a closure");
         self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(0)));
         let token = Token::new(
             TableKind::MethodDef,
-            self.closure_method_base + function + 1,
+            self.method_rid(hir::closure_func_index(function)),
         );
         self.emit(Instruction::new(Opcode::MakeClosure, Operand::Token(token)));
     }
@@ -62,7 +85,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
         }
         let token = Token::new(
             TableKind::MethodDef,
-            self.closure_method_base + *function + 1,
+            self.method_rid(hir::closure_func_index(*function)),
         );
         self.emit(Instruction::new(Opcode::MakeClosure, Operand::Token(token)));
     }

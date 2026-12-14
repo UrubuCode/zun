@@ -39,6 +39,27 @@
 //!
 //! A `Function` local is the one sink that was *made* to carry it, because that
 //! is the shape real code has: `const add = v => v + n;` then `add(i)` in a loop.
+//!
+//! # Reaching this from a `CallIndirect`
+//!
+//! The lowering above was unreachable from TypeScript when it landed, and the
+//! blocker was *not* in this crate. A closure call needs a concrete MethodDef
+//! token to be eligible (`eligible::function_value_call_ok` requires
+//! `rid != 0`), and that shape did not exist: Tier 0 faulted with `BadToken` on
+//! any concrete token whose handle carried an environment, and the arity of
+//! such a call was defined four different ways across the tree. Both are now
+//! settled — see `MethodBody::closure_env` and the arity table in
+//! `zun_module::stack_effect` — and `op_call_indirect` skips the environment
+//! slot when reading the token's parameter kinds.
+//!
+//! What is still missing is sema: it types every closure as
+//! `DYNAMIC_FUNCTION`, so the token at a closure call site is still rid 0 and
+//! this path is still only reached by hand-built modules and by the tests that
+//! build them. Giving a provably non-escaping closure a concrete
+//! `Ty::Function(index)` is the next stage. The note at the end of the previous
+//! list — that ilgen "erases the type to `DYNAMIC_FUNCTION` anyway" across a
+//! method boundary — is what that stage has to stop doing, and only for a
+//! closure it can prove does not escape.
 
 use super::*;
 

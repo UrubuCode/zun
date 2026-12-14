@@ -326,6 +326,18 @@ fn an_inline_initialised_literal_is_refused_for_init_dynamic_as_well() {
 ///
 /// This fixture is here so that the day sema stops erasing, it fails and is
 /// turned into a `compiles`.
+///
+/// **Still `refused`, deliberately, and this is not a regression.** The stage
+/// that made the concrete shape *legal* landed first and on purpose: a
+/// concrete-token `call.indirect` at a closure method is now a shape the IL
+/// defines (`MethodBody::closure_env`, the arity table in
+/// `zun_module::stack_effect`), Tier 0 executes it instead of faulting with
+/// `BadToken`, and the bridge asserts the same monomorphism Tier 0 does. What
+/// is still missing is the one thing this fixture observes: sema does not yet
+/// *emit* a concrete type for a non-escaping closure, so the token here is
+/// still rid 0 and eligibility still refuses it. Promoting this to `compiles`
+/// is the escape-analysis stage, which was split off so that a wrong shape
+/// would be found before an escape analysis sat on top of it.
 #[test]
 fn a_captured_arrow_is_still_refused_for_its_dynamic_indirect_call() {
     let src = "function run(n: number, rounds: number): number {\n\

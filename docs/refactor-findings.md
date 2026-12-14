@@ -1652,3 +1652,182 @@ Conversely, the brief for this stage named
 known pre-existing failure, and it does **not** fail here: `cargo test --release
 -j 8 -p zun_interp --lib` reports 370 passed, 0 failed, both before and after.
 That failure appears to be specific to the Windows debug build.
+
+## A concrete function type for a non-escaping closure needs the IL to *define* the shape first (measured 2026-12-14, HEAD 04a87523)
+
+The stage brief for "a closure that does not escape gets a concrete function
+type" scoped the work as a `zun_sema` change: stop typing every closure
+expression as `Ty::Function(hir::DYNAMIC_FUNCTION)` at
+`crates/zun_sema/src/closures.rs:411`, and the `MakeClosure` lowering added by
+`04a87523` becomes reachable. The measurement that motivated it is real and
+reproduced exactly on the build machine (release CLI, `.zm` pre-built so no
+compile time is counted, 2 000 000 iterations):
+
+```text
+const add = (v: number): number => v + n;  in a loop   2452 / 2452 / 2504 ms
+the same arithmetic inlined by hand (the floor)              43 / 43 / 44 ms
+const add = addTop;  (a *top-level* function value)      425 / 430 / 423 ms
+```
+
+```text
+[jit] loop run@0x002c stays interpreted: dynamic indirect call or call
+      returning a function: CallIndirect at 0x0042
+```
+
+So the prize is about 5.8x on this workload (2452 -> 425 ms is what the already
+working environment-less concrete path achieves for the same loop shape), and
+the diagnosis of *why* is correct. What is wrong is the claim that sema is the
+only thing in the way. **`call.indirect <concrete MethodDef of a closure
+method>` is not a shape the IL defines today**, in three independent ways.
+
+### 1. Tier 0 rejects it outright
+
+`crates/zun_interp/src/lib.rs:1774`:
+
+```rust
+if !dynamic
+    && (handle.environment().is_some() || handle.method_rid() != token.rid())
+{
+    return Err(RunError::BadToken);
+}
+```
+
+A concrete token on an environment-carrying handle is `BadToken` — an engine
+fault, not a catchable throw. `MakeClosure` (`lib.rs:752-779`) *always* sets an
+environment: the opcode pops an Object and passes `Some(addr)` unconditionally,
+so not even a capture-free closure escapes this guard. A sema-only change
+therefore does not make the loop faster, it makes Tier 0 abort — and Tier 0 is
+the always-correct reference. The rid-equality half of the guard is exactly the
+monomorphism assertion the change wants; the `environment().is_some()` half is
+what must go, and that is an interpreter change, not a sema one.
+
+### 2. Three mutually inconsistent arity conventions
+
+A closure method's `param_count` counts the hidden environment as local 0. Who
+is expected to supply it differs by crate:
+
+| site | operands expected for a 1-arg arrow |
+|---|---|
+| `crates/zun_module/src/stack_effect.rs:62` (`param_count + 1`) | 3: handle, env, arg |
+| `crates/zun_interp/src/lib.rs:1494` (`param_count`) | 3: handle, env, arg |
+| `crates/zun_codegen/src/translate/calls.rs:357` (`param_count`) | 3: handle, env, arg |
+| `crates/zun_vm/src/jit_bridge.rs:166` (`param_count - env_offset`) | 2: handle, arg |
+
+`stack_effect.rs` lives in a **format crate** and is what the verifier's
+height check reads, so the first row is not an implementation detail: it is the
+IL's statement about the instruction. Emitting the shape with the handle
+supplying local 0 (the natural convention, and the one `callvirt` already uses
+for `this`) means changing `zun_module::stack_effect`, the interpreter arity
+read, the Tier 1 arity read, and the pinned expectation at
+`crates/zun_verify/tests/opcode_coverage.rs:179` (`CallIndirect => Some((2, 1))`)
+together. Today the inconsistency is invisible only because no front end can
+produce the shape.
+
+### 3. The index space is worse than "two spaces"
+
+The brief flagged that `lower_closure` tokenises `closure_method_base + function
++ 1` while `lower_indirect_call` tokenises `*func + 1`. That is true and it is
+the smaller half. The real hazard is that **any tagging scheme below
+`u32::MAX - 2` is invisible to every existing test**: `1 << 31` is less than
+`DYNAMIC_REDUCER`, so a high-bit closure index passes
+`matches!(func, DYNAMIC_*)` and `func < hir::DYNAMIC_FUNCTION` as a *concrete
+`functions` index* and is then used to index tables it has no entry in. There is
+no compile error at any of these; the failure is a panic at best and a silently
+wrong answer at worst:
+
+- `crates/zun_ilgen/src/helpers.rs:15` — `is_concrete_function` is
+  `index < hir::DYNAMIC_REDUCER`, and `helpers.rs:54` uses it to stamp a local
+  as `JitKind::Function`, i.e. a bare one-word method rid. That is precisely the
+  claim `04a87523` established must never be made for an environment-carrying
+  closure. **The single most dangerous ordering test in the tree.**
+- `Checker::signatures` has **no closure entries at all** — it is grown only for
+  AST functions and class members (`check/signatures.rs:122,327,395`). There is
+  no table parallel to `Program::closures` holding a `Signature`. The concrete
+  path in `call_function_value`
+  (`check/expr/call_indirect.rs:221,235,238`) reads `self.signatures[func as
+  usize]` and has nothing to read; `optional_count` and `default_count` have no
+  `ClosureFunction` equivalent to synthesize from.
+- Silently-wrong folds rather than panics: `check/expr/field.rs:883,916,923`
+  folds `.name` and `.length` off `self.signatures[func]`, and
+  `check/builtins/object.rs:611` keys `deleted_fn_meta` by the same space.
+- `crates/zun_sema/src/class_layout.rs:197` — `is_assignable` special-cases only
+  a `DYNAMIC_*` *target*, so a concrete-closure-typed slot would reject every
+  other function value, and two syntactically distinct closures would be
+  mutually unassignable.
+- About a dozen `== Ty::Function(hir::DYNAMIC_FUNCTION)` equality tests
+  (`check/expr/assign.rs:47`, `check/helpers.rs:315`,
+  `check/expr/mcall_managed.rs:171,213,328,334,346,372,377`,
+  `mcall_arrays.rs:505,955`, `new_realm.rs:208`, `hir.rs:192`) stop matching for
+  a concretely-typed closure, skipping the "treat as a dynamic callback" branch.
+- `crates/zun_ilgen/src/expr/call.rs:161` (`lower_indirect_call_rest`)
+  tokenises `*func + 1` with **no sentinel test at all**.
+
+### What the stage actually is
+
+Not a sema pass with a prove-or-bail escape analysis bolted on, but, in order:
+
+1. Define the shape: the handle supplies local 0. One change across
+   `zun_module::stack_effect`, `zun_interp`, `zun_codegen::translate::calls` and
+   the `opcode_coverage` expectation, with verifier fixtures for the new arity.
+2. Relax the Tier 0 guard to rid-equality only, and give the bridge the same
+   rid-equality assertion (`jit_bridge.rs:156` dispatches on
+   `handle.method_rid()` while the JIT derived arity from the *token*, with only
+   a word-count check as backstop).
+3. Make the closure index space explicit rather than tagged: a
+   `fn signature_of(&self, func) -> Option<&Signature>` in sema and a
+   `fn method_rid(&self, func) -> u32` in ilgen, and turn
+   `is_concrete_function` into a positive test for "a plain `functions` index".
+   A tag below `u32::MAX - 2` must not be used.
+4. Only then the escape analysis in sema.
+
+Steps 1-3 are the stage; step 4 is cheap once the shape exists. Tier 1 needs no
+new code — `fn_envs` + `emit_bridged_indirect_dispatch` +
+`bridge_call_indirect` already carry the environment, which is what `04a87523`
+built.
+
+Steps 1-3 were then done in this stage, after reporting; step 4 was deliberately
+split off so a wrong shape would be found before an escape analysis sat on top
+of it.
+
+### What steps 1-3 left behind
+
+**Still owed, and the whole point of the next stage:** nothing in sema emits a
+concrete closure type, so `a_captured_arrow_is_still_refused_for_its_dynamic_indirect_call`
+stays `refused` and the 2452 ms captured-arrow loop is unchanged. The shape is
+legal, executable on both tiers and verified; it is simply not produced. That is
+not a regression and the fixture now says so in its own comment.
+
+**No closure `Signature` table.** `Checker::signatures` is parallel to
+`Program::functions` only, so `Checker::signature_of` returns `None` for a
+closure index and `callable_func_index` erases such an index back to
+`DYNAMIC_FUNCTION`. That is the conservative answer and it is unreachable today,
+but the escape-analysis stage must build the table (synthesising from
+`ClosureFunction`: `locals[..param_count]`, `return_ty`, `rest_param`;
+`optional_count` and `default_count` have no closure equivalent) before a
+concrete closure type can survive `call_function_value`.
+
+**`receiver_funcs`, `by_name`, `methods_by_class` and `deleted_fn_meta` are
+still keyed by the `functions` index space.** Only `deleted_fn_meta` was given
+the positive test (`has_plain_signature`); the others are reached only by
+name/vtable resolution today. If a closure index ever reaches them they collide
+silently with an unrelated function's key.
+
+**A closure with a rest parameter is untested in the concrete shape.**
+`zun_interp`'s `pack_rest_call_args` runs only `if counted || dynamic`, and
+`zun_ilgen::program` deliberately does not set the rest flag on a closure's blob
+(its rest-ness is the `@rest>` name marker). A concrete token at a rest closure
+would therefore not pack. Nothing emits that combination; the escape analysis
+must bail on a rest closure, or this must be fixed first.
+
+**Direct-call token sites in `zun_ilgen::expr::call` still spell `*func + 1`
+by hand** (`lower_call`, the method/static call family, `lower_function_ref`,
+and the generator rid pushed as a bare `Imm32`). Those are reached only from
+name/vtable resolution, never from a `Ty::Function`, so they cannot see a
+closure index — but they are a second copy of the mapping that `method_rid`
+now owns, and the next person adding an index space will have to find them.
+
+**`crates/zun_verify/tests/opcode_coverage.rs`'s `resolver` cannot answer the
+concrete shapes** because it sees no module. Its `CallIndirect => Some((2, 1))`
+is now documented as the dynamic shape, with a pointer to where the concrete
+and closure arities are covered, rather than being a silently partial mirror of
+`resolve_call_effect`.

@@ -176,6 +176,14 @@ fn resolver(opcode: Opcode, operand: &Operand) -> Option<(u8, u8)> {
     match opcode {
         Opcode::NewObj => Some((0, 1)),
         Opcode::Call | Opcode::CallVirt | Opcode::CallBuiltin => Some((1, 1)),
+        // The *dynamic* (rid 0) shape: callee handle + one argument. This
+        // resolver is a hand-written stand-in that sees no module, so it cannot
+        // answer the two concrete shapes, which depend on the callee's body:
+        // `param_count + 1` for an ordinary method and `param_count` for a
+        // closure method, whose local 0 is the environment the function value
+        // supplies rather than the call site. Those live with the real resolver
+        // in `zun_module::stack_effect` and are covered by its tests and by
+        // `zun_verify::tests`'s closure-arity fixtures.
         Opcode::CallIndirect => Some((2, 1)),
         Opcode::CallRestArray => Some((1, 1)),
         Opcode::CallVirtRestArray => Some((2, 1)),

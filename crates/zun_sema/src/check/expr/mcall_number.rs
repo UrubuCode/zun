@@ -20,6 +20,10 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<hir::Expr, hir::Expr> {
         if let Ty::Function(func) = receiver.ty {
+            // Normalised where it leaves the type (`callable_func_index`):
+            // `.call`/`.apply`/`.bind` read the signature, which a closure
+            // index does not have.
+            let func = self.callable_func_index(func);
             return Ok(self.lower_function_reflective_call(
                 cx,
                 receiver,
