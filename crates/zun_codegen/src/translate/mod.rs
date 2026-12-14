@@ -14,9 +14,11 @@ mod builtin_bridge;
 mod builtins;
 pub(crate) mod builtins_table;
 mod calls;
+mod closures;
 mod deopt;
 mod dynamic;
 mod exceptions;
+mod host_helper;
 mod layout;
 mod objects;
 mod strings;
@@ -207,12 +209,23 @@ pub fn translate_body(
     // in `any_vars` (`obj` is the only one a collection must see).
     let mut vars = Vec::with_capacity(local_kinds.len());
     let mut any_vars: Vec<Option<(Variable, Variable)>> = Vec::with_capacity(local_kinds.len());
+    let mut fn_env_vars: Vec<Option<Variable>> = Vec::with_capacity(local_kinds.len());
     for &k in &local_kinds {
         let var = builder.declare_var(clif_ty(k));
         if matches!(k, JitKind::Object | JitKind::Array) {
             builder.declare_var_needs_stack_map(var);
         }
         vars.push(var);
+        // A `Function` local gets a second variable for its closure environment:
+        // a managed reference, so the collector must see it (`Translator::fn_envs`
+        // explains why the environment rides beside the one-word rid).
+        if k == JitKind::Function {
+            let env = builder.declare_var(types::I64);
+            builder.declare_var_needs_stack_map(env);
+            fn_env_vars.push(Some(env));
+        } else {
+            fn_env_vars.push(None);
+        }
         if k == JitKind::Other {
             let bits = builder.declare_var(types::I64);
             let obj = builder.declare_var(types::I64);
@@ -252,6 +265,15 @@ pub fn translate_body(
             if matches!(kind, JitKind::Object | JitKind::Array) {
                 builder.declare_value_needs_stack_map(p);
             }
+            if let Some(env) = fn_env_vars[i] {
+                // A function value crosses a call boundary as one word, so an
+                // incoming `Function` parameter has no environment. Eligibility
+                // refuses a function-typed parameter outright; an OSR entry,
+                // which receives every local as a parameter, is refused in
+                // `op_make_closure` for the same reason.
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.def_var(env, zero);
+            }
             param_value += 1;
         }
     }
@@ -270,6 +292,10 @@ pub fn translate_body(
         }
         let z = typed_zero(&mut builder, local_kinds[i]);
         builder.def_var(vars[i], z);
+        if let Some(env) = fn_env_vars[i] {
+            let zero = builder.ins().iconst(types::I64, 0);
+            builder.def_var(env, zero);
+        }
     }
     let osr_exit = match (&region, osr_exit_block) {
         (Some(r), Some(block)) => {
@@ -302,6 +328,15 @@ pub fn translate_body(
         builder,
         vars,
         any_vars,
+        fn_env_vars,
+        fn_envs: HashMap::new(),
+        // Whether this body can put a non-zero environment into a `Function`
+        // slot at all. In a body with no `mkclosure` every environment is the
+        // constant 0, so nothing is recorded and nothing is refused: the
+        // no-closure `ldftn`/`call.indirect` shape keeps the eligibility it had,
+        // including across a block edge, which `thread_edge` would otherwise
+        // refuse for every `Function` local.
+        body_has_closure: instrs.iter().any(|i| i.opcode == Opcode::MakeClosure),
         imports: HashMap::new(),
         func_refs: HashMap::new(),
         vtable_sigs: HashMap::new(),
@@ -550,6 +585,21 @@ pub(crate) struct Translator<'a> {
     pub(crate) vtable_sigs: HashMap<u32, cranelift_codegen::ir::SigRef>,
     /// `bits` and `obj` of every `any` stack entry, keyed by its (fresh) tag value.
     pub(crate) any_parts: HashMap<Value, (Value, Value)>,
+    /// For a `Function` local that may hold a closure, the variable carrying its
+    /// environment address (the method rid is in `vars`). See `fn_envs`.
+    pub(crate) fn_env_vars: Vec<Option<Variable>>,
+    /// The closure environment of a `Function` stack entry, keyed by the entry's
+    /// rid value. A function value is carried as one word — its method rid — and
+    /// that cannot hold an environment, which is why `MakeClosure` pinned every
+    /// method containing a closure to Tier 0. The environment rides beside the
+    /// stack entry in this side table, exactly as an `any`'s `bits`/`obj` ride
+    /// in `any_parts`, so no `JitKind::Function` ABI anywhere else has to widen.
+    /// Absent means environment 0 (a plain top-level function).
+    pub(crate) fn_envs: HashMap<Value, Value>,
+    /// Whether the body contains `mkclosure`, i.e. whether a `Function` slot
+    /// here can hold anything but the constant-0 environment. See the comment
+    /// where it is set.
+    pub(crate) body_has_closure: bool,
     /// Stack entries known to be a literal `null` / `undefined`.
     pub(crate) any_consts: HashMap<Value, AnyConst>,
     /// Stack entries that are a just-boxed number or bool, with the typed original.
@@ -655,6 +705,15 @@ impl Translator<'_> {
         for (&slot, &wanted) in stack.iter().zip(&signature) {
             let (value, kind) = slot;
             if kind == wanted && kind != JitKind::Other {
+                // A block parameter is one word, which a closure's environment
+                // does not fit beside its rid (see `Translator::fn_envs`). A
+                // plain function value (no recorded environment) crosses as it
+                // always has.
+                if kind == JitKind::Function && self.fn_envs.contains_key(&value) {
+                    self.osr_error =
+                        Some("a closure value cannot cross a block edge in one word".into());
+                    return Vec::new();
+                }
                 args.push(BlockArg::from(value));
                 continue;
             }
@@ -804,6 +863,14 @@ impl Translator<'_> {
                     } else {
                         let v = self.builder.use_var(self.vars[slot]);
                         self.known_classes.loaded(slot, v);
+                        // A `Function` local's closure environment comes back
+                        // with it (see `Translator::fn_envs`).
+                        if self.body_has_closure {
+                            if let Some(env) = self.fn_env_vars[slot] {
+                                let env = self.builder.use_var(env);
+                                self.fn_envs.insert(v, env);
+                            }
+                        }
                         stack.push((v, self.local_kinds[slot]));
                     }
                 }
@@ -826,6 +893,13 @@ impl Translator<'_> {
                         }
                         self.known_classes.stored(slot, v);
                         self.builder.def_var(self.vars[slot], v);
+                        // Store the closure environment with the rid, so a later
+                        // `LoadLocal` of this slot can call the closure rather
+                        // than the bare method (see `Translator::fn_envs`).
+                        if let Some(env_var) = self.fn_env_vars[slot] {
+                            let env = self.fn_env_of(v);
+                            self.builder.def_var(env_var, env);
+                        }
                     }
                 }
                 Opcode::Pop => {
@@ -1281,6 +1355,7 @@ impl Translator<'_> {
                     let value = self.builder.ins().iconst(types::I64, rid as i64);
                     stack.push((value, JitKind::Function));
                 }
+                Opcode::MakeClosure => self.op_make_closure(instr, &mut stack)?,
                 Opcode::LoadDynamic | Opcode::StoreDynamic => self.op_dynamic_access(
                     instr,
                     i,
@@ -1297,7 +1372,23 @@ impl Translator<'_> {
                     offset_of_index,
                     index_of_offset,
                 )?,
-                other => return Err(format!("opcode {other:?} not supported by the typed JIT")),
+                // The default arm: an opcode the generator does not open-code,
+                // but which the master table names a host helper for, is one
+                // call into the runtime (see `translate/host_helper.rs`). The
+                // CLR's answer to the same problem — a method is never refused
+                // for want of an inline lowering.
+                other => match other.host_helper() {
+                    Some(helper) => self.op_host_helper(
+                        instr,
+                        helper,
+                        i,
+                        &mut stack,
+                        &mut block_sigs,
+                        offset_of_index,
+                        index_of_offset,
+                    )?,
+                    None => return Err(format!("opcode {other:?} not supported by the typed JIT")),
+                },
             }
         }
 

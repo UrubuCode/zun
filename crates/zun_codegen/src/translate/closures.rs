@@ -1,0 +1,102 @@
+//! `mkclosure`: build a closure value from a managed environment and a method
+//! token.
+//!
+//! Tier 0's arm (`zun_interp/src/lib.rs`, `Opcode::MakeClosure`) validates the
+//! token's rid against `method_defs`, pops an `Object` environment and pushes
+//! `Value::Function(FunctionHandle::new(rid, Some(env)))`. It allocates nothing,
+//! throws nothing and calls into no runtime, so — unlike `new.dynamic` beside it
+//! — there is no host helper to extract and no safepoint to publish: the whole
+//! semantic is "pair this rid with this address". The rid is checked here at
+//! *compile* time, against the same `method_defs` table, which is strictly
+//! stronger than Tier 0's per-execution check.
+//!
+//! What actually pinned every closure-bearing method to Tier 0 was therefore not
+//! a missing helper but the **representation**: a `JitKind::Function` operand is
+//! one machine word holding the method rid, and one word cannot also hold the
+//! environment. `Translator::fn_envs` carries the environment beside the stack
+//! entry, the way an `any`'s `bits`/`obj` ride beside its tag in `any_parts`,
+//! which leaves every other `JitKind::Function` ABI (the shim, the deopt
+//! encoding, call arguments) exactly as it was.
+//!
+//! The consumer was already in place: `emit_bridged_indirect_dispatch` has taken
+//! `(identity, environment)` since the dispatch half landed (commit `334cadd7`)
+//! and passed a constant 0 for want of a producer. This is the producer.
+//!
+//! ## Where an environment may not go
+//!
+//! A one-word sink would silently drop it, so each is refused and the method
+//! stays on Tier 0 (the always-correct fallback):
+//!
+//! - a block edge — `thread_edge` refuses a `Function` stack entry that carries
+//!   an environment, because a block parameter is one word;
+//! - an OSR entry — every local arrives as a single parameter word, so an
+//!   environment made inside the region could not be re-entered;
+//! - `box.any`, the deopt encoding and a bridged builtin argument already
+//!   refused every `Function` value before this change, and still do;
+//! - a function-typed parameter, and a call returning a function, stay refused
+//!   by `eligible.rs` — those cross a method boundary, where ilgen erases the
+//!   type to `DYNAMIC_FUNCTION` anyway.
+//!
+//! A `Function` local is the one sink that was *made* to carry it, because that
+//! is the shape real code has: `const add = v => v + n;` then `add(i)` in a loop.
+
+use super::*;
+
+impl Translator<'_> {
+    /// The closure environment of a `Function` stack entry: the recorded one, or
+    /// a constant 0 for a plain function value with no environment.
+    pub(crate) fn fn_env_of(&mut self, value: Value) -> Value {
+        match self.fn_envs.get(&value) {
+            Some(&env) => env,
+            None => self.builder.ins().iconst(types::I64, 0),
+        }
+    }
+
+    pub(crate) fn op_make_closure(
+        &mut self,
+        instr: &zun_il::Instruction,
+        stack: &mut Vec<Slot>,
+    ) -> Result<(), String> {
+        let rid = match instr.operand {
+            Operand::Token(token) => token.rid(),
+            _ => return Err("mkclosure operand".into()),
+        };
+        // Tier 0 faults `BadToken` on a rid that names no method; checking it
+        // here keeps the two tiers' accepted programs identical, and a rejected
+        // method simply runs on Tier 0, which raises that fault.
+        if rid == 0
+            || self
+                .zm
+                .tables
+                .method_defs
+                .get((rid as usize).wrapping_sub(1))
+                .is_none()
+        {
+            return Err("mkclosure names no method".into());
+        }
+        // An OSR entry re-enters with every local as one parameter word, which
+        // cannot carry an environment created inside the region; the enclosing
+        // method still compiles whole, which is what the measurement needs.
+        if self.osr_pinned.is_some() || self.osr_exit.is_some() {
+            return Err("mkclosure inside an OSR region has no re-entry encoding".into());
+        }
+        let (environment, kind) = stack.pop().ok_or("stack underflow at mkclosure")?;
+        if kind != JitKind::Object {
+            return Err(format!("mkclosure expects an Object environment, found {kind:?}"));
+        }
+        // The environment is a managed reference the frame now holds until the
+        // closure is called, across any number of safepoints: a stack-map value,
+        // or a collection leaves the closure pointing at a stale address.
+        self.builder.declare_value_needs_stack_map(environment);
+
+        // The rid word. `iconst` is not deduplicated while the function is being
+        // built (the e-graph runs later, over code this side table no longer
+        // keys into), so two `mkclosure` of the same method still get distinct
+        // SSA values and therefore distinct environments. `any.rs::fresh_tag`
+        // relies on the same property.
+        let value = self.builder.ins().iconst(types::I64, i64::from(rid));
+        self.fn_envs.insert(value, environment);
+        stack.push((value, JitKind::Function));
+        Ok(())
+    }
+}

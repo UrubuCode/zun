@@ -479,6 +479,112 @@ impl Opcode {
     pub const fn allows_null_token(self) -> bool {
         matches!(self, Opcode::CallIndirect | Opcode::CallIndirectRest)
     }
+
+    /// The host helper Tier 1 calls to execute this opcode, when it has one.
+    ///
+    /// This is the ZIL answer to the CLR's `inc/jithelpers.h`: one table saying
+    /// which runtime entry point implements an opcode the code generator does
+    /// not open-code. Before it, an opcode with no inline lowering was simply
+    /// absent from `zun_codegen`'s allowlist and **pinned the whole method to
+    /// Tier 0** — 21 of the 102 opcodes did. The CLR instead compiles every
+    /// method and calls a helper for whatever it does not open-code
+    /// (`vm/tieredcompilation.cpp:44-49`: back out of the *optimization*, not
+    /// out of the execution engine).
+    ///
+    /// It lives beside the master table, like [`Opcode::token_tables`], so that
+    /// the fact is written once and read by the importer and by eligibility;
+    /// `host_helper_agrees_with_the_row` pins it to the row's stack effect.
+    pub const fn host_helper(self) -> Option<HostHelper> {
+        match self {
+            // `new.dynamic` has a working helper (`zun_jit_new_dynamic`, which
+            // calls `heap.alloc_dynamic()`, the body of Tier 0's own arm) and is
+            // deliberately **not** given a row, because enabling it was measured
+            // to make the workload it unpins 2.65x slower.
+            //
+            // Release build, 2 000 000 iterations of
+            // `const o = {}; o.x = i; total = total + o.x;` in a hot loop:
+            // 2612-2635 ms refused (`[jit] ... stays interpreted: opcode not
+            // lowered: NewDynamic`) against 6887-7029 ms compiled. The loop
+            // becoming eligible routes its `stdyn`/`lddyn` through
+            // `zun_jit_dyn_access` — a bridge round-trip into the interpreter —
+            // in place of Tier 0's inline `try_store_dynamic_fast` /
+            // `try_load_dynamic_fast`, which answer an own data property without
+            // publishing an activation at all. It is not the helper's safepoint:
+            // removing the frame publication changed nothing (6775-6932 ms).
+            //
+            // So the gain is behind an *inline* dynamic-access path in Tier 1
+            // (the shape test / inline cache that `translate/dynamic.rs` calls a
+            // later stage), not behind this opcode. Re-enabling it is this
+            // commented row plus `"zun_jit_new_dynamic"` in
+            // `thunks::host::host_thunk_address`.
+            //
+            // Opcode::NewDynamic => Some(HostHelper {
+            //     symbol: "zun_jit_new_dynamic",
+            //     result: HelperResult::Object,
+            //     may_gc: true,
+            //     may_throw: false,
+            // }),
+            // `heap.global_object()`: a per-realm singleton, which the first
+            // call allocates (`zun_gc`'s `global_object` falls through to
+            // `alloc_dynamic`), so this collects like `new.dynamic`. Cannot
+            // throw.
+            Opcode::RealmGlobal => Some(HostHelper {
+                symbol: "zun_jit_realm_global",
+                result: HelperResult::Object,
+                may_gc: true,
+                may_throw: false,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// What calling an opcode's host helper costs and yields, read by the Tier 1
+/// importer's generic helper-call path (`zun_codegen::translate::host_helper`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostHelper {
+    /// The `extern "C"` symbol the generated code calls. Registered by the JIT
+    /// (and resolved by name in an AOT image) next to the other `zun_jit_*`
+    /// thunks.
+    ///
+    /// Its signature is **fixed, not derived from the fields below**:
+    /// `extern "C" fn(caller_sp: usize, caller_fp: usize) -> R`, where `R` is
+    /// `i64` for [`HelperResult::Object`] and nothing for
+    /// [`HelperResult::None`]. Making the arguments conditional on `may_gc`
+    /// once produced a call site that passed none to a thunk that read two, and
+    /// the process segfaulted; no compiler can see across this boundary, so the
+    /// shape is the same for every row.
+    pub symbol: &'static str,
+    /// What the helper leaves on the evaluation stack.
+    pub result: HelperResult,
+    /// Whether the helper can run a collection. When set, the call site passes
+    /// its `sp`/`fp` so the collector sees this compiled frame, and every
+    /// managed reference live across the call needs a stack map.
+    pub may_gc: bool,
+    /// Whether the helper can leave a pending exception. When set, the call site
+    /// emits the post-call pending check and routes a throw like a callee's.
+    pub may_throw: bool,
+}
+
+/// The evaluation-stack result of a host helper. Only the shapes the generic
+/// Tier 1 path actually lowers are listed: a new variant is a deliberate
+/// extension of that path, not something a new table row can assume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperResult {
+    /// Pushes nothing.
+    None,
+    /// Pushes one managed object reference (`JitKind::Object`).
+    Object,
+}
+
+impl HelperResult {
+    /// How many evaluation-stack entries this result occupies.
+    pub const fn pushes(self) -> u8 {
+        match self {
+            HelperResult::None => 0,
+            HelperResult::Object => 1,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -503,6 +609,58 @@ mod tests {
                 op.operand(),
                 op.token_tables()
             );
+        }
+    }
+
+    /// A host helper's declared result must match the row's stack effect, and
+    /// the generic Tier 1 path only lowers the shape it was written for: a
+    /// nullary producer with no inline operand. Anything else must extend
+    /// `zun_codegen::translate::host_helper` in the same change, so this test
+    /// fails the moment a row declares a helper the importer cannot call.
+    #[test]
+    fn host_helper_agrees_with_the_row() {
+        let mut symbols = std::collections::HashSet::new();
+        for &op in Opcode::ALL {
+            let Some(helper) = op.host_helper() else {
+                continue;
+            };
+            assert!(
+                symbols.insert(helper.symbol),
+                "{}: duplicate helper symbol {}",
+                op.mnemonic(),
+                helper.symbol
+            );
+            assert!(
+                helper.symbol.starts_with("zun_jit_"),
+                "{}: helper {} is not a zun_jit_* thunk",
+                op.mnemonic(),
+                helper.symbol
+            );
+            assert_eq!(
+                op.operand(),
+                OperandKind::None,
+                "{}: the generic helper path passes no inline operand",
+                op.mnemonic()
+            );
+            match op.stack_effect() {
+                super::StackEffect::Fixed { pops, pushes } => {
+                    assert_eq!(
+                        pops,
+                        0,
+                        "{}: the generic helper path marshals no operands",
+                        op.mnemonic()
+                    );
+                    assert_eq!(
+                        pushes,
+                        helper.result.pushes(),
+                        "{}: row pushes {} but the helper yields {:?}",
+                        op.mnemonic(),
+                        pushes,
+                        helper.result
+                    );
+                }
+                other => panic!("{}: a helper needs a fixed effect, not {other:?}", op.mnemonic()),
+            }
         }
     }
 

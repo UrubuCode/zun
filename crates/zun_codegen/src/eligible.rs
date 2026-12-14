@@ -133,6 +133,11 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
             // dispatches through it to the target method.
             | Opcode::LoadFunction
             | Opcode::CallIndirect
+            // A closure value: the method rid, with its environment carried
+            // beside the stack entry (`translate/closures.rs`). Like
+            // `LoadFunction` it needs the bridge, which dispatches the
+            // reconstructed handle.
+            | Opcode::MakeClosure
             // A named dynamic member access: one call into the interpreter's own arms
             // (`translate/dynamic.rs`). Needs the bridge (checked in `method_candidate`).
             | Opcode::LoadDynamic
@@ -141,7 +146,14 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
     // A builtin is lowerable when it has a specialised helper, or when the generic
     // bridge can carry it (see `translate::builtin_bridge`). There is no name list
     // here: the one definition is `builtins_table::has_specialised_lowering`.
-    supported || (op == Opcode::CallBuiltin && builtin_lowering(instr).is_some())
+    //
+    // An opcode the master table names a host helper for is lowered by the
+    // importer's generic default arm (`translate::host_helper`), so it is not
+    // listed above: the table row *is* the entry. This is where the `matches!`
+    // shrinks as more opcodes get a helper row instead of a hand lowering.
+    supported
+        || op.host_helper().is_some()
+        || (op == Opcode::CallBuiltin && builtin_lowering(instr).is_some())
 }
 
 /// How the translator lowers a `CallBuiltin`.
@@ -2274,9 +2286,15 @@ fn method_candidate(
     // That is sound only for a *concrete, closure-free* function value, so a
     // method is refused if it could place a closure or bound function into a
     // Function slot: a function-typed parameter (the caller could pass one),
-    // or a call that returns a function (the callee could). `MakeClosure` is
-    // already excluded by `opcode_supported`, and dynamic function types map
-    // to `Other` (so a Function-typed local/param here is always concrete).
+    // or a call that returns a function (the callee could). Dynamic function
+    // types map to `Other` (so a Function-typed local/param here is always
+    // concrete).
+    //
+    // `MakeClosure` *is* now lowered, and a closure it makes stays inside this
+    // method: its environment rides beside the operand-stack entry and beside a
+    // `Function` local (`translate/closures.rs`), neither of which crosses a
+    // method boundary. Returning it would, and a return value is one word, so a
+    // method that both makes a closure and returns a function value is refused.
     // Each `CallIndirect` must target a concrete (rid != 0), marshalable
     // signature — a dynamic rid-0 indirect call stays on Tier 0. All of this
     // needs the bridge for dispatch.
@@ -2284,9 +2302,34 @@ fn method_candidate(
     let uses_function_value = body.local_kinds.contains(&function_byte)
         || instrs
             .iter()
-            .any(|i| matches!(i.opcode, Opcode::LoadFunction | Opcode::CallIndirect));
+            .any(|i| {
+                matches!(
+                    i.opcode,
+                    Opcode::LoadFunction | Opcode::MakeClosure | Opcode::CallIndirect
+                )
+            });
     if uses_function_value && !bridge_available {
         return Err("function value without a bridge".into());
+    }
+    if instrs.iter().any(|i| i.opcode == Opcode::MakeClosure) {
+        if body.returns_value && JitKind::from_byte(body.return_kind) == JitKind::Function {
+            return Err("a method that makes a closure cannot return a function value".into());
+        }
+        // A field or static slot holds one word, so storing a closure into one
+        // would drop its environment and leave a function value that calls the
+        // method with no captures. The operand stack and `Function` locals are
+        // the only places the environment is carried (`translate/closures.rs`).
+        let stores_a_function_slot = instrs.iter().any(|i| match (i.opcode, i.operand) {
+            (Opcode::StoreField | Opcode::StoreStatic, Operand::Token(token)) => module
+                .tables
+                .field_defs
+                .get((token.rid() as usize).wrapping_sub(1))
+                .is_some_and(|field| field.kind == function_byte),
+            _ => false,
+        });
+        if stores_a_function_slot {
+            return Err("a closure stored into a function-typed field or static".into());
+        }
     }
     if uses_function_value && body.local_kinds[..body.param_count as usize].contains(&function_byte)
     {

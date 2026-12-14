@@ -414,6 +414,13 @@ impl Jit {
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         // Make the runtime allocator callable from native `newobj`.
         builder.symbol("zun_rt_alloc", zun_gc::zun_rt_alloc as *const u8);
+        // Every host helper the master opcode table names, registered from the
+        // table itself: a new `host_helper` row needs no second list here.
+        for &op in zun_il::Opcode::ALL {
+            if let Some(helper) = op.host_helper() {
+                builder.symbol(helper.symbol, host_thunk_address(helper.symbol));
+            }
+        }
         builder.symbol("zun_jit_array_length", zun_jit_array_length as *const u8);
         builder.symbol("zun_jit_any_to_number", zun_jit_any_to_number as *const u8);
         builder.symbol("zun_jit_string_length", zun_jit_string_length as *const u8);

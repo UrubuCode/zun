@@ -8,12 +8,14 @@
 
 mod aot;
 mod buffers;
+mod host;
 mod collections;
 mod misc;
 mod string;
 
 pub use aot::*;
 pub use buffers::*;
+pub use host::*;
 pub use collections::*;
 pub use misc::*;
 pub use string::*;

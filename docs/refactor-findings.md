@@ -1510,3 +1510,145 @@ post-load rid, and by
   with `cannot convert Bool(true)` (`expect_err` receives `Ok(Void)`). Verified
   independent of this stage: the failure is byte-identical with
   `ZUN_NO_SCALAR_LITERALS=1`, and the program contains no object literal.
+
+## The host-helper column: what it unpinned, and what it did not (2026-12-14)
+
+`zun_il::Opcode::host_helper` adds a column beside the master table naming the
+runtime helper that implements an opcode the code generator does not open-code,
+plus whether calling it may collect or throw;
+`zun_codegen::translate::host_helper` is the importer's generic default arm for
+it, and `eligible::opcode_supported` now reads the column instead of growing its
+`matches!`. The CLR's `inc/jithelpers.h` is the same arrangement.
+
+Findings from doing it, in the order they changed the plan:
+
+- **`MakeClosure` needs no helper, and never did.** Tier 0's arm validates the
+  token's rid, pops an `Object` and pushes `Function(rid, Some(addr))`: it
+  allocates nothing, throws nothing, and calls into no runtime, so there is no
+  semantic to extract and no safepoint to publish. What pinned every
+  closure-bearing method to Tier 0 was the **representation** — a
+  `JitKind::Function` operand is one word holding the method rid, and one word
+  cannot also hold the environment. Fixed by `Translator::fn_envs` /
+  `fn_env_vars`, carrying the environment beside the stack entry and beside a
+  `Function` local the way an `any`'s `bits`/`obj` ride beside its tag. That is
+  much narrower than the two-word carrier in
+  `docs/design/jit-closure-carrier.md`, which widened `abi_word_count` and
+  rippled through the shim, the bridge, `thread_edge` and the deopt encoding;
+  **that document's "Representation" and "Slicing" sections are now
+  superseded** for the operand stack, though its GC analysis still holds.
+
+- **`MakeClosure`'s lowering is currently unreachable from TS source.**
+  `zun_sema::closures` (`closures.rs`, the `hir::ExprKind::Closure` it builds)
+  types *every* closure expression as `Ty::Function(hir::DYNAMIC_FUNCTION)`,
+  unconditionally — even an arrow that never leaves its enclosing function. So
+  `zun_ilgen::lower_indirect_call` emits `call.indirect MethodDef[0]`, a rid-0
+  dynamic indirect call, which eligibility refuses because a one-word carrier
+  cannot pin the monomorphic rid the bridge dispatches on. Measured: with
+  `new.dynamic` and `mkclosure` both lowered, `const add = v => v + n` in a hot
+  loop still reports `[jit] loop run@0x002c stays interpreted: dynamic indirect
+  call or call returning a function: CallIndirect at 0x0042` — the only
+  remaining decline, down from `opcode NewDynamic` / `MakeClosure`. **Giving a
+  non-escaping closure a concrete `Ty::Function(index)` is the next step for
+  this workload, and it is a sema change, not a JIT one.** Note the index spaces
+  differ: `lower_closure` tokenises `closure_method_base + function + 1` while
+  `lower_indirect_call` tokenises `*func + 1`, so HIR has to distinguish them.
+  Pinned as `a_captured_arrow_is_still_refused_for_its_dynamic_indirect_call` in
+  `crates/zun_vm/tests/equivalence_host_helper_dynamic.rs`, which is written to
+  fail (and be promoted to `compiles`) the day sema stops erasing.
+
+- **An object *literal* needs `InitDynamic` too.** `{ x: 1 }` lowers to
+  `new.dynamic` + `stdyn.init` (`InitDynamic`), not `stdyn`, and `InitDynamic`
+  has no lowering and no helper row. So lowering `new.dynamic` alone compiles
+  `const o = {}; o.x = i;` but not `const o = { x: 1 };`. `InitDynamic` does not
+  fit the generic arm as written: the arm lowers a *nullary producer with no
+  inline operand*, and `InitDynamic` pops two and carries a `StringRef`. The
+  cheap route is not to generalise the arm but to route `InitDynamic` through
+  the existing `zun_jit_dyn_access` buffer protocol with a new site bit, beside
+  `LoadDynamic`/`StoreDynamic` in `translate/dynamic.rs`.
+
+- **The generic arm covers one shape, deliberately.** Nullary, no inline
+  operand, result `None` or one `Object`. Helpers that take operands need the
+  buffer protocol `translate/dynamic.rs` already has; unifying the two is the
+  real "one helper path" and was left out of this change.
+  `zun_il`'s `host_helper_agrees_with_the_row` fails if a row ever declares
+  something the arm cannot call.
+
+- **A conditional helper ABI segfaulted the engine.** The first version passed
+  `(caller_sp, caller_fp)` only when the row said `may_gc`. `realm.global` was
+  declared `may_gc: false` while its thunk still took both, so the call passed
+  none and the thunk published a frame at two garbage registers;
+  `zun run` on a program using `globalThis` in a compiled loop died with
+  SIGSEGV. Nothing on either side of an FFI boundary can see that mismatch, so
+  every host helper now has the one fixed shape
+  `extern "C" fn(usize, usize) -> R` whatever `may_gc` says. (`realm.global` is
+  also genuinely `may_gc`: `Heap::global_object` falls through to
+  `alloc_dynamic` on first use.)
+
+- **`Translator::osr_error` is the general translation-refusal channel, not an
+  OSR-only one.** `translate_body` turns it into `Err` for every translation,
+  and `thread_edge` now uses it for a closure value that cannot cross a block
+  edge. The name is wrong and invites exactly the mistake of assuming a refusal
+  there only affects OSR.
+
+- **`zun_interp --lib` has no failing test on the build machine.** The brief for
+  this stage named `string_sweep_tests::a_loop_of_short_lived_strings_keeps_the_table_bounded`
+  as a known pre-existing failure; `cargo test --release -j 8 -p zun_interp
+  --lib` on the Linux build machine reports **370 passed, 0 failed**. Whatever
+  that failure is, it is local to the Windows debug build, not to the code.
+
+### The measurement that decided `new.dynamic` (2026-12-14)
+
+Lowering `new.dynamic` **made its own workload 2.65x slower**, so it ships with a
+working helper and no table row. Release build on the Linux build machine,
+2 000 000 iterations of `const o = {}; o.x = i; total = total + o.x;` inside a
+function, three runs each:
+
+| | refused (HEAD 9fe757a8) | compiled (row enabled) |
+|---|---|---|
+| `new.dynamic` loop | 2612 / 2635 / 2612 ms | 6887 / 6955 / 7029 ms |
+| same, helper not publishing its frame | — | 6818 / 6775 / 6932 ms |
+| floor (same loop, no object) | 90 / 91 / 91 ms | 92 / 93 / 92 ms |
+| `realm.global` loop (200k iters) | 216 / 216 / 220 ms | 192 / 195 / 191 ms |
+| captured arrow (2M iters) | 2457 ms | 2456 ms |
+
+What it is **not**: the helper's safepoint. Removing the frame publication
+entirely changed nothing (row 2).
+
+What it is: making the loop eligible routes its `stdyn`/`lddyn` through
+`zun_jit_dyn_access` — a bridge round-trip into the interpreter, per access — in
+place of Tier 0's inline `try_store_dynamic_fast` / `try_load_dynamic_fast`,
+which answer an own data property of a plain object without publishing an
+activation at all. `realm.global` does not regress because its object is one
+singleton reused every iteration rather than a fresh, cold dictionary.
+
+The general lesson, and the correction to the premise that an unlowered opcode is
+simply a missed optimisation: **lifting the Tier 0 pin is only a win if the rest
+of the method's body is cheaper in Tier 1 than in Tier 0**, and a body made of
+dynamic accesses is not, until Tier 1 has an inline dynamic-access path (the
+shape test / inline cache `translate/dynamic.rs` defers to "later stages"). That
+inline path, not more helper rows, is what the dynamic workloads are waiting on.
+
+### Three `zun_vm` tests already fail at HEAD 9fe757a8 (measured 2026-12-14)
+
+Triaged by building HEAD from `git archive` on the Linux build machine and running
+the same binaries before and after this stage's change. Identical counts both
+ways, so none of these is a regression of it:
+
+| test binary | failing test | before | after |
+|---|---|---|---|
+| `end_to_end_classes_and_tiering` | `adaptive_tiering_compiles_hot_methods` | 37 passed, 1 failed | 37 passed, 1 failed |
+| `end_to_end_arrays_and_functions` | `array_custom_extensions_are_preserved` | 42 passed, 1 failed | 42 passed, 1 failed |
+| `any_values` | `a_mismatching_unbox_in_compiled_code_fails_the_run_like_tier0_and_does_not_fault` | 3 passed, 1 failed | 3 passed, 1 failed |
+
+The `any_values` one was already recorded above. The other two are new to this
+list; neither test touches `globalThis`, closures or dynamic objects.
+`adaptive_tiering_compiles_hot_methods` builds its own bridge-less
+`zun_codegen::Jit` and asserts `sq` (a pure `n * n`) is compiled after five calls
+at threshold 2, so whatever broke it is in tiering or eligibility generally, not
+in any opcode lowering.
+
+Conversely, the brief for this stage named
+`string_sweep_tests::a_loop_of_short_lived_strings_keeps_the_table_bounded` as a
+known pre-existing failure, and it does **not** fail here: `cargo test --release
+-j 8 -p zun_interp --lib` reports 370 passed, 0 failed, both before and after.
+That failure appears to be specific to the Windows debug build.

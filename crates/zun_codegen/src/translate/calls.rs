@@ -378,12 +378,11 @@ impl Translator<'_> {
         let return_kind = signature
             .returns_value
             .then(|| JitKind::from_byte(signature.return_kind));
-        // The function value is carried as its method rid (the
-        // no-closure case: environment word 0). Dispatch through the
-        // handle-reconstructing indirect bridge, which reaches a
-        // captured environment once the producer slice can place one
-        // in the carrier; today the environment is always 0.
-        let environment = self.builder.ins().iconst(types::I64, 0);
+        // The function value is carried as its method rid, with its closure
+        // environment beside it in `fn_envs` (0 when there is none). Dispatch
+        // through the handle-reconstructing indirect bridge, which rebuilds the
+        // `FunctionHandle` so the callee reads its captures.
+        let environment = self.fn_env_of(fn_value);
         self.emit_bridged_indirect_dispatch(
             fn_value,
             environment,
