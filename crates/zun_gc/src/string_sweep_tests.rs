@@ -20,10 +20,16 @@ fn assert_kept_and_freed(heap: &Heap, kept: u32, dropped: u32) {
     assert!(!heap.string_is_allocated(dropped), "the unreachable handle survived");
 }
 
+/// A heap whose slot 0 is occupied, so every handle a test interns is non-zero
+/// and the pinned slot cannot be mistaken for one of them.
+///
+/// It used to intern a string here and assert it landed in slot 0, which held
+/// only because nothing had interned yet. `Heap::new()` now reserves slot 0 as
+/// the empty string, so the occupying intern is gone and the first handle a
+/// test gets is 1.
 fn heap_with_pinned_zero() -> Heap {
-    let mut heap = Heap::new();
-    let first = heap.intern_string("slot zero");
-    assert_eq!(first, 0);
+    let heap = Heap::new();
+    assert!(heap.string_is_allocated(0), "slot 0 is reserved at heap birth");
     heap
 }
 
@@ -459,4 +465,23 @@ fn a_rope_node_is_accounted_at_its_own_size_until_it_is_flattened() {
     );
     // Freed nodes subtract exactly what they were charged.
     assert_eq!(stats.live, 2, "slot zero and the kept node");
+}
+
+/// Slot 0 is the empty string because the table reserves it, not because of
+/// what a program happens to intern first.
+///
+/// A zero handle is the "no string" of a string field that was never written,
+/// so the text it reads back is observable. It used to be whatever was interned
+/// first: reorder the prelude and every unwritten string field answers a
+/// different live string. `class B0 { s: string } class T extends B0 { s: string }`
+/// reaches that state, and `new T().s` is the read.
+#[test]
+fn slot_zero_is_the_empty_string_before_anything_is_interned() {
+    let mut heap = Heap::new();
+    assert_eq!(heap.string(0).as_str(), "", "the reserved slot must be empty");
+    // Whatever a program interns first lands elsewhere, so it cannot become the
+    // answer an unwritten field reads.
+    let first = heap.intern_string("Math");
+    assert_ne!(first, 0, "an interned string must never take the reserved slot");
+    assert_eq!(heap.string(0).as_str(), "", "interning must not redefine slot 0");
 }

@@ -107,14 +107,31 @@ pub(crate) struct StringTable {
 impl Default for StringTable {
     fn default() -> Self {
         let stress = stress_from_env();
+        // Slot 0 is reserved here rather than by whoever interns first. The
+        // invariant above says a zero handle is the "no string" of a string
+        // field that was never written, so it "must keep meaning one fixed
+        // string" -- but nothing chose which. It was whatever the prelude
+        // happened to intern first, so the text an unwritten string field reads
+        // back was a property of interning order: reorder the prelude and every
+        // such field answers a different live string. It reads `""` today by
+        // luck, which is the answer we want, so this pins the luck.
+        //
+        // The slot is charged nothing and never swept (`PINNED`), and `intern`
+        // does not deduplicate, so a program's own `""` still gets its own
+        // handle and equality is by text rather than by handle.
         Self {
-            texts: Vec::new(),
-            charged: Vec::new(),
+            texts: vec![zun_core::ZStr::from("")],
+            charged: vec![0],
             flatten_mark: zun_core::flattened_bytes(),
-            flags: Vec::new(),
+            flags: vec![PINNED],
             free: Vec::new(),
             quarantine: VecDeque::new(),
-            live: 0,
+            // The reserved slot counts as allocated, so `live` keeps meaning
+            // "slots in use" and `string_is_allocated(0)` agrees with it. It is
+            // charged nothing: a pinned slot is never freed, so there is no
+            // charge to subtract, and the empty string's footprint would only
+            // skew the sweep trigger.
+            live: 1,
             live_bytes: 0,
             bytes_since_sweep: 0,
             threshold: if stress { 1 } else { SWEEP_FLOOR_BYTES },
@@ -152,8 +169,10 @@ impl StringTable {
         let slot = self.texts.len() as u32;
         self.texts.push(text);
         self.charged.push(bytes);
-        // Slot 0 is the "never written" handle of a string field.
-        self.flags.push(if slot == 0 { PINNED } else { 0 });
+        // Slot 0 can never be reached here: `Default` reserves it and it is
+        // `PINNED`, so the sweep never returns it to `free` either.
+        debug_assert_ne!(slot, 0, "slot 0 is reserved for the `no string` handle");
+        self.flags.push(0);
         slot
     }
 
