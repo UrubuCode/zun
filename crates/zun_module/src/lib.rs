@@ -50,8 +50,8 @@ mod span_index;
 mod stack_effect;
 
 pub use body::{
-    read_body, write_body, write_body_with_handlers, write_closure_body_with_handlers,
-    ExceptionHandler, HandlerKind, MethodBody,
+    read_body, write_body, write_body_with_facts, write_body_with_handlers,
+    write_closure_body_with_handlers, BodyFacts, ExceptionHandler, HandlerKind, MethodBody,
 };
 pub use catch::type_is_caught;
 pub use stack_effect::resolve_call_effect;
@@ -76,7 +76,11 @@ pub const FORMAT_MAJOR: u16 = 3;
 /// Oldest format major version this build can read.
 pub const FORMAT_MIN_MAJOR: u16 = 3;
 /// Current format minor version. Bump on backward-compatible additions.
-pub const FORMAT_MINOR: u16 = 0;
+///
+/// 1: the method body flags byte records the static facts a method declares (bits 2-3,
+/// authoritative when bit 7 is set). A minor-0 body has bit 7 clear and a reader falls back
+/// to the method name; a reader that predates the bits ignores them.
+pub const FORMAT_MINOR: u16 = 1;
 
 /// Engine core contract version (PLAN section 4: `.zm` format + intrinsic ids +
 /// core-type layouts + host ABI). Bump whenever any of those change

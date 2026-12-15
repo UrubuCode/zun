@@ -1874,7 +1874,7 @@ impl Interp<'_> {
             .method_defs
             .get((method_rid as usize).wrapping_sub(1))
             .is_some_and(|method| {
-                method.is_static && !self.module.strings.get(method.name).contains("@this")
+                method.is_static && !self.method_declares_this(method_rid)
             })
     }
 }

@@ -21,8 +21,7 @@ use zun_metadata::{
     BlobIndex, FieldDef, MemberRef, MethodDef, ModuleRef, TableKind, Token, TypeDef,
 };
 use zun_module::{
-    read_body, write_body, write_body_with_handlers, write_closure_body_with_handlers,
-    ExceptionHandler, HandlerKind, Module,
+    read_body, write_body_with_facts, BodyFacts, ExceptionHandler, HandlerKind, Module,
 };
 use zun_regex::zil::MatcherNatives;
 use zun_sema::hir::{

@@ -83,7 +83,7 @@ impl<'a> Interp<'a> {
         };
         let name = self.module.strings.get(method.name);
         usize::from(name.starts_with("<closure"))
-            + usize::from(name.contains("@this") || self.method_rid_is_instance_method(rid))
+            + usize::from(self.method_declares_this(rid) || self.method_rid_is_instance_method(rid))
     }
 
     /// Arguments for a dynamic call of method `rid`: when the method ends in a

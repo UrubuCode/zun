@@ -218,7 +218,10 @@ pub fn trim_module_with_roots(module: &Module, roots: &[u32]) -> Result<Module, 
         let body = read_body(&module.code, body_offset).map_err(|e| e.to_string())?;
         let body_code = body.code.to_vec();
         let local_kinds = body.local_kinds.to_vec();
-        let new_offset = zun_module::write_body(
+        // Every header flag is carried over. This used to call `write_body`,
+        // which wrote neither the closure-environment bit nor the handler
+        // table, so a trimmed module lost both.
+        let new_offset = zun_module::write_body_with_facts(
             &mut code,
             body.param_count,
             body.local_count,
@@ -226,6 +229,9 @@ pub fn trim_module_with_roots(module: &Module, roots: &[u32]) -> Result<Module, 
             body.return_kind,
             &local_kinds,
             &body_code,
+            &body.handlers,
+            body.closure_env,
+            body.facts,
         );
         tables.method_defs[index].body_offset = new_offset;
     }
@@ -440,7 +446,11 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // emitted bytes depend on the environment: a cache written with it set holds unstamped
 // bodies, which are correct but slower, and is not invalidated when the variable is
 // later unset. Delete the cache after toggling it.
-const PRELUDE_CACHE_VERSION: u16 = 8;
+// Version 9: method body headers record the static facts (`MethodBody::facts`: declares
+// a hidden receiver, closure rest parameter) with bit 7 of the flags byte. A v8 cache has
+// no such bits and would still run, because the runtime falls back to the method name
+// when they are absent, but it would never exercise the recorded path.
+const PRELUDE_CACHE_VERSION: u16 = 9;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {

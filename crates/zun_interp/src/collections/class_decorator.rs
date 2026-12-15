@@ -154,8 +154,7 @@ impl<'a> Interp<'a> {
                     .method_defs
                     .get((function.method_rid() as usize).wrapping_sub(1))
                     .is_some_and(|method| {
-                        let name = self.module.strings.get(method.name);
-                        !method.is_static || name.contains("@this")
+                        !method.is_static || self.method_declares_this(function.method_rid())
                     });
                 if instance_method && !function.is_bound() && function.builtin_method().is_none() {
                     let proto = self.class_prototype_object(class_rid);

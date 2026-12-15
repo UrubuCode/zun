@@ -407,6 +407,9 @@ pub struct ClosureFunction {
     pub param_count: u16,
     /// User-visible rest parameter index, when present.
     pub rest_param: Option<u16>,
+    /// Whether the closure declares a hidden receiver (`this`) parameter
+    /// ahead of its own parameters (a non-arrow function expression).
+    pub declares_this: bool,
     /// Default expressions aligned with the user-visible parameters.
     pub defaults: Vec<Option<Expr>>,
     /// Types of parameters and locals in the synthetic body.
@@ -490,6 +493,11 @@ pub struct Function {
     pub is_async: bool,
     /// Whether this function is a class-static member.
     pub is_static: bool,
+    /// Whether the function declares a hidden leading receiver (`this`)
+    /// parameter that its caller supplies. The emitted name carries an
+    /// `@this` marker for the same fact; this field is what ilgen records in
+    /// the method body header so the runtime never has to read the name.
+    pub declares_this: bool,
     /// Whether this function is a generator state-machine candidate.
     pub is_generator: bool,
     /// Structural state-machine plan for an async function. The lowering pass

@@ -147,12 +147,7 @@ impl Interp<'_> {
         let (handle, _) = self.link_generated(cache_key, |host| host.compile_eval(&source))?;
         // Global code runs with `this` bound to the global object; the compiled
         // function declares that receiver only when the source mentions `this`.
-        let takes_this = self
-            .module
-            .tables
-            .method_defs
-            .get((handle.method_rid() as usize).wrapping_sub(1))
-            .is_some_and(|method| self.module.strings.get(method.name).contains("@this"));
+        let takes_this = self.method_declares_this(handle.method_rid());
         let call_args = if takes_this {
             vec![Value::Object(zun_gc::with_current_heap_mut(|heap| {
                 heap.global_object()

@@ -334,12 +334,7 @@ impl<'a> Interp<'a> {
         if target.is_bound() || target.builtin_method().is_some() {
             return false;
         }
-        let rid = target.method_rid();
-        self.module
-            .tables
-            .method_defs
-            .get((rid as usize).wrapping_sub(1))
-            .is_some_and(|method| self.module.strings.get(method.name).contains("@this"))
+        self.method_declares_this(target.method_rid())
     }
 
     /// Whether a function value receives the `this` argument of `apply` /

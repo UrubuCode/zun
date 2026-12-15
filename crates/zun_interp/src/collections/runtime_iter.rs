@@ -1297,7 +1297,7 @@ impl<'a> Interp<'a> {
             // receiver, a class instance method's implicit receiver, the
             // captured environment of a closure, and the rest array, none of
             // which ECMAScript's `length` includes.
-            let mut receiver = usize::from(method_name.contains("@this"));
+            let mut receiver = usize::from(self.method_declares_this(rid));
             // Only a method a class owns takes the instance as its receiver; a
             // free function's parameters are all its own.
             if self.method_rid_is_instance_method(rid) {
@@ -1317,7 +1317,7 @@ impl<'a> Interp<'a> {
             // declared functions in their signature blob -- and a closure must
             // not be read through the blob, which belongs to its enclosing
             // method.
-            let rest = method_name.ends_with("@rest>")
+            let rest = self.method_is_closure_rest(rid)
                 || (!method_name.starts_with('<')
                     && zun_il::MethodSig::is_rest(&self.module.blobs, method.signature));
             if rest {
@@ -1336,7 +1336,7 @@ impl<'a> Interp<'a> {
             return Some(Value::Str(format!("[{}]", well_known.description()).into()));
         }
         let body = read_body(&self.module.code, method.body_offset).ok()?;
-        let receiver = usize::from(method_name.contains("@this"));
+        let receiver = usize::from(self.method_declares_this(rid));
         let length = (body.param_count as usize).saturating_sub(receiver + usize::from(handle.environment().is_some()) + self.defaulted_params(rid));
         Some(Value::Float(length as f64, zun_il::NumKind::F64))
     }
@@ -1411,7 +1411,7 @@ impl<'a> Interp<'a> {
                     let name = self.module.strings.get(method.name);
                     // A declared class accessor (`get_x` / `set_x` instance
                     // method) takes its receiver as the first parameter too.
-                    name.contains("@this")
+                    self.method_declares_this(handle.method_rid())
                         || (!method.is_static
                             && (name.starts_with("get_") || name.starts_with("set_")))
                 })

@@ -145,7 +145,9 @@ fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
             jitkind_byte(f.return_ty),
             f.rest_param.is_some(),
         );
-        let offset = write_body_with_handlers(
+        // The receiver fact is recorded from the checked function, not read
+        // back out of its name: a name is text a program can influence.
+        let offset = write_body_with_facts(
             &mut module.code,
             f.param_count,
             f.locals.len() as u16,
@@ -154,6 +156,11 @@ fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
             &local_kinds,
             &code,
             &handlers,
+            false,
+            Some(BodyFacts {
+                declares_this: f.declares_this,
+                closure_rest: false,
+            }),
         );
         module.tables.method_defs[index].body_offset = offset;
         module.tables.method_defs[index].signature = signature;
@@ -211,7 +218,7 @@ fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
         // A closure body's local 0 is the capture environment: `param_count`
         // counts it, and the flag tells every reader that the function value
         // supplies it, so a call site pushes `param_count - 1` arguments.
-        let offset = write_closure_body_with_handlers(
+        let offset = write_body_with_facts(
             &mut module.code,
             closure.param_count + 1,
             local_kinds.len() as u16,
@@ -220,6 +227,11 @@ fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
             &local_kinds,
             &code,
             &handlers,
+            true,
+            Some(BodyFacts {
+                declares_this: closure.declares_this,
+                closure_rest: closure.rest_param.is_some(),
+            }),
         );
         module.tables.method_defs[closure_base + index].body_offset = offset;
         module.tables.method_defs[closure_base + index].signature = signature;
@@ -319,7 +331,7 @@ fn splice_module(dst: &mut Module, src: &Module) -> u32 {
         let name = dst
             .strings
             .intern(&format!("{}${}", src.strings.get(md.name), base));
-        let offset = write_body(
+        let offset = write_body_with_facts(
             &mut dst.code,
             body.param_count,
             body.local_count,
@@ -327,6 +339,9 @@ fn splice_module(dst: &mut Module, src: &Module) -> u32 {
             body.return_kind,
             body.local_kinds,
             &code,
+            &[],
+            false,
+            Some(BodyFacts::default()),
         );
         let signature = frame_signature(
             dst,

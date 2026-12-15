@@ -81,6 +81,7 @@ impl Checker<'_> {
             if takes_this {
                 params.push(Ty::Any);
                 self.receiver_funcs.insert(self.signatures.len() as u32);
+                self.this_marked.insert(self.signatures.len() as u32);
             }
             params.extend(f.params.iter().map(|p| match &p.ty {
                 // An unannotated parameter is untyped (`any`), as in JS/TS
@@ -303,6 +304,7 @@ impl Checker<'_> {
                 let name = if twin_static { format!("{name}@static") } else { name };
                 let name = if hidden_class_param {
                     self.static_this.insert(func_index, class_idx as u32);
+                    self.this_marked.insert(func_index);
                     format!("{name}@this")
                 } else {
                     name
@@ -392,6 +394,9 @@ impl Checker<'_> {
                     }
                 };
                 let func_index = self.signatures.len() as u32;
+                if takes_this {
+                    self.this_marked.insert(func_index);
+                }
                 self.signatures.push(Signature {
                     // The function's own index keeps two symbol members of one
                     // class apart: a module exports each name once.

@@ -186,6 +186,7 @@ impl Checker<'_> {
                     return_ty,
                     is_async: f.is_async,
                     is_static: f.is_static,
+                    declares_this: self.this_marked.contains(&(index as u32)),
                     is_generator: f.is_generator,
                     async_plan: f.is_async.then(|| hir::AsyncStateMachinePlan {
                         state_count: 1 + count_awaits_in_block(&f.body) as u16,
@@ -350,6 +351,7 @@ impl Checker<'_> {
             return_ty,
             is_async: f.is_async,
             is_static: f.is_static,
+            declares_this: self.this_marked.contains(&(index as u32)),
             is_generator: f.is_generator,
             async_plan: f.is_async.then(|| hir::AsyncStateMachinePlan {
                 state_count: 1 + count_awaits_in_block(&f.body) as u16,

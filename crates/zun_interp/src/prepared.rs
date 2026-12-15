@@ -35,14 +35,15 @@ pub(crate) struct PreparedMethod<'a> {
     pub(crate) body: MethodBody<'a>,
     /// The body decoded once into indexable instructions.
     pub(crate) decoded: DecodedBody,
-    /// The callee is a closure with a rest parameter (`<closure@..@rest>`), so
-    /// a dynamic call packs its trailing arguments into an array. Was a string
-    /// heap fetch plus a suffix compare on every non-adapted call.
+    /// The callee is a closure with a rest parameter, so a dynamic call packs
+    /// its trailing arguments into an array. Recorded in the body header by the
+    /// compiler (`MethodBody::facts`); was a name suffix test.
     pub(crate) has_rest: bool,
     /// The body begins with `async_start`, so entering it starts a coroutine.
     pub(crate) starts_with_async_start: bool,
-    /// The method name carries `@this`: its hidden first parameter is the
-    /// receiver (`handle_declares_this`, which fetched the name per call).
+    /// The method declares a hidden first parameter that is the receiver
+    /// (`handle_declares_this`, which fetched the name per call). Recorded in
+    /// the body header; was a `@this` name search.
     pub(crate) declares_this: bool,
     /// The body is a generator (`method_contains_yield`, which hashed per call).
     pub(crate) contains_yield: bool,
@@ -55,6 +56,23 @@ pub(crate) struct PreparedMethod<'a> {
 }
 
 impl<'a> Interp<'a> {
+    /// Whether `method_rid` declares a hidden leading receiver (`this`)
+    /// parameter. Reads the recorded fact from the body header; for a cold
+    /// path that has no prepared method to hand.
+    pub(crate) fn method_declares_this(&self, method_rid: u32) -> bool {
+        self.module
+            .method_facts(method_rid)
+            .is_some_and(|facts| facts.declares_this)
+    }
+
+    /// Whether `method_rid` is a closure whose last parameter is a rest
+    /// parameter that a dynamic call packs.
+    pub(crate) fn method_is_closure_rest(&self, method_rid: u32) -> bool {
+        self.module
+            .method_facts(method_rid)
+            .is_some_and(|facts| facts.closure_rest)
+    }
+
     /// The prepared form of `method_rid`, built on first use.
     ///
     /// `rid` 0 is not a method; it underflows to `usize::MAX` here, misses the
@@ -92,9 +110,13 @@ impl<'a> Interp<'a> {
         let body = read_body(&module.code, method.body_offset)
             .map_err(|e| RunError::Malformed(e.to_string()))?;
         let decoded = DecodedBody::build(body.code);
+        // Both name-shaped facts come from the one place that knows how to
+        // answer them: the body header, or the legacy name rule for a module
+        // that predates it.
+        let facts = module.method_facts(method_rid).unwrap_or_default();
         let prepared = Rc::new(PreparedMethod {
-            has_rest: module.strings.get(method.name).ends_with("@rest>"),
-            declares_this: module.strings.get(method.name).contains("@this"),
+            has_rest: facts.closure_rest,
+            declares_this: facts.declares_this,
             contains_yield: decoded.contains_yield(),
             signature_is_rest: zun_il::MethodSig::is_rest(&module.blobs, method.signature),
             is_instance_method: self.method_rid_is_instance_method(method_rid),
@@ -168,5 +190,206 @@ impl<'a> Interp<'a> {
             return None;
         }
         Some(prepared)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The per-method facts agree with their independent derivations for every
+    //! method of a module that exercises each of them, so a recorded flag cannot
+    //! drift from the rule it replaced without this failing.
+
+    use super::*;
+    use crate::output::CaptureOutput;
+    use zun_il::{decode_all, MethodSig};
+    use zun_module::{BodyFacts, Module};
+
+    const SOURCE: &str = r#"
+function plain(a: number): number { return a + 1; }
+function withRest(a: number, ...more: number[]): number { return a + more.length; }
+function declared(this: any, a: any): any { return a; }
+function* gen(): any { yield 1; yield 2; }
+async function later(): Promise { return new Promise(); }
+class Box {
+    value: number = 3;
+    read(): number { return this.value; }
+    static make(): number { return 4; }
+    static withThis(): any { return this; }
+    get twice(): number { return this.value * 2; }
+}
+function main(): void {
+    let captured: number = 5;
+    const arrow = (x: number): number => x + captured;
+    const arrowRest = (...xs: any[]): any => xs.length + captured;
+    const expr: any = function (this: any, y: any): any { return y; };
+    const g: any = function* (): any { yield captured; };
+    print(arrow(1));
+    print(arrowRest(1, 2));
+    print((expr as any)(1));
+    print(plain(1) + withRest(1, 2) + new Box().read() + Box.make());
+}
+"#;
+
+    /// The old name-and-scan derivations, written out independently of the
+    /// code under test.
+    struct Old {
+        declares_this: bool,
+        closure_rest: bool,
+        closure_env: bool,
+        contains_yield: bool,
+        starts_with_async_start: bool,
+        is_instance_method: bool,
+    }
+
+    fn old_derivation(module: &Module, rid: u32) -> Old {
+        let method = &module.tables.method_defs[rid as usize - 1];
+        let name = module.strings.get(method.name);
+        let body = zun_module::read_body(&module.code, method.body_offset).unwrap();
+        let instructions = decode_all(body.code).unwrap_or_default();
+        let mut contains_yield = false;
+        for instruction in &instructions {
+            match instruction.opcode {
+                Opcode::AsyncStart => break,
+                Opcode::Yield => {
+                    contains_yield = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let owned_by_a_class = module
+            .tables
+            .type_defs
+            .iter()
+            .any(|def| (def.method_start..def.method_end).contains(&rid));
+        Old {
+            declares_this: name.contains("@this"),
+            closure_rest: name.ends_with("@rest>"),
+            closure_env: name.starts_with("<closure"),
+            contains_yield,
+            starts_with_async_start: instructions.first().map(|i| i.opcode)
+                == Some(Opcode::AsyncStart),
+            is_instance_method: owned_by_a_class && !method.is_static && !name.starts_with('<'),
+        }
+    }
+
+    fn compiled() -> Module {
+        zun_compiler::compile_with_oxc(SOURCE, true).expect("compile the flag fixture")
+    }
+
+    fn with_bodies(module: &Module) -> Vec<u32> {
+        (1..=module.tables.method_defs.len() as u32)
+            .filter(|rid| module.tables.method_defs[*rid as usize - 1].body_offset != u32::MAX)
+            .collect()
+    }
+
+    #[test]
+    fn every_method_agrees_with_the_old_derivation() {
+        let module = compiled();
+        let mut output = CaptureOutput::default();
+        let interp = crate::runner::bare_interp(&module, None, &mut output).unwrap();
+        let mut seen = [0usize; 7];
+        for rid in with_bodies(&module) {
+            let old = old_derivation(&module, rid);
+            let prepared = interp.prepared(rid).unwrap();
+            let name = module.strings.get(module.tables.method_defs[rid as usize - 1].name);
+            let at = format!("method {rid} `{name}`");
+            assert_eq!(prepared.declares_this, old.declares_this, "declares_this, {at}");
+            assert_eq!(prepared.has_rest, old.closure_rest, "closure rest, {at}");
+            assert_eq!(prepared.body.closure_env, old.closure_env, "closure_env, {at}");
+            assert_eq!(prepared.contains_yield, old.contains_yield, "generator, {at}");
+            assert_eq!(
+                prepared.starts_with_async_start, old.starts_with_async_start,
+                "async start, {at}"
+            );
+            assert_eq!(prepared.is_instance_method, old.is_instance_method, "instance, {at}");
+            // The signature rest marker is the other spelling of the same idea
+            // and is read straight from the blob.
+            let method = &module.tables.method_defs[rid as usize - 1];
+            assert_eq!(
+                prepared.signature_is_rest,
+                MethodSig::is_rest(&module.blobs, method.signature),
+                "signature rest, {at}"
+            );
+            // The compiler records the facts for every body it writes.
+            assert!(prepared.body.facts.is_some(), "facts not recorded, {at}");
+            for (slot, hit) in [
+                prepared.declares_this,
+                prepared.has_rest,
+                prepared.signature_is_rest,
+                prepared.body.closure_env,
+                prepared.contains_yield,
+                prepared.starts_with_async_start,
+                prepared.is_instance_method,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                seen[slot] += usize::from(hit);
+            }
+        }
+        // A fixture that never sets a flag proves nothing about it.
+        let labels = [
+            "declares_this",
+            "closure rest",
+            "signature rest",
+            "closure env",
+            "generator",
+            "async start",
+            "instance method",
+        ];
+        for (label, count) in labels.iter().zip(seen) {
+            assert!(count > 0, "the fixture exercises no `{label}` method");
+        }
+    }
+
+    /// A module written before the facts were recorded has bit 7 clear on every
+    /// body; the runtime must then answer exactly what the recorded flags say.
+    #[test]
+    fn a_module_without_recorded_facts_answers_the_same() {
+        let recorded = compiled();
+        let mut legacy = recorded.clone();
+        for rid in with_bodies(&recorded) {
+            let offset = recorded.tables.method_defs[rid as usize - 1].body_offset as usize;
+            legacy.code[offset + 4] &= !0b1000_1100;
+        }
+        for rid in with_bodies(&recorded) {
+            let before = recorded.method_facts(rid).unwrap();
+            let after = legacy.method_facts(rid).unwrap();
+            assert_eq!(before, after, "method {rid}");
+            let body = zun_module::read_body(
+                &legacy.code,
+                legacy.tables.method_defs[rid as usize - 1].body_offset,
+            )
+            .unwrap();
+            assert_eq!(body.facts, None, "bit 7 must read as unrecorded");
+        }
+        assert_ne!(
+            recorded.method_facts(1),
+            None::<BodyFacts>,
+            "a known method answers"
+        );
+    }
+
+    /// The flag, not the name, is what the runtime reads: a body that records
+    /// `declares_this` is a receiver method whatever its name says.
+    #[test]
+    fn the_recorded_flag_wins_over_the_name() {
+        let mut module = compiled();
+        let rid = with_bodies(&module)
+            .into_iter()
+            .find(|rid| {
+                let name = module.strings.get(module.tables.method_defs[*rid as usize - 1].name);
+                !name.contains("@this") && !name.starts_with('<')
+            })
+            .expect("a method with a plain name");
+        assert!(!module.method_facts(rid).unwrap().declares_this);
+        let offset = module.tables.method_defs[rid as usize - 1].body_offset as usize;
+        module.code[offset + 4] |= 0b1000_0100;
+        assert!(module.method_facts(rid).unwrap().declares_this);
+        let mut output = CaptureOutput::default();
+        let interp = crate::runner::bare_interp(&module, None, &mut output).unwrap();
+        assert!(interp.method_declares_this(rid));
+        assert!(interp.prepared(rid).unwrap().declares_this);
     }
 }

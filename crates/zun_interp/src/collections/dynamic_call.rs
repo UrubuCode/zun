@@ -723,19 +723,8 @@ impl<'a> Interp<'a> {
                         } else {
                             it.collect()
                         };
-                        let takes_this = !handle.is_bound()
-                            && self
-                                .module
-                                .tables
-                                .method_defs
-                                .get((handle.method_rid() as usize).wrapping_sub(1))
-                                .map(|method| {
-                                    let name = self.module.strings.get(method.name);
-                                    name.ends_with("@this>")
-                                        || name.ends_with("@this@rest>")
-                                        || name.ends_with("@this")
-                                })
-                                .unwrap_or(false);
+                        let takes_this =
+                            !handle.is_bound() && self.method_declares_this(handle.method_rid());
                         // A class instance method (`Class.prototype.m`) takes its
                         // receiver as the implicit first argument. This must test
                         // for a method *owned by a class*: a free function can own
@@ -1099,7 +1088,7 @@ impl<'a> Interp<'a> {
                                         let n = self.module.strings.get(method.name);
                                         !method.is_static
                                             && !n.starts_with('<')
-                                            && !n.contains("@this")
+                                            && !self.method_declares_this(handle.method_rid())
                                             && !n.starts_with("get_")
                                             && !n.starts_with("set_")
                                     });

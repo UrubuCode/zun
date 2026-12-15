@@ -169,6 +169,7 @@ impl Interp<'_> {
                 returns_value: false,
                 return_kind: 0,
                 closure_env: false,
+                facts: None,
                 local_kinds: &[],
                 handlers: Vec::new(),
                 code: &[],

@@ -342,6 +342,7 @@ fn check_once(
         symbol_call_guard: false,
         static_this: HashMap::new(),
         receiver_funcs: HashSet::new(),
+        this_marked: HashSet::new(),
         cur_static_class: None,
         static_init_class: None,
         closure_self_name: None,
@@ -1084,6 +1085,12 @@ struct Checker<'a> {
     /// Top-level functions declared with an explicit leading `this`
     /// parameter: their signature carries it as a hidden first parameter.
     receiver_funcs: HashSet<u32>,
+    /// Every function whose emitted name carries the `@this` marker, by
+    /// signature index: an explicit leading `this: T`, a static method that
+    /// takes the class value, a symbol-keyed instance method. This is the
+    /// structural source of `hir::Function::declares_this`; the name marker is
+    /// written from the same decisions, so the two cannot disagree.
+    this_marked: HashSet<u32>,
     /// Declaring class of the static method currently being checked (for `super`).
     cur_static_class: Option<u32>,
     static_init_class: Option<u32>,

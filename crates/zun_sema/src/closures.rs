@@ -359,6 +359,7 @@ impl Checker<'_> {
                     )
                 }
             },
+            declares_this: takes_this,
             param_count: function.params.len() as u16 + u16::from(takes_this),
             rest_param: function
                 .params

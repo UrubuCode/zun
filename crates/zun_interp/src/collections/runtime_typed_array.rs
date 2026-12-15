@@ -641,7 +641,7 @@ impl<'a> Interp<'a> {
             .map_err(|error| RunError::Malformed(error.to_string()))?;
         // A rest-parameter closure packs the surplus arguments itself (in
         // `call`), so it must see all of them.
-        if !self.module.strings.get(target.name).ends_with("@rest>") {
+        if !self.method_is_closure_rest(method_rid) {
             final_args.truncate(body.param_count as usize);
         }
         self.call(method_rid, final_args, None)

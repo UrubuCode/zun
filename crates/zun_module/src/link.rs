@@ -13,7 +13,7 @@
 //! [`LinkError::Unsupported`], because those would need cross-module identity
 //! (and a rebuilt type system) that the single-module interpreter does not have.
 
-use crate::{read_body, write_body_with_handlers, ExceptionHandler, Module};
+use crate::{read_body, write_body_with_facts, ExceptionHandler, Module};
 use zun_il::{decode_all, encode, Instruction, Operand};
 use zun_metadata::{MethodDef, StringIndex, TableKind, Token};
 
@@ -82,7 +82,11 @@ impl Module {
                 }
                 let handlers: Vec<ExceptionHandler> = body.handlers.clone();
                 let code = relocate_code(body.code, ext, &mut merged, base, count)?;
-                write_body_with_handlers(
+                // Every header flag is carried over, not only the ones this
+                // function used to know about: a relinked closure must keep its
+                // environment bit, and a body that records its static facts must
+                // keep recording them.
+                write_body_with_facts(
                     &mut merged.code,
                     body.param_count,
                     body.local_count,
@@ -91,6 +95,8 @@ impl Module {
                     body.local_kinds,
                     &code,
                     &handlers,
+                    body.closure_env,
+                    body.facts,
                 )
             };
             merged.tables.add_method_def(MethodDef {
@@ -209,6 +215,35 @@ mod tests {
         assert_eq!(merged.strings.get(StringIndex(i)), "hello");
         // The source module is untouched.
         assert_eq!(base.tables.method_defs.len(), 1);
+    }
+
+    /// Linking carries every body header flag across: the closure-environment
+    /// bit and the recorded static facts. It used to rebuild the header through
+    /// the plain writer, which dropped the environment bit.
+    #[test]
+    fn link_preserves_the_header_flags() {
+        use crate::{write_body_with_facts, BodyFacts};
+        let mut ext = Module::new();
+        let name = ext.strings.intern("c");
+        let facts = BodyFacts {
+            declares_this: true,
+            closure_rest: true,
+        };
+        let mut code = Vec::new();
+        encode(&Instruction::simple(Opcode::Ret), &mut code);
+        let body_offset =
+            write_body_with_facts(&mut ext.code, 2, 2, false, 0, &[7, 9], &code, &[], true, Some(facts));
+        ext.tables.add_method_def(MethodDef {
+            name,
+            signature: BlobIndex(0),
+            body_offset,
+            is_static: false,
+        });
+        let (merged, _) = Module::new().link(&ext).unwrap();
+        let body = read_body(&merged.code, merged.tables.method_defs[0].body_offset).unwrap();
+        assert!(body.closure_env, "the environment bit must survive a link");
+        assert_eq!(body.facts, Some(facts));
+        assert_eq!(merged.method_facts(1), Some(facts));
     }
 
     #[test]
