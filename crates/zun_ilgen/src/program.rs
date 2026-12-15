@@ -21,6 +21,15 @@ pub fn lower_linkable(program: &hir::Program) -> Module {
     lower_with(program, false)
 }
 
+/// `ZUN_NO_TYPED_ENV_KIND` turns the `Object` stamp on a typed capture environment
+/// off, so one binary can be measured both ways. Read once, at the point the
+/// lowering decision is made. It changes the emitted frame-signature bytes, so a
+/// prelude cache written with it set holds unstamped (correct, slower) bodies.
+fn typed_env_kind_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("ZUN_NO_TYPED_ENV_KIND").is_none())
+}
+
 fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
     let mut module = Module::new();
     module.requires_codegen = !program.codegen_sites.is_empty();
@@ -171,7 +180,24 @@ fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
                         source_end: span.end,
                     }),
             );
-        let local_kinds: Vec<u8> = closure.locals.iter().map(|t| jitkind_byte(*t)).collect();
+        let mut local_kinds: Vec<u8> = closure.locals.iter().map(|t| jitkind_byte(*t)).collect();
+        // Local 0 is the capture environment. Sema declares it `DynamicObject`
+        // for every closure because it cannot know the representation: the plan
+        // is chosen here, from the captures' slot kinds
+        // (`env_shape::emit_environment_types`). Only a `Typed` environment is a
+        // real class instance read with `ldfld`, and Tier 1 lowers `ldfld` only
+        // on an `Object` receiver, so only then is the slot stamped `Object`.
+        // A `Dynamic` environment (a `Function`-typed capture, or any
+        // dynamically compiled module) is read with `lddyn` and must stay
+        // `Other`: stamping it `Object` would hand `lddyn` a receiver the
+        // compiled code treats as a class instance.
+        if typed_env_kind_enabled()
+            && matches!(layout.env_plans.get(index), Some(crate::env_shape::EnvPlan::Typed { .. }))
+        {
+            if let Some(kind) = local_kinds.first_mut() {
+                *kind = zun_il::JitKind::Object.to_byte();
+            }
+        }
         // A closure never carries the rest flag: its rest-ness is the `@rest>` name
         // marker (readers must not consult a closure's blob for it).
         let signature = frame_signature(

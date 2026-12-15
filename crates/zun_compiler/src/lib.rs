@@ -434,7 +434,13 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // compiler-output change actually reach the prelude instead of silently not applying
 // until someone deletes the cache. Any future change to what ilgen emits for unchanged
 // prelude source needs one too.
-const PRELUDE_CACHE_VERSION: u16 = 7;
+// Version 8: a `Typed` capture environment's local 0 is stamped `Object` in the frame
+// signature (so Tier 1 can lower the capture `ldfld`) where it was `DynamicObject`.
+// Same source, different bytes, so it needs a bump. `ZUN_NO_TYPED_ENV_KIND` makes the
+// emitted bytes depend on the environment: a cache written with it set holds unstamped
+// bodies, which are correct but slower, and is not invalidated when the variable is
+// later unset. Delete the cache after toggling it.
+const PRELUDE_CACHE_VERSION: u16 = 8;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {
