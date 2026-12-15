@@ -564,6 +564,7 @@ fn route_expr(expr: &mut Expr, routes: &BTreeMap<FuncIndex, Vec<Specialization>>
         | ExprKind::Assign { value, .. }
         | ExprKind::Yield { value }
         | ExprKind::BoxAny { value }
+        | ExprKind::CellNew { value }
         | ExprKind::StaticFieldSet { value, .. }
         | ExprKind::Convert { value } => route_expr(value, routes),
 

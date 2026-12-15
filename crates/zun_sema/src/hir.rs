@@ -367,6 +367,24 @@ pub struct Capture {
     pub mode: CaptureMode,
     /// Source location for this binding in the enclosing scope.
     pub source: CaptureSource,
+    /// Whether the binding may still hold the *absent* sentinel when the
+    /// environment is built, despite its declared type.
+    ///
+    /// This is a definite-assignment answer, and it decides whether IL
+    /// generation may give the capture an unboxed environment slot. A frame's
+    /// non-parameter locals start as `undefined` and a typed parameter the
+    /// caller omitted keeps the `null` sentinel its default prologue tests for
+    /// (`zun_interp::metadata`), so `function mk(k: number) { return () => k }`
+    /// reached through `(mk as any)()` reads back `undefined` today — which is
+    /// also what node answers. An unboxed `f64` slot cannot hold that: `newobj`
+    /// validates `slot_fit` and *throws* on `undefined`, so typing that slot
+    /// would turn a performance change into a TypeError. Such a capture gets an
+    /// `any` slot instead.
+    ///
+    /// The flag is a property of the binding, not of one frame, so an inherited
+    /// capture carries the answer of the binding it re-reads and parent and
+    /// child agree on the slot kind without a second analysis.
+    pub may_be_absent: bool,
 }
 
 /// A capture together with the expression evaluated in the enclosing scope
@@ -685,6 +703,14 @@ pub enum ExprKind {
     CaptureRef { environment_slot: u16 },
     /// Store a value through a shared cell.
     CellStore { slot: LocalSlot, value: Box<Expr> },
+    /// A fresh shared cell holding `value`.
+    ///
+    /// A `for` loop's per-iteration binding moves a captured loop variable into
+    /// a new cell before each update, so closures made in earlier iterations
+    /// keep observing their own iteration's value. The cell is a typed instance
+    /// of one shared class, so the shape is a node of its own rather than an
+    /// object literal with a `$value` key.
+    CellNew { value: Box<Expr> },
     /// Load a top-level function value.
     FunctionRef { func: FuncIndex },
     /// Construct a closure value from a synthetic function and environment.

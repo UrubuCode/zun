@@ -71,21 +71,18 @@ pub(super) fn rewrite_boxed_lets(statements: &mut [hir::Stmt], boxed: &HashSet<h
                         kind: hir::ExprKind::Assign {
                             slot,
                             value: Box::new(hir::Expr {
-                                kind: hir::ExprKind::DynamicObjectLiteral {
-                                    entries: vec![hir::ObjectEntry::Data {
-                                        key: hir::ObjectKey::Named("$value".to_string()),
-                                        value: hir::Expr {
-                                            kind: hir::ExprKind::BoxAny {
-                                                value: Box::new(hir::Expr {
-                                                    kind: hir::ExprKind::CellLoad { slot },
-                                                    ty: Ty::Any,
-                                                    span,
-                                                }),
-                                            },
-                                            ty: Ty::Any,
-                                            span,
+                                kind: hir::ExprKind::CellNew {
+                                    value: Box::new(hir::Expr {
+                                        kind: hir::ExprKind::BoxAny {
+                                            value: Box::new(hir::Expr {
+                                                kind: hir::ExprKind::CellLoad { slot },
+                                                ty: Ty::Any,
+                                                span,
+                                            }),
                                         },
-                                    }],
+                                        ty: Ty::Any,
+                                        span,
+                                    }),
                                 },
                                 ty: Ty::DynamicObject,
                                 span,

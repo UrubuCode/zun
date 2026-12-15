@@ -69,8 +69,12 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             let slot = slot_offset + index as u16;
             let mut omitted = None;
             if is_cell(slot) {
+                // A typed cell's value is one `ldfld`/`stfld` away instead of a
+                // string-keyed dictionary probe; `emit_cell_load`/`store` pick
+                // the spelling. Both store forms leave the stored value on the
+                // stack, so the `pop` below is unchanged.
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
-                self.emit_dynamic_load("$value");
+                self.emit_cell_load_raw();
                 if locals.get(slot as usize) == Some(&zun_sema::hir::Ty::Any) {
                     self.emit(Instruction::simple(Opcode::ConstUndef));
                 } else {
@@ -78,7 +82,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                     self.emit(Instruction::simple(Opcode::CmpEq));
                     omitted = Some(self.emit_branch(Opcode::BranchTrue));
                     self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
-                    self.emit_dynamic_load("$value");
+                    self.emit_cell_load_raw();
                     self.emit(Instruction::simple(Opcode::ConstUndef));
                 }
                 self.emit(Instruction::simple(Opcode::CmpEq));
@@ -88,8 +92,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
                 }
                 self.emit(Instruction::new(Opcode::LoadLocal, Operand::Local(slot)));
                 self.expr(default);
-                self.emit(Instruction::simple(Opcode::BoxAny));
-                self.emit_dynamic_store("$value");
+                self.emit_cell_store();
                 self.emit(Instruction::simple(Opcode::Pop));
                 self.patch_to_here(skip);
                 continue;

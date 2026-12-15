@@ -285,3 +285,206 @@ fn promoted_loop_counter_lowers_to_integer_il() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), want);
 }
+
+/// The environment classes a lowered module declares, by name, with each one's
+/// field kind bytes. Environment and cell classes are the only ones whose names
+/// are bracketed (`type_rid_of` is a last-wins name map, so they must be
+/// unspellable).
+fn environment_types(module: &Module) -> Vec<(String, Vec<u8>)> {
+    module
+        .tables
+        .type_defs
+        .iter()
+        .map(|ty| (module.strings.get(ty.name).to_string(), ty))
+        .filter(|(name, _)| name.starts_with('<'))
+        .map(|(name, ty)| {
+            let kinds = (ty.field_start..ty.field_end)
+                .map(|rid| module.tables.field_defs[rid as usize - 1].kind)
+                .collect();
+            (name, kinds)
+        })
+        .collect()
+}
+
+fn body_text(module: &Module, index: usize) -> String {
+    let body = read_body(&module.code, module.tables.method_defs[index].body_offset)
+        .expect("a lowered body reads back");
+    disassemble(body.code).unwrap()
+}
+
+#[test]
+fn a_capture_less_closure_is_built_with_newobj_not_new_dynamic() {
+    // `alloc_dynamic` was ~2.9 µs of the ~3.5 µs a *capture-less* closure cost,
+    // against ~0.6 µs for a Tier 0 `newobj`. 54% of the closures in `tests/`
+    // capture nothing, so this is the shape the stage exists for.
+    let module = lower_src("function main() { let f = () => 2; }");
+    let text = body_text(&module, 0);
+    assert!(text.contains("newobj"), "{text}");
+    assert!(!text.contains("new.dynamic"), "{text}");
+    assert!(text.contains("mkclosure"), "{text}");
+    assert!(environment_types(&module)
+        .iter()
+        .any(|(name, kinds)| name == "<env0>" && kinds.is_empty()));
+}
+
+#[test]
+fn closures_with_the_same_capture_shape_share_one_class() {
+    // One TypeDef per *closure* is the wrong shape: `TypeSystem::from_module`
+    // resizes every type's vtable to the number of distinct method names in the
+    // module, so types × names costs megabytes for the 430-closure file in
+    // `tests/`. Shape keying bounds a module to a few dozen types.
+    let module = lower_src(
+        "function a(): () => number { const n: number = 1; return () => n; }\n\
+         function b(): () => number { const m: number = 2; return () => m; }\n\
+         function c(): () => number { return () => 3; }\n\
+         function d(): () => number { return () => 4; }",
+    );
+    let types = environment_types(&module);
+    assert_eq!(types.len(), 3, "<cell>, <env0> and one one-field shape: {types:?}");
+    assert_eq!(
+        types.iter().filter(|(name, _)| name == "<env0>").count(),
+        1,
+        "{types:?}"
+    );
+}
+
+#[test]
+fn a_definitely_assigned_number_capture_gets_an_unboxed_slot() {
+    let module = lower_src("function a(): () => number { const n: number = 1; return () => n; }");
+    let f64_kind = jitkind_byte(Ty::F64);
+    assert!(
+        environment_types(&module)
+            .iter()
+            .any(|(_, kinds)| kinds == &vec![f64_kind]),
+        "{:?}",
+        environment_types(&module)
+    );
+}
+
+#[test]
+fn a_captured_parameter_gets_an_any_slot_because_it_may_be_absent() {
+    // `(a as any)()` leaves a typed parameter holding the omitted-argument
+    // sentinel, which reads back as `undefined` — and `newobj` *throws* on
+    // `undefined` into an unboxed slot, where the dictionary stored it
+    // silently. Typing this slot would turn the stage into a TypeError.
+    let module = lower_src("function a(n: number): () => number { return () => n; }");
+    let types = environment_types(&module);
+    assert!(
+        types.iter().any(|(_, kinds)| kinds == &vec![14u8]),
+        "expected one `any` slot: {types:?}"
+    );
+    assert!(
+        !types.iter().any(|(_, kinds)| kinds == &vec![jitkind_byte(Ty::F64)]),
+        "{types:?}"
+    );
+}
+
+#[test]
+fn a_function_typed_capture_keeps_the_dictionary_environment() {
+    // A `Function` field decodes to `Void` (`zun_interp::value`), so a capture
+    // whose checked type is `Ty::Function` keeps `new.dynamic` — all or nothing
+    // for that closure, since `newobj` is refused if *any* field of the type
+    // fails. The dictionary carries it as the raw value `stdyn` routes to the
+    // environment's function slot, with no `box.any`.
+    let module = lower_src("function a(f: Function): () => number { return () => f(1); }");
+    let text = body_text(&module, 0);
+    assert!(text.contains("new.dynamic"), "{text}");
+    assert!(!text.contains("newobj"), "{text}");
+    assert!(!text.contains("box.any"), "{text}");
+    // No environment class is synthesized for it, only the shared cell class.
+    assert_eq!(
+        environment_types(&module)
+            .iter()
+            .filter(|(name, _)| name.starts_with("<env"))
+            .count(),
+        0,
+        "{:?}",
+        environment_types(&module)
+    );
+}
+
+#[test]
+fn a_callable_typed_by_an_arrow_annotation_gets_an_any_slot_not_the_dictionary() {
+    // Only the `Function` spelling is `Ty::Function`. `(x: number) => number`
+    // is not, so its capture takes an `any` slot — which carries a callable
+    // correctly, because `Value::box_any` wraps a function value in a function
+    // cell and `unbox_any` recovers it through `Heap::function_of_cell`. The
+    // closure.rs comment that said a function value "cannot box to `Any`"
+    // predates that; `equivalence_closure_environment.rs` runs the shape.
+    for src in [
+        "function a(f: (x: number) => number): () => number { return () => f(1); }",
+        "function a(f: any): () => number { return () => f(1); }",
+    ] {
+        let module = lower_src(src);
+        let text = body_text(&module, 0);
+        assert!(text.contains("newobj"), "{src}: {text}");
+        assert!(!text.contains("new.dynamic"), "{src}: {text}");
+        assert!(
+            environment_types(&module)
+                .iter()
+                .any(|(name, kinds)| name == "<env:14>" && kinds == &vec![14u8]),
+            "{src}: {:?}",
+            environment_types(&module)
+        );
+    }
+}
+
+#[test]
+fn a_mutated_capture_is_a_reference_slot_pointing_at_a_shared_cell() {
+    let module = lower_src(
+        "function a(): () => number { let n: number = 1; n = n + 1; return () => n; }",
+    );
+    let types = environment_types(&module);
+    let object = zun_il::JitKind::Object.to_byte();
+    assert!(
+        types.iter().any(|(_, kinds)| kinds == &vec![object]),
+        "{types:?}"
+    );
+    // The cell itself is one shared class with a single `any` field: it
+    // outlives the frame that made it and is read through environment slots by
+    // closures that never see its creator, so its field kind has to be one all
+    // of them agree on.
+    assert!(
+        types
+            .iter()
+            .any(|(name, kinds)| name == "<cell>" && kinds == &vec![14u8]),
+        "{types:?}"
+    );
+    // The cell is created with `newobj`, not `new.dynamic`.
+    let text = body_text(&module, 0);
+    assert!(!text.contains("new.dynamic"), "{text}");
+}
+
+#[test]
+fn a_program_without_closures_declares_no_synthetic_types() {
+    // Nothing creates a cell but a closure capture, so a closure-free program
+    // needs no synthetic metadata and its tables are untouched by this stage.
+    let module = lower_src("function main() { let n: number = 1; print(n); }");
+    assert_eq!(environment_types(&module), Vec::new());
+}
+
+#[test]
+fn a_linkable_module_declares_no_types_so_it_can_still_be_linked() {
+    // `zun_module::link` refuses an ephemeral module that declares a type —
+    // `relocate_token` only relocates a `MethodDef`, and `zun_interp::eval`
+    // publishes the linked module without rebuilding its `TypeSystem`. Emitting
+    // `<cell>` unconditionally broke every `new Function` body, including ones
+    // with no closure at all. Dynamically compiled code therefore keeps the
+    // `DynamicObject` environment.
+    let src = "function main() { let n: number = 1; const f = () => n; print(f()); }";
+    let linked = {
+        let mut diags = Vec::new();
+        let ast = zun_syntax::oxc::parse_subset(src, true).expect("oxc parse");
+        let hir = zun_sema::check(src, &ast, &mut diags);
+        assert!(diags.is_empty(), "sema: {diags:?}");
+        crate::lower_linkable(&hir)
+    };
+    assert!(linked.tables.type_defs.is_empty());
+    assert!(linked.tables.field_defs.is_empty());
+    let text = body_text(&linked, 0);
+    assert!(text.contains("new.dynamic"), "{text}");
+    assert!(!text.contains("newobj"), "{text}");
+    // The ordinary path still gets the typed representation for the same source.
+    let ordinary = lower_src(src);
+    assert!(body_text(&ordinary, 0).contains("newobj"));
+}

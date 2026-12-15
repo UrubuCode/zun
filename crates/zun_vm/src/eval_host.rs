@@ -24,7 +24,11 @@ fn is_identifier(name: &str) -> bool {
 
 /// Compile `source` and collect its diagnostics into one [`EvalError`].
 fn compile_source(source: &str) -> Result<Module, EvalError> {
-    zun_compiler::compile_without_prelude(source, &[]).map_err(|diagnostics| {
+    // `compile_linkable`, not `compile_without_prelude`: the result goes
+    // through `Module::link`, which refuses an ephemeral module that declares
+    // a type, so closure environments and cells keep the `DynamicObject`
+    // representation in dynamically compiled code.
+    zun_compiler::compile_linkable(source, &[]).map_err(|diagnostics| {
         EvalError(
             diagnostics
                 .iter()

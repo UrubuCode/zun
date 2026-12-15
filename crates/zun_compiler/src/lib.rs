@@ -478,9 +478,30 @@ pub fn read_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<Module, P
     zun_module::Module::read(payload).map_err(|error| PreludeCacheError::Invalid(error.to_string()))
 }
 
+/// Compile a module that will be `zun_module::link`ed into a live one
+/// (`new Function`, indirect `eval`).
+///
+/// Identical to [`compile_without_prelude`] except that IL generation declares
+/// no types: `link` refuses an ephemeral module that declares one. See
+/// [`zun_ilgen::lower_linkable`].
+pub fn compile_linkable(
+    source: &str,
+    external_functions: &[zun_sema::check::ExternalFunction],
+) -> Result<Module, Vec<Diagnostic>> {
+    compile_source_with_externals_linkable(source, external_functions, true)
+}
+
 fn compile_source_with_externals(
     source: &str,
     external_functions: &[zun_sema::check::ExternalFunction],
+) -> Result<Module, Vec<Diagnostic>> {
+    compile_source_with_externals_linkable(source, external_functions, false)
+}
+
+fn compile_source_with_externals_linkable(
+    source: &str,
+    external_functions: &[zun_sema::check::ExternalFunction],
+    linkable: bool,
 ) -> Result<Module, Vec<Diagnostic>> {
     // OXC is the single parser (PLAN §89). The standard prelude now uses modern
     // TypeScript (generators, getters, generic annotations) that the transitional
@@ -493,14 +514,24 @@ fn compile_source_with_externals(
             .map(Diagnostic::error)
             .collect::<Vec<_>>()
     })?;
-    compile_program_with_externals(source, ast, Vec::new(), external_functions)
+    compile_program_with_externals_linkable(source, ast, Vec::new(), external_functions, linkable)
 }
 
 fn compile_program_with_externals(
     source: &str,
     ast: zun_syntax::ast::Program,
+    diagnostics: Vec<Diagnostic>,
+    external_functions: &[zun_sema::check::ExternalFunction],
+) -> Result<Module, Vec<Diagnostic>> {
+    compile_program_with_externals_linkable(source, ast, diagnostics, external_functions, false)
+}
+
+fn compile_program_with_externals_linkable(
+    source: &str,
+    ast: zun_syntax::ast::Program,
     mut diagnostics: Vec<Diagnostic>,
     external_functions: &[zun_sema::check::ExternalFunction],
+    linkable: bool,
 ) -> Result<Module, Vec<Diagnostic>> {
     if diagnostics.iter().any(is_error) {
         return Err(diagnostics);
@@ -518,7 +549,11 @@ fn compile_program_with_externals(
     if diagnostics.iter().any(is_error) {
         return Err(diagnostics);
     }
-    Ok(zun_ilgen::lower(&hir))
+    Ok(if linkable {
+        zun_ilgen::lower_linkable(&hir)
+    } else {
+        zun_ilgen::lower(&hir)
+    })
 }
 
 /// Compile the subset accepted by the native OXC frontend.

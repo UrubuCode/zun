@@ -1908,3 +1908,60 @@ sink that was made to carry it". The rule is the frame: within one JIT frame a
 variable; a parameter, a return value, a field or static slot and an OSR entry
 parameter are one word each and drop it. Both comments now state it, because the
 next reader will find one and not the other.
+
+## 2026-12-14 — the typed, shape-shared closure capture environment
+
+**5. FIXED (this change) — finding 2 above.** `lower_closure` builds an instance
+of a class keyed on the ordered slot-kind vector and `newobj`s it; the cell is a
+shared one-field class too. `NewDynamic` is now reached only by a closure with a
+`Function`-typed by-value capture. The remaining Tier 1 decline is the first one
+in finding 2's trace: `eligible::function_value_call_ok` refuses a rid-0
+`CallIndirect` for whole methods as much as for loop regions, so a
+closure-creating method still declines, and a GC test of `op_make_closure`'s
+stack-map environment is still not reachable from TypeScript. That is the next
+stage, not this one.
+
+**6. OPEN — a by-value capture of a *module-scope* binding keeps an `any` slot,
+because `declare_forward_captures` returns early at module scope.** There, a
+binding declared below a closure that reads it gets no forward cell — it is
+"reached through the realm store" — so the closure still reads the frame slot
+while it holds `undefined`, and nothing at capture-analysis time separates that
+from an ordinary read. `hir::Capture::may_be_absent` is therefore set for every
+module-scope capture. It costs the field typing, not the allocation this change
+removes, and the fix is a module-scope definite-assignment answer rather than
+anything in `zun_ilgen`.
+
+**7. OPEN — cells are one shared `any`-field class, not one per value kind.**
+The design called for `<cell:f64>`, `<cell:obj>` and so on. Two things argue
+against it and were not resolved here. A cell outlives the frame that made it
+and is read by closures that only ever see it through an environment slot, so
+its field kind has to be one every frame that touches it agrees on; and
+`emit_param_cells` builds a captured parameter's cell *before* the default-value
+prologue runs, where a typed parameter the caller omitted still holds the `null`
+sentinel, which an unboxed slot refuses (`newobj` throws). The measured cost —
+`alloc_dynamic`'s heap object plus its `dynamic_objects` side-table insert — is
+removed either way; what a per-kind cell would additionally save is one
+`any_fields` insert per cell.
+
+**8. OPEN — `loop_counters` and `typed_element_locals` rewrite `cx.locals[slot]`
+after capture analysis has copied the type into `hir::Capture::ty`.** Both
+narrow (`Any` → `F64`, `F64` → `Int`), so a stale `Capture::ty` is the *wider*
+type and the slot kind chosen from it is conservative, which is safe here. A
+pass that ever widened a captured local after the fact would instead put a value
+in a slot that refuses it, and `newobj` would throw. Nothing asserts the two
+agree.
+
+**9. FIXED (this change) — dynamically compiled code may declare no types, and
+the first cut of this stage made every `new Function` body declare one.**
+`zun_module::link` rejects an ephemeral module with a non-empty `type_defs`,
+`field_defs`, `type_refs`, `member_refs` or `module_refs`, because
+`relocate_token` relocates only a `MethodDef` and `zun_interp::eval` publishes
+the linked module *without* rebuilding its `TypeSystem` — an appended TypeDef
+would have no descriptor. Emitting `<cell>` unconditionally therefore broke
+`sloppy-this-in-new-function`, `module-scope-and-global-object` and
+`scoping-functions-and-calls`, every line of them, including bodies with no
+closure. `zun_ilgen::lower_linkable` / `zun_compiler::compile_linkable` keep the
+`DynamicObject` representation for that path. Lifting the restriction properly
+means relocating the TypeDef/FieldDef tables at link time *and* refreshing the
+interpreter's type system when the grown module is published; then dynamically
+compiled closures would get typed environments too.

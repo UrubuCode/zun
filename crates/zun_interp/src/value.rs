@@ -274,7 +274,11 @@ pub const FIELD_STRING: u8 = 12;
 /// bytes and does not fit the 8-byte field slot, so it is carried in the heap's
 /// `any_fields` side table (box/unbox), keyed by owner address and slot. The
 /// byte is appended after the existing kinds so stored kind bytes stay stable.
-pub const FIELD_ANY: u8 = 14;
+///
+/// Defined by the format crate beside `JitKind::to_byte`, which leaves 14
+/// unassigned for it, and re-exported here because this is where readers of a
+/// field kind byte look for it.
+pub use zun_il::FIELD_ANY;
 
 /// Read a field from an object, consulting the `any_fields` side table for
 /// `FIELD_ANY` slots and the inline slot otherwise. An absent `any` field is

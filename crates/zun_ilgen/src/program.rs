@@ -3,6 +3,25 @@ use super::*;
 
 /// Lower a checked program into a `.zm` module.
 pub fn lower(program: &hir::Program) -> Module {
+    lower_with(program, true)
+}
+
+/// [`lower`] for a module that will be `zun_module::link`ed into a live one
+/// (`new Function`, indirect `eval`).
+///
+/// Such a module may declare no types: `link` refuses one that does, because
+/// `relocate_token` only relocates a `MethodDef` and `zun_interp::eval`
+/// publishes the linked module without rebuilding its `TypeSystem`, so an
+/// appended TypeDef would have no descriptor. Closure environments and cells
+/// therefore keep the `DynamicObject` representation here. Lifting this means
+/// relocating the TypeDef/FieldDef tables *and* refreshing the interpreter's
+/// type system at link time, which is a change to the eval path, not to this
+/// one.
+pub fn lower_linkable(program: &hir::Program) -> Module {
+    lower_with(program, false)
+}
+
+fn lower_with(program: &hir::Program, synthetic_environments: bool) -> Module {
     let mut module = Module::new();
     module.requires_codegen = !program.codegen_sites.is_empty();
     module.codegen_sites = program.codegen_sites.clone();
@@ -45,7 +64,17 @@ pub fn lower(program: &hir::Program) -> Module {
             });
         }
     }
-    let layout = emit_classes(program, &mut module);
+    let (type_tokens, field_tokens) = emit_classes(program, &mut module);
+    // After the classes, so a class TypeDef RID is still its index plus one,
+    // and before any body, so every `newobj <env>` token already exists.
+    let (env_plans, cell) =
+        crate::env_shape::emit_environment_types(program, &mut module, synthetic_environments);
+    let layout = Layout {
+        type_tokens,
+        field_tokens,
+        env_plans,
+        cell,
+    };
 
     // Reserve one MethodDef per function first so call sites can name any
     // function by token regardless of order. body_offset is patched after
@@ -297,8 +326,12 @@ fn total_methods(program: &hir::Program) -> usize {
     program.classes.iter().map(|c| c.methods.len()).sum()
 }
 
-/// Emit TypeDef and FieldDef rows for every class and return their tokens.
-fn emit_classes(program: &hir::Program, module: &mut Module) -> Layout {
+/// Emit TypeDef and FieldDef rows for every class and return their tokens:
+/// the TypeDef token per class index, and the FieldDef tokens per class.
+fn emit_classes(
+    program: &hir::Program,
+    module: &mut Module,
+) -> (Vec<Token>, Vec<Vec<Token>>) {
     let mut type_tokens = Vec::with_capacity(program.classes.len());
     let mut field_tokens = Vec::with_capacity(program.classes.len());
 
@@ -353,10 +386,7 @@ fn emit_classes(program: &hir::Program, module: &mut Module) -> Layout {
         field_tokens.push(this_class_fields);
     }
 
-    Layout {
-        type_tokens,
-        field_tokens,
-    }
+    (type_tokens, field_tokens)
 }
 
 /// Intern the signature for a method from the same values its body frame is

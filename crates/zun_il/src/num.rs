@@ -108,6 +108,14 @@ pub enum JitKind {
     Other,
 }
 
+/// The field value-type code for a dynamically-typed (`any`) field.
+///
+/// An `Any` is two words and does not fit the one-word field slot, so an `any`
+/// field lives in the heap's side table rather than inline. The byte sits in the
+/// same space as [`JitKind::to_byte`], which is why 14 is left unassigned there;
+/// it is defined here, beside that encoding, so the two cannot drift apart.
+pub const FIELD_ANY: u8 = 14;
+
 impl JitKind {
     /// Encode as one byte for a method-body frame.
     pub fn to_byte(self) -> u8 {
@@ -117,7 +125,7 @@ impl JitKind {
             JitKind::Object => 11,
             JitKind::String => 12,
             JitKind::Array => 13,
-            // 14 is reserved for the interpreter's `FIELD_ANY` side-table code.
+            // 14 is [`FIELD_ANY`] above, not a `JitKind`.
             JitKind::Function => 15,
             JitKind::Other => 255,
         }

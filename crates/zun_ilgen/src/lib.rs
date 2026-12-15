@@ -152,6 +152,11 @@ struct Layout {
     type_tokens: Vec<Token>,
     /// FieldDef token per (class index, field slot).
     field_tokens: Vec<Vec<Token>>,
+    /// How each closure's capture environment is represented, by closure index
+    /// (parallel to `Program::closures`). See [`env_shape`].
+    env_plans: Vec<EnvPlan>,
+    /// How a shared closure cell is represented.
+    cell: CellRep,
 }
 
 /// How a [`hir::ExprKind::RegexMatch`] is lowered: either to a call to the
@@ -218,12 +223,15 @@ struct FnLowerer<'a, 'b> {
 }
 
 mod emit;
+mod env_shape;
 mod expr;
 mod function;
 mod program;
 mod stmt;
 
-pub use program::lower;
+use env_shape::{CellRep, EnvPlan};
+
+pub use program::{lower, lower_linkable};
 
 #[cfg(test)]
 mod tests;

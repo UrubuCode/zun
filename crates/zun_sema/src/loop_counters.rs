@@ -536,6 +536,7 @@ pub(crate) fn expr_children(expr: &mut Expr) -> Vec<&mut Expr> {
         | ImportDynamic { specifier: value }
         | Yield { value }
         | BoxAny { value }
+        | CellNew { value }
         | Convert { value }
         | StaticFieldSet { value, .. }
         | Unary { operand: value, .. }

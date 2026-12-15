@@ -470,6 +470,23 @@ impl Checker<'_> {
                         hir::CaptureMode::ByValue
                     },
                     source: hir::CaptureSource::Local(outer_slot),
+                    // A parameter slot may hold the omitted-argument sentinel
+                    // (`Value::Null` for a typed parameter) when the capture is
+                    // read, because a closure can be built before — or without
+                    // — the default-value prologue that replaces it; a forward
+                    // slot holds the uninitialized mark. Every other local has
+                    // run its own `Let` by the time a capture reads it.
+                    // A module-scope binding gets no forward cell at all
+                    // (`declare_forward_captures` returns early there, because
+                    // such a binding is reached through the realm store), so a
+                    // closure written above the declaration still reads the
+                    // frame slot while it is `undefined`. Nothing at this point
+                    // distinguishes that from an ordinary read, so every
+                    // module-scope capture keeps an `any` slot; it costs the
+                    // field typing, not the allocation this stage removes.
+                    may_be_absent: (outer_slot as usize) < cx.param_slot_count
+                        || cx.forward_slots.contains(&outer_slot)
+                        || cx.is_module_scope,
                 }
             })
             .chain(

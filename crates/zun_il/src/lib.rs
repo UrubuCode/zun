@@ -21,7 +21,7 @@ pub mod opcode;
 pub mod signature;
 
 pub use nullish::NullKind;
-pub use num::{JitKind, NumKind};
+pub use num::{FIELD_ANY, JitKind, NumKind};
 pub use signature::{MethodSig, SigError};
 
 pub use disasm::disassemble;

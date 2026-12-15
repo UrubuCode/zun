@@ -29,6 +29,7 @@ impl<'a, 'b> FnLowerer<'a, 'b> {
             ExprKind::SelfClosure => self.lower_self_closure(),
             ExprKind::CaptureRef { environment_slot } => self.lower_capture_ref(environment_slot),
             ExprKind::CellStore { slot, value } => self.lower_cell_store(slot, value),
+            ExprKind::CellNew { value } => self.lower_cell_new(value),
             ExprKind::FunctionRef { func } => self.lower_function_ref(func),
             ExprKind::Closure { function, captures } => self.lower_closure(function, captures),
             ExprKind::CaptureLoad {

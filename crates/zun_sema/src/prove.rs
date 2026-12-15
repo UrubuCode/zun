@@ -515,6 +515,7 @@ fn walk_expr(expr: &Expr, owner: FuncIndex, in_closure: bool, facts: &mut Facts)
         | ExprKind::Assign { value, .. }
         | ExprKind::Yield { value }
         | ExprKind::BoxAny { value }
+        | ExprKind::CellNew { value }
         | ExprKind::StaticFieldSet { value, .. }
         | ExprKind::Convert { value } => walk_expr(value, owner, in_closure, facts),
 
