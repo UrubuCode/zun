@@ -41,6 +41,17 @@ pub(crate) struct PreparedMethod<'a> {
     pub(crate) has_rest: bool,
     /// The body begins with `async_start`, so entering it starts a coroutine.
     pub(crate) starts_with_async_start: bool,
+    /// The method name carries `@this`: its hidden first parameter is the
+    /// receiver (`handle_declares_this`, which fetched the name per call).
+    pub(crate) declares_this: bool,
+    /// The body is a generator (`method_contains_yield`, which hashed per call).
+    pub(crate) contains_yield: bool,
+    /// The signature blob is the rest marker (`MethodSig::is_rest`), the other
+    /// spelling of a rest parameter next to the `@rest>` name in `has_rest`.
+    pub(crate) signature_is_rest: bool,
+    /// The method is an instance method of a class (`method_rid_is_instance_method`,
+    /// a scan of every type def), whose receiver a callback path supplies itself.
+    pub(crate) is_instance_method: bool,
 }
 
 impl<'a> Interp<'a> {
@@ -83,6 +94,10 @@ impl<'a> Interp<'a> {
         let decoded = DecodedBody::build(body.code);
         let prepared = Rc::new(PreparedMethod {
             has_rest: module.strings.get(method.name).ends_with("@rest>"),
+            declares_this: module.strings.get(method.name).contains("@this"),
+            contains_yield: decoded.contains_yield(),
+            signature_is_rest: zun_il::MethodSig::is_rest(&module.blobs, method.signature),
+            is_instance_method: self.method_rid_is_instance_method(method_rid),
             starts_with_async_start: decoded.first_opcode() == Some(Opcode::AsyncStart),
             decoded,
             body,
@@ -106,5 +121,52 @@ impl<'a> Interp<'a> {
     /// emptied, and it refills on the next call to each method.
     pub(crate) fn forget_prepared_methods(&self) {
         self.prepared.borrow_mut().clear();
+    }
+}
+
+/// Whether a call through a plain function value takes the shared fast path:
+/// on unless `ZUN_T0_NO_FAST_INDIRECT` is set. Read once per process, when the
+/// first interpreter is built, never per call.
+pub(crate) fn fast_indirect_default() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("ZUN_T0_NO_FAST_INDIRECT").is_none())
+}
+
+impl<'a> Interp<'a> {
+    /// The prepared callee when a call through `handle` may take the fast
+    /// indirect path, else `None` (the caller then runs the general path).
+    ///
+    /// Plain means a declared function or closure: not bound (which also covers
+    /// a `withResolvers` settler), not a generator-method or built-in-method
+    /// value ([`zun_core::FunctionHandle::is_plain`]), and a method whose own
+    /// facts say it needs none of the dynamic-call machinery: no `@this`
+    /// receiver, not an instance method, no rest parameter (by name or by
+    /// signature), not a generator,
+    /// not an async start. A handle carrying an environment must name a closure
+    /// method and a handle without one must not, or the call is not the shape
+    /// the general path prepends an environment for.
+    ///
+    /// Everything that is not a `Value::Function` (a function box, an
+    /// `any`-carried callee, a proxy, a class descriptor) never reaches here:
+    /// the caller matches on the value first.
+    pub(crate) fn plain_callee(
+        &self,
+        handle: zun_core::FunctionHandle,
+    ) -> Option<Rc<PreparedMethod<'a>>> {
+        if !self.fast_indirect || !handle.is_plain() {
+            return None;
+        }
+        let prepared = self.prepared(handle.method_rid()).ok()?;
+        if prepared.declares_this
+            || prepared.contains_yield
+            || prepared.has_rest
+            || prepared.signature_is_rest
+            || prepared.is_instance_method
+            || prepared.starts_with_async_start
+            || handle.environment().is_some() != prepared.body.closure_env
+        {
+            return None;
+        }
+        Some(prepared)
     }
 }

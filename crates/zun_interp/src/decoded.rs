@@ -34,6 +34,19 @@ impl DecodedBody {
         })
     }
 
+    /// Whether the body is a generator: a `yield` reached before any
+    /// `async_start` (an async function's own coroutine start ends the scan).
+    pub(crate) fn contains_yield(&self) -> bool {
+        for (instruction, _) in &self.instructions {
+            match instruction.opcode {
+                Opcode::AsyncStart => return false,
+                Opcode::Yield => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// The opcode of the body's first instruction, if it decodes.
     pub(crate) fn first_opcode(&self) -> Option<Opcode> {
         self.instructions.first().map(|(instr, _)| instr.opcode)

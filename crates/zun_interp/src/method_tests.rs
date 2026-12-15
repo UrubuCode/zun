@@ -1140,7 +1140,7 @@ fn executes_indirect_call_with_closure_environment() {
         &code,
     );
     module.tables.add_method_def(MethodDef {
-        name: module.strings.intern("capturedAddOne"),
+        name: module.strings.intern("<closure@1@capturedAddOne>"),
         signature: zun_metadata::BlobIndex(0),
         body_offset: target_offset,
         is_static: false,
@@ -1253,7 +1253,7 @@ fn closure_indirect_module(token_rid: u32, flag_closure_env: bool, allocations: 
         write_body(&mut module.code, 2, 2, true, f64_kind, &local_kinds, &code)
     };
     module.tables.add_method_def(MethodDef {
-        name: module.strings.intern("capturedAddOne"),
+        name: module.strings.intern("<closure@1@capturedAddOne>"),
         signature: zun_metadata::BlobIndex(0),
         body_offset: target_offset,
         is_static: false,
@@ -1340,11 +1340,17 @@ fn closure_indirect_module(token_rid: u32, flag_closure_env: bool, allocations: 
 fn a_closure_called_through_a_concrete_token_runs_and_reads_its_capture() {
     let module = closure_indirect_module(1, true, 0);
     let mut output = CaptureOutput::default();
+    let before = crate::call_fast::TAKEN.with(|taken| taken.get());
     let result = run(&module, &mut output).expect("run concrete-token closure call");
     assert!(
         matches!(result, Value::Float(42.0, zun_il::NumKind::F64)),
         "expected 41 + 0 + 1, got {result:?}"
     );
+    // The call is a plain closure with the exact arity, so it is the fast path
+    // that answered it (unless the kill switch is set).
+    if crate::prepared::fast_indirect_default() {
+        assert!(crate::call_fast::TAKEN.with(|taken| taken.get()) > before);
+    }
 }
 
 /// The half of the guard that stays. A concrete token is a monomorphism

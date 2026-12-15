@@ -101,6 +101,10 @@ pub(super) struct Interp<'a> {
     /// `new Function` replaces the module.
     pub(super) prepared:
         std::cell::RefCell<Vec<Option<std::rc::Rc<crate::prepared::PreparedMethod<'a>>>>>,
+    /// Whether a call through a plain function value takes the shared fast path
+    /// (see [`crate::prepared`]). Read once, at construction, from
+    /// `ZUN_T0_NO_FAST_INDIRECT`, so an A/B runs inside one binary.
+    pub(super) fast_indirect: bool,
     /// The calling activation while a native builtin runs, so a managed callee
     /// the native re-enters is dispatched with the caller still in the GC root
     /// chain. See [`ErasedRootLink`]; read through [`Interp::caller_link`].

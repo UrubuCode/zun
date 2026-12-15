@@ -8,6 +8,7 @@
 
 mod builtin_proto_cache;
 mod builtins;
+mod call_fast;
 mod call_rest;
 mod collections;
 mod decoded;
@@ -1491,20 +1492,32 @@ impl Interp<'_> {
                             1
                         }
                     } else {
-                        let signature = self
-                            .module
-                            .tables
-                            .method_defs
-                            .get(token.rid() as usize - 1)
-                            .ok_or(RunError::BadToken)?;
-                        let body = read_body(&self.module.code, signature.body_offset)
-                            .map_err(|e| RunError::Malformed(e.to_string()))?;
+                        let signature = self.prepared(token.rid())?;
                         // A closure method's local 0 is the capture
                         // environment, carried by the function value and not
                         // pushed by the call site (see `MethodBody::closure_env`
                         // and the arity table in `zun_module::stack_effect`).
-                        body.param_count as usize - usize::from(body.closure_env)
+                        signature.body.param_count as usize
+                            - usize::from(signature.body.closure_env)
                     };
+                    // The common case, a plain function value, takes the shared
+                    // fast path; anything it cannot prove plain falls through to
+                    // the general path below with the stack untouched.
+                    if let Some(flow) = self.op_call_indirect_plain(
+                        stack,
+                        pc,
+                        locals,
+                        &body,
+                        token,
+                        expected_params,
+                        next,
+                        size,
+                        method_rid,
+                        parent,
+                    ) {
+                        flow?;
+                        continue;
+                    }
                     let args = pop_n(stack, expected_params)?;
                     let function = pop(stack)?;
                     // A function value carried through `any` is unboxed first.

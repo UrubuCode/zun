@@ -584,6 +584,14 @@ impl<'a> Interp<'a> {
         this: Value,
         mut call_args: Vec<Value>,
     ) -> Result<Value, RunError> {
+        // A plain function value needs no receiver, bound-chain, settler or
+        // rest handling, and its arity is a cached fact. See
+        // `Interp::plain_callee`.
+        if let Some(callee) = self.plain_callee(handle) {
+            let (method_rid, mut final_args) = Self::finish_call_target(handle, call_args);
+            final_args.truncate(callee.body.param_count as usize);
+            return self.call(method_rid, final_args, None);
+        }
         // Promise settlers and generator-method values are not plain methods.
         if handle.generator_method().is_some() || self.settler_of(handle).is_some() {
             return self.invoke_function_value(handle, call_args);

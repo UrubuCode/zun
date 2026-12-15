@@ -1432,6 +1432,13 @@ impl<'a> Interp<'a> {
         handle: zun_core::FunctionHandle,
         call_args: Vec<Value>,
     ) -> Result<Value, RunError> {
+        // A plain function value skips the bound-chain, settler, rest and
+        // generator probes below: none of them can apply to it. See
+        // `Interp::plain_callee`.
+        if self.plain_callee(handle).is_some() {
+            let (method_rid, final_args) = Self::finish_call_target(handle, call_args);
+            return self.call(method_rid, final_args, None);
+        }
         if let Some(kind) = handle.builtin_method().filter(|kind| *kind >= 16) {
             let mut call_args = call_args;
             let this = if call_args.is_empty() { Value::Void } else { call_args.remove(0) };

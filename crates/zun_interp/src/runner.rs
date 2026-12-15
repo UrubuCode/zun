@@ -94,6 +94,7 @@ impl<'a> OwnedGeneratorSession<'a> {
             instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
             prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
             prepared: Default::default(),
+            fast_indirect: crate::prepared::fast_indirect_default(),
             native_link: None,
         };
         let outcome = if let Some(frame) = self.pending.take() {
@@ -433,6 +434,7 @@ impl<'a> ResumableSession<'a> {
                 instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
                 prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
                 prepared: Default::default(),
+                fast_indirect: crate::prepared::fast_indirect_default(),
                 native_link: None,
             },
             method_rid,
@@ -590,6 +592,7 @@ pub(super) fn run_method_with(
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
         prepared: Default::default(),
+        fast_indirect: crate::prepared::fast_indirect_default(),
         native_link: None,
     };
     // Run the module initializer once before the entry point (PLAN §3.1, doc 02
@@ -684,6 +687,7 @@ pub(crate) fn construct_class_loaded(
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
         prepared: Default::default(),
+        fast_indirect: crate::prepared::fast_indirect_default(),
         native_link: None,
     };
     // Run the defining module's initializer first so field defaults, field
@@ -759,6 +763,7 @@ pub(crate) fn bare_interp<'a>(
         instance_field_index: std::cell::RefCell::new(std::collections::HashMap::new()),
         prototype_keys: std::cell::RefCell::new(std::collections::HashMap::new()),
         prepared: Default::default(),
+        fast_indirect: crate::prepared::fast_indirect_default(),
         native_link: None,
     })
 }

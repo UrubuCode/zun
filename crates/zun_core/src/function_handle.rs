@@ -64,6 +64,20 @@ impl FunctionHandle {
         self.reserved == BOUND_TAG
     }
 
+    /// Whether this is an ordinary function value: a declared function or a
+    /// closure, and nothing else. Defined as the negation of every other kind
+    /// of handle (bound, generator method, built-in method), plus the zero rid
+    /// no method has, so a kind added later with its own predicate must be
+    /// added here. `reserved` is 0 exactly for the handles [`Self::new`]
+    /// builds; the unit tests pin this against every constructor.
+    pub const fn is_plain(self) -> bool {
+        !self.is_bound()
+            && self.generator_method().is_none()
+            && self.builtin_method().is_none()
+            && self.reserved == 0
+            && self.method_rid != 0
+    }
+
     /// Return this handle with its managed closure environment relocated,
     /// preserving the bound discriminant so a bound function stays bound after
     /// a GC compaction.
@@ -162,6 +176,34 @@ const BUILTIN_METHOD_BASE: u32 = 1 << 16;
 #[cfg(test)]
 mod tests {
     use super::FunctionHandle;
+
+    #[test]
+    fn only_new_builds_a_plain_handle() {
+        assert!(FunctionHandle::new(7, None).is_plain());
+        assert!(FunctionHandle::new(7, Some(0x1000)).is_plain());
+        assert!(!FunctionHandle::new(0, None).is_plain());
+        assert!(!FunctionHandle::new_bound(0x2000).is_plain());
+        for kind in 0..3 {
+            assert!(!FunctionHandle::new_generator_method(kind, 0x3000).is_plain());
+        }
+        for kind in [0, 1, 15, 16, 200] {
+            assert!(!FunctionHandle::new_builtin_method(kind).is_plain());
+            assert!(!FunctionHandle::new_builtin_method_with_env(kind, 0x4000).is_plain());
+        }
+        // The carrier round trip and a relocation keep the kind.
+        let plain = FunctionHandle::new(9, Some(0x10));
+        let (identity, environment) = plain.to_carrier_words();
+        assert!(FunctionHandle::from_carrier_words(identity, environment).is_plain());
+        assert!(plain.relocate_environment(Some(0x20)).is_plain());
+        let bound = FunctionHandle::new_bound(0x10);
+        assert!(!bound.relocate_environment(Some(0x20)).is_plain());
+        // Any other `reserved` value is not a handle this crate builds, and is
+        // not plain either.
+        for reserved in [2u64, 15, 19, 65535] {
+            let odd = FunctionHandle::from_carrier_words(9 | (reserved << 32), 0x10);
+            assert!(!odd.is_plain(), "reserved {reserved}");
+        }
+    }
 
     #[test]
     fn plain_handle_is_not_bound() {
