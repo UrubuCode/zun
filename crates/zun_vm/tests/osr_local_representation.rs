@@ -155,3 +155,27 @@ fn a_repeated_local_kind_refusal_stops_being_re_tested() {
         "the gate kept being re-tested after the limit: {report:?}"
     );
 }
+
+// ---------------------------------------------------------------- case 4
+
+#[test]
+fn a_closure_made_in_a_hot_loop_keeps_its_captures_after_the_loop() {
+    // `keep` is a `Function` local written inside the loop with a closure that
+    // captures `i`. It outlives the region, so if the region's exit rebuilt it
+    // from a bare method rid the captures would be gone (or the call would hit
+    // the wrong environment). Today the loop is refused (a method that makes a
+    // closure never gets an OSR entry), so the two tiers must agree *because* it
+    // stays on Tier 0 -- this pins that the refusal is what keeps it honest.
+    let src = "function main() { \
+        let acc: number = 0; let i: number = 0; \
+        let keep = (): number => 0; \
+        while (i < 4000) { \
+            const captured = i; \
+            keep = (): number => captured * 2 + 1; \
+            acc = acc + i; i = i + 1; } \
+        print(acc); print(keep()); }";
+    let (plain, hooked, transfers) = run_both(src, 2);
+    assert_eq!(plain, hooked);
+    assert_eq!(plain, vec!["7998000".to_string(), "7999".to_string()]);
+    assert_eq!(transfers, 0, "a closure-making method must not transfer");
+}

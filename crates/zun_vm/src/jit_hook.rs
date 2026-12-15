@@ -1100,9 +1100,22 @@ pub(crate) fn packs_into(value: &Value, kind: JitKind) -> bool {
         // is append-only), so neither is marshalled: the call stays on Tier 0.
         (Value::Function(_) | Value::Str(_), JitKind::Other) => false,
         (_, JitKind::Other) => true,
-        (_, JitKind::Function) => true,
+        // A `Function` slot is one word: the method rid. That carries exactly an
+        // environment-free plain handle. A closure (environment), a bound
+        // function, a generator method and a built-in method each have a rid of
+        // 0 or an environment the word cannot hold, so `pack_value` would drop
+        // it and the write-back would hand the interpreter a different callable.
+        // They stay on Tier 0 until the slot is the two-word carrier of
+        // `zun_codegen::fn_abi`. A non-function (`Void`, `null`) is no function.
+        (Value::Function(handle), JitKind::Function) => fits_one_function_word(*handle),
         _ => false,
     }
+}
+
+/// Whether `handle` survives the one-word `JitKind::Function` representation
+/// (its method rid) unchanged: a declared function with no environment.
+pub(crate) fn fits_one_function_word(handle: zun_core::FunctionHandle) -> bool {
+    handle.is_plain() && handle.environment().is_none()
 }
 
 /// Whether slot `slot` may be admitted despite `!packs_into(value, kind)`, and
@@ -1228,13 +1241,22 @@ pub(crate) fn pack_value(v: &Value, k: JitKind, heap: &mut zun_gc::Heap) -> u64 
             _ => 0,
         },
         JitKind::Num(_) => v.as_int() as u64,
-        // A no-closure function value packs to its method rid; closures are not
-        // marshaled here (they stay on Tier 0).
+        // A plain, environment-free function value packs to its method rid. Any
+        // other value cannot be carried by one word. Every caller gates on
+        // `packs_into` first -- the call entries and the OSR entry on the
+        // argument and local kinds, the bridge return and dynamic-read paths on
+        // the declared kind -- and each refuses rather than packing, leaving the
+        // work to the interpreter. Reaching here is therefore a broken caller,
+        // not a program the engine should run: a wrong callable (rid 0, or a
+        // closure stripped of its captures) would be silent and undebuggable.
         JitKind::Function => match v {
-            Value::Function(handle) if handle.environment().is_none() => {
+            Value::Function(handle) if fits_one_function_word(*handle) => {
                 u64::from(handle.method_rid())
             }
-            _ => 0,
+            other => panic!(
+                "pack_value: {other:?} does not fit a one-word Function slot; \
+                 the caller must gate on packs_into"
+            ),
         },
         // An `any` is two words; callers go through [`pack_words`].
         JitKind::Other => 0,
@@ -1364,11 +1386,89 @@ pub(crate) fn unpack_value(bits: u64, ret: Option<JitKind>, heap: &zun_gc::Heap)
             Value::Float(f32::from_bits(bits as u32) as f64, NumKind::F32)
         }
         Some(JitKind::Num(n)) => Value::Int(bits as i64, n),
-        // A no-closure function value: reconstruct the handle from the rid.
+        // The slot word is a method rid and nothing else, so what comes back is
+        // an environment-free plain handle. That is faithful only because
+        // `packs_into` admits nothing else into a `Function` slot and a compiled
+        // region cannot build a closure (`osr_closure_environment_rejection`,
+        // and an environment cannot cross a block edge or the OSR entry).
         Some(JitKind::Function) => {
             Value::Function(zun_core::FunctionHandle::new(bits as u32, None))
         }
         Some(JitKind::Other) => Value::Void,
+    }
+}
+
+#[cfg(test)]
+mod function_slot_tests {
+    use super::*;
+    use zun_core::FunctionHandle;
+
+    /// One handle per constructor: (name, handle, fits one word).
+    fn handles() -> Vec<(&'static str, FunctionHandle, bool)> {
+        vec![
+            ("plain", FunctionHandle::new(7, None), true),
+            ("closure", FunctionHandle::new(7, Some(0x1000)), false),
+            ("bound", FunctionHandle::new_bound(0x1000), false),
+            (
+                "generator method",
+                FunctionHandle::new_generator_method(1, 0x1000),
+                false,
+            ),
+            ("builtin method", FunctionHandle::new_builtin_method(3), false),
+            (
+                "builtin method with environment",
+                FunctionHandle::new_builtin_method_with_env(3, 0x1000),
+                false,
+            ),
+        ]
+    }
+
+    #[test]
+    fn packs_into_admits_exactly_what_one_word_carries() {
+        for (name, handle, fits) in handles() {
+            assert_eq!(
+                packs_into(&Value::Function(handle), JitKind::Function),
+                fits,
+                "{name}"
+            );
+        }
+        for value in [Value::Void, Value::Null, Value::Bool(true)] {
+            assert!(!packs_into(&value, JitKind::Function), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn whatever_packs_into_a_function_slot_comes_back_equal() {
+        // The invariant the OSR write-back relies on: a local that was admitted
+        // is restored as the very handle it was, environment included.
+        let mut heap = zun_gc::Heap::new();
+        for (name, handle, _) in handles() {
+            let value = Value::Function(handle);
+            if !packs_into(&value, JitKind::Function) {
+                continue;
+            }
+            let words = pack_words(&[value], &[JitKind::Function], &mut heap);
+            let back = unpack_words(&words, &[JitKind::Function], &heap);
+            assert!(
+                matches!(&back[0], Value::Function(h) if *h == handle),
+                "{name}: came back as {:?}",
+                back[0]
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_handle_is_never_packed_silently() {
+        let mut heap = zun_gc::Heap::new();
+        for (name, handle, fits) in handles() {
+            if fits {
+                continue;
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pack_value(&Value::Function(handle), JitKind::Function, &mut heap)
+            }));
+            assert!(outcome.is_err(), "{name} packed without complaint");
+        }
     }
 }
 

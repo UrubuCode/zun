@@ -96,6 +96,14 @@ pub(crate) fn bridge_call(
             let heap = zun_gc::current_heap_ptr().ok_or(RunError::BadToken)?;
             let (packed, carrier) = match return_kind {
                 Some(JitKind::Other) => (0, Some(pack_any(&result, unsafe { &mut *heap }))),
+                // A `Function` return is the one kind `pack_value` cannot
+                // coerce: the slot is one word holding a method rid, so a
+                // closure, a bound function or a built-in method would be
+                // returned as a different callable. Every other kind it
+                // converts itself, so only this one refuses.
+                Some(JitKind::Function) if !crate::jit_hook::packs_into(&result, JitKind::Function) => {
+                    return Err(RunError::BadToken);
+                }
                 Some(kind) => (pack_value(&result, kind, unsafe { &mut *heap }), None),
                 None => (0, None),
             };
@@ -189,6 +197,14 @@ pub(crate) fn bridge_call_indirect(
             let heap = zun_gc::current_heap_ptr().ok_or(RunError::BadToken)?;
             let (packed, carrier) = match return_kind {
                 Some(JitKind::Other) => (0, Some(pack_any(&result, unsafe { &mut *heap }))),
+                // A `Function` return is the one kind `pack_value` cannot
+                // coerce: the slot is one word holding a method rid, so a
+                // closure, a bound function or a built-in method would be
+                // returned as a different callable. Every other kind it
+                // converts itself, so only this one refuses.
+                Some(JitKind::Function) if !crate::jit_hook::packs_into(&result, JitKind::Function) => {
+                    return Err(RunError::BadToken);
+                }
                 Some(kind) => (pack_value(&result, kind, unsafe { &mut *heap }), None),
                 None => (0, None),
             };
@@ -789,6 +805,17 @@ pub(crate) extern "C" fn zun_jit_foreign_access(
         }
         (Ok(value), Some(kind)) => {
             let value = slot_value(value, kind);
+            // Unlike a call entry this is not gated by `packs_into`, and for a
+            // `Function` slot the mismatch is unrepresentable rather than
+            // coercible: one word is a method rid, so a closure, a bound
+            // function or a built-in method would come back as a *different
+            // callable*. Every other kind is coerced by `pack_value` itself
+            // (`Void` through `as_number`, and so on), so only this one is
+            // checked -- checking them all refuses reads that worked.
+            if kind == JitKind::Function && !crate::jit_hook::packs_into(&value, kind) {
+                park_fault(RunError::BadToken);
+                return 0;
+            }
             pack_value(&value, kind, unsafe { &mut *heap() })
         }
         (Err(RunError::Thrown(value)), _) => {
