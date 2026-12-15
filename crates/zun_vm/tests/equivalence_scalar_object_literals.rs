@@ -161,22 +161,15 @@ fn the_literal_is_what_kept_the_loop_interpreted() {
 
 /// Both properties read, in the order they were written. node: `9000`.
 ///
-/// `refused`, and not because of this pass: a *second* dynamic add in the same
-/// expression declines the loop for an unrelated reason. Measured with the
-/// debug CLI on `a = a + o.x + o.y` after scalarisation:
-///
-/// ```text
-/// [jit] loop run@0x0018 stays interpreted: a bridged builtin result without
-///       a lowered consumer (Some(LoadLocal)) at 0x0044
-/// ```
-///
-/// The first `+` leaves a bridged builtin result that the second `+` consumes
-/// through `ldloc`, which `zun_codegen::eligible` does not accept. One property
-/// read per expression compiles (the fixtures above); this is pinned so the
-/// gap is visible rather than mistaken for a refusal of the literal.
+/// This used to be `refused`, and not because of this pass: a *second* dynamic
+/// add in the same expression declined the loop (`a bridged builtin result
+/// without a lowered consumer (Some(LoadLocal))`), because the first `+` left a
+/// bridged builtin result for the second to consume. `zun_sema::numeric_fold`
+/// closes the gap: both reads are a boxed `number`, so each `+` is a plain
+/// `add.f64` and no bridged result is left over.
 #[test]
 fn every_property_of_a_replaced_literal_is_readable() {
-    refused(
+    compiles(
         "both properties",
         &hot_loop("{ x: 1, y: 2 }", "a = a + o.x + o.y;"),
         &["9000"],

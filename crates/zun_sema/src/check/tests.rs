@@ -2222,3 +2222,49 @@ fn a_reflective_write_is_refused_unless_the_target_is_a_fresh_literal() {
     assert_eq!(field_ty(by_name, "P", "x"), Ty::F64, "{by_name}");
     assert_eq!(field_ty(by_name, "Q", "y"), Ty::Any, "{by_name}");
 }
+
+#[test]
+fn any_arithmetic_over_boxed_numbers_is_plain_f64_arithmetic() {
+    let add_any = native_id("collections", "addAny");
+    let coerce = native_id("collections", "numberCoerceStrict");
+    let loose = native_id("collections", "looseEquals");
+    // Both operands are a `number` boxed to `any`: no dynamic `+`, and the
+    // result consumed as a number is not boxed at all.
+    let folded = body_of("function f(a: number, b: number): number { return ((a as any) + (b as any)) as number; }");
+    assert!(!folded.contains(&add_any) && !folded.contains("BoxAny"), "{folded}");
+    assert!(folded.contains("op: Add"), "{folded}");
+    // Nested sums fold bottom-up.
+    let chained = body_of(
+        "function f(a: number, b: number, c: number): number { return ((a as any) + (b as any) + (c as any)) as number; }",
+    );
+    assert!(!chained.contains(&add_any) && !chained.contains("BoxAny"), "{chained}");
+    // The other operators coerce through a call that folds away.
+    let other = body_of("function f(a: number, b: number): number { return ((a as any) - (b as any)) as number; }");
+    assert!(!other.contains(&coerce) && !other.contains("BoxAny"), "{other}");
+    // Comparisons keep their operator, minus the boxes.
+    for op in ["<", "<=", ">", ">=", "===", "!==", "==", "!="] {
+        let src = format!("function f(a: number, b: number): boolean {{ return (a as any) {op} (b as any); }}");
+        let body = body_of(&src);
+        assert!(!body.contains("BoxAny") && !body.contains(&loose), "{op}: {body}");
+    }
+}
+
+#[test]
+fn any_arithmetic_that_is_not_provably_numeric_is_left_alone() {
+    let add_any = native_id("collections", "addAny");
+    // One operand is an `any` value: a `valueOf` object, a `Number` object and a
+    // coercing string are all such values, and keep the runtime path.
+    for src in [
+        "function f(a: any, b: number): any { return a + (b as any); }",
+        "function f(a: number, b: any): any { return (a as any) + b; }",
+        "function f(a: any, b: any): any { return a + b; }",
+        // A sized number keeps its kind through the box: not folded.
+        "function f(a: i32, b: number): any { return (a as any) + (b as any); }",
+        // A string is not a number.
+        "function f(a: string, b: number): any { return (a as any) + (b as any); }",
+    ] {
+        assert!(body_of(src).contains(&add_any), "{src}");
+    }
+    let compare = body_of("function f(a: any, b: number): boolean { return a < (b as any); }");
+    assert!(compare.contains("BoxAny"), "{compare}");
+}

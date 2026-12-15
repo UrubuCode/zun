@@ -859,6 +859,9 @@ fn check_once(
     // Tiny free-function calls are inlined before counters are promoted, so a
     // counter read inside an inlined body is wrapped like any other read.
     crate::inline::inline_tiny_calls(&mut hir_program);
+    // `any` arithmetic over operands typed `number` is plain `f64` arithmetic;
+    // see `numeric_fold`.
+    crate::numeric_fold::fold_numeric_any(&mut hir_program);
     // Integral loop counters count in an i64 slot; see `loop_counters`.
     crate::loop_counters::promote_loop_counters(&mut hir_program);
     let retyped = std::mem::take(&mut checker.retyped_lets);
