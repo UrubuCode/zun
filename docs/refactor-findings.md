@@ -1965,3 +1965,45 @@ closure. `zun_ilgen::lower_linkable` / `zun_compiler::compile_linkable` keep the
 means relocating the TypeDef/FieldDef tables at link time *and* refreshing the
 interpreter's type system when the grown module is published; then dynamically
 compiled closures would get typed environments too.
+
+## 2026-12-15 — compiling a closure body, on its own, is a pessimization
+
+**10. MEASURED, and the stage it implies is deliberately NOT taken yet.** The
+typed-environment change left closure *bodies* worse off on paper: a body reads
+its captures with `ldloc 0; ldfld`, sema declares local 0 `Ty::DynamicObject`
+(`zun_sema/src/closures.rs:104`) which maps to `JitKind::Other`, and Tier 1
+lowers `ldfld` only on an `Object`/`Array` receiver. Measured with
+`ZUN_JIT_TRACE=1`, comparing decline **lists** against a 7fb371e6 binary, a
+capture-reading arrow went from compiling (no trace line: a decline prints, a
+compile does not) to declining with "LoadField on an any operand".
+
+Stamping local 0 `Object` for a `Typed` environment does fix the receiver, and
+on a probe whose capture is a definitely-assigned `const` the arrow then
+compiles. **It made that workload 11% slower** (2.61 s to 2.90 s, best of 3, one
+VM, md5-confirmed distinct binaries). Where the capture is a *parameter* the
+decline only moves one step, to "field kind of LoadField (Other(byte 14))",
+because `may_be_absent` gives it an `any` slot and `field_jit_ok` admits only
+Num, Bool, Object and String.
+
+The reason the compiled body loses is the *entry*, not the body: the interpreter
+reaches it through `jit_hook::try_call`, which per call does a `RefCell` borrow,
+three hash lookups, two `Vec` allocations, a `RootArray` and
+`register_heap_layouts`. The compiled body saves less than the entry costs. This
+is the same shape as the earlier measured result that enabling the `new.dynamic`
+host helper made its workload 2.65x slower: lowering more opcodes is not a win
+while the boundary dominates.
+
+So the stamp is *premature*, not wrong. It belongs with, or after, a cheap
+interpreter-to-JIT entry (one `Vec`-indexed record per rid in place of the hash
+lookups, `register_heap_layouts` hoisted). The patch is kept out of tree
+deliberately; re-measure it on top of that work, not before. A capture that is a
+parameter additionally needs either a definite-assignment proof or JIT support
+for `any` fields.
+
+**The gate that missed this.** Correctness suites, the interp/JIT equivalence
+suite, conformance and `ZUN_GC_VERIFY` were all green with the regression in
+place, because none of them measures *tier coverage*, and a successful compile
+prints nothing. A `ZUN_JIT_TRACE=1` decline list, diffed as a list against the
+previous binary, is now part of the gate for any change to the shape of emitted
+IL. It costs seconds and needs no purpose-built baseline, provided the previous
+binary is kept.

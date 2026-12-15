@@ -425,7 +425,16 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // -- but it would be wrong the moment one does, and the arity it implies is one operand
 // out. Rejecting it now is cheaper than a stale prelude that verifies and dispatches a
 // frame one slot off.
-const PRELUDE_CACHE_VERSION: u16 = 6;
+// Version 7: a closure's capture environment became a typed, shape-shared class
+// instance (`newobj` + `ldfld`) rather than a `DynamicObject`. That change altered the
+// prelude bytes and did not bump this, which is a defect: the fingerprint covers
+// `zun_prelude::fingerprint()`, the prelude *source*, so a v6 cache written before it
+// matches both checks and is served unchanged. It still *runs* -- each body carries its
+// own representation -- so this is not a correctness bump; it is the bump that makes a
+// compiler-output change actually reach the prelude instead of silently not applying
+// until someone deletes the cache. Any future change to what ilgen emits for unchanged
+// prelude source needs one too.
+const PRELUDE_CACHE_VERSION: u16 = 7;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {
@@ -1545,11 +1554,20 @@ mod tests {
         // cannot be imported. Adding one and forgetting the other makes a
         // class exist on one compile path only, which is exactly what
         // happened when `Date` joined `Error`. Compare what both paths see.
+        //
+        // Synthetic closure-environment classes are excluded, and the exclusion
+        // is itself checked below. They are keyed on the capture shapes a module
+        // happens to contain (`zun_ilgen::env_shape`), and the two paths contain
+        // different sets: the plain path compiles the prelude and the user source
+        // into one module, so it holds the union of their shapes, while the
+        // cached path synthesizes the user module's shapes alone and reads the
+        // prelude's from the linked module. Neither path *declares* them, so a
+        // difference between them is not the mistake this test looks for.
         let program = "function main(): int { return 1; }";
         let plain = compile(program).expect("plain compile");
         let cached = compile_with_default_std(program).expect("cached-std compile");
 
-        let type_names = |module: &Module| -> std::collections::BTreeSet<String> {
+        let all_names = |module: &Module| -> std::collections::BTreeSet<String> {
             module
                 .tables
                 .type_defs
@@ -1557,14 +1575,32 @@ mod tests {
                 .map(|ty| module.strings.get(ty.name).to_string())
                 .collect()
         };
+        // A synthetic name cannot be spelled in source, which is what makes it
+        // safe to exclude: no author can declare one, so none can be forgotten.
+        let declared = |module: &Module| -> std::collections::BTreeSet<String> {
+            all_names(module)
+                .into_iter()
+                .filter(|name| !name.starts_with('<'))
+                .collect()
+        };
         assert_eq!(
-            type_names(&plain),
-            type_names(&cached),
+            declared(&plain),
+            declared(&cached),
             "the two compile paths disagree about which classes exist"
         );
+        // The exclusion must not be doing any other work: every name it drops is
+        // one neither path declares.
+        for module in [&plain, &cached] {
+            for name in all_names(module).difference(&declared(module)) {
+                assert!(
+                    name.starts_with("<env") || name == "<cell>",
+                    "unexpected synthetic class `{name}` excluded from the comparison"
+                );
+            }
+        }
         // And the set is not vacuously empty.
-        assert!(type_names(&plain).contains("Error"));
-        assert!(type_names(&plain).contains("Date"));
+        assert!(declared(&plain).contains("Error"));
+        assert!(declared(&plain).contains("Date"));
     }
 
     #[test]

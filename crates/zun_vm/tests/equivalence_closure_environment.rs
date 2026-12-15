@@ -185,6 +185,33 @@ fn a_function_typed_capture_keeps_working_beside_typed_environments() {
     );
 }
 
+/// The two environment representations coexisting in one module, both hot. A
+/// closure with a literal `Function` capture keeps the dictionary environment and
+/// reads it with `lddyn`; the one beside it is a typed class instance read with
+/// `ldfld`. The call count is far past the JIT threshold, so Tier 1 attempts each
+/// body and anything that confused the two representations -- a shared local-0
+/// kind, a plan looked up by the wrong closure index -- would be a wrong answer
+/// here rather than a slow one.
+#[test]
+fn a_hot_function_typed_capture_closure_answers_the_same_on_both_tiers() {
+    agrees(
+        "hot Function-typed capture",
+        &format!(
+            "{OXC}function dyn_env(f: Function, k: number): () => number {{\n\
+             \x20 return (): number => (f(k) as number) + k;\n\
+             }}\n\
+             function typed_env(k: number): () => number {{ return () => k + 1; }}\n\
+             let total: number = 0;\n\
+             for (let i: number = 0; i < 3000; i = i + 1) {{\n\
+             \x20 total = total + dyn_env((x: number) => x * 2, i)() + typed_env(i)();\n\
+             }}\n\
+             console.log(String(total));\n"
+        ),
+        // sum over i of (2i + i) + (i + 1) = 4i + 1, for i in 0..3000: 17997000.
+        &["17997000"],
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The representations themselves.
 // ---------------------------------------------------------------------------
