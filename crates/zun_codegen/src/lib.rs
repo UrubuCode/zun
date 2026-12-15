@@ -168,6 +168,12 @@ pub struct BridgeConfig {
     /// member access (`lddyn` / `stdyn`), answered by the interpreter's own arms. Operands and
     /// the result travel in `buffer` (see `translate/dynamic.rs`); a throw is left pending.
     pub dyn_access: *const u8,
+    /// `extern "C" zun_jit_cast_class(tag, payload, target_rid, caller_sp, caller_fp) -> u64`:
+    /// the cold path of a `castclass` that the inline layout test could not prove. `(tag,
+    /// payload)` is the value as an `any` carrier (a typed reference travels as an object
+    /// tag). The host runs Tier 0's own check: it returns the object address (0 for `null`)
+    /// when the cast holds, and otherwise leaves Tier 0's `TypeError` pending.
+    pub cast_class: *const u8,
     /// `extern "C" zun_jit_call_builtin(site, buffer, caller_sp, caller_fp)`: one `CallBuiltin`
     /// that has no specialised helper, answered by the interpreter's own builtin entry. `site`
     /// is the native's id; operands and the result travel in `buffer` (see
@@ -900,6 +906,7 @@ impl Jit {
             builder.symbol("zun_jit_route_pending", bridge.route_pending);
             builder.symbol("zun_jit_null_deref", bridge.null_deref);
             builder.symbol("zun_jit_dyn_access", bridge.dyn_access);
+            builder.symbol("zun_jit_cast_class", bridge.cast_class);
             builder.symbol("zun_jit_call_builtin", bridge.call_builtin);
             builder.symbol("zun_jit_foreign_access", bridge.foreign_access);
         }

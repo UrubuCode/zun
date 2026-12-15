@@ -6,7 +6,26 @@ use super::*;
 use crate::throw_native_arm;
 use zun_il::Instruction;
 
+/// The error a failed `castclass` raises. Tier 0's arm and Tier 1's host entry
+/// both read this one string, so the two tiers cannot word the error differently.
+pub(crate) const CAST_CLASS_FAILURE: &str =
+    "TypeError: Cannot access a private member on an object whose class did not declare it";
+
 impl Interp<'_> {
+    /// What `castclass <target_rid>` leaves for an already-unboxed `value`: the
+    /// value itself when it is `null` or an instance of the class (or of a
+    /// subclass), `None` when the cast fails. The one definition of the check,
+    /// shared by Tier 0's arm and the JIT's cold path.
+    pub(crate) fn cast_class_outcome(&self, value: Value, target_rid: u32) -> Option<Value> {
+        match value {
+            Value::Null => Some(Value::Null),
+            Value::Object(object) if self.types.is_assignable(object.typedef_rid(), target_rid) => {
+                Some(Value::Object(object))
+            }
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     pub(super) fn op_throw(
         &mut self,
@@ -83,15 +102,12 @@ impl Interp<'_> {
         } else {
             value
         };
-        match value {
-            Value::Null => push(stack, Value::Null),
-            Value::Object(object) if self.types.is_assignable(object.typedef_rid(), token.rid()) => {
-                push(stack, Value::Object(object));
-            }
+        match self.cast_class_outcome(value, token.rid()) {
+            Some(cast) => push(stack, cast),
             // A receiver of the wrong class (a private-brand
             // mismatch, or a bad downcast) is a catchable TypeError.
-            _ => {
-                throw_native_arm!(self, body, stack, pc, next - size, "TypeError: Cannot access a private member on an object whose class did not declare it".to_string());
+            None => {
+                throw_native_arm!(self, body, stack, pc, next - size, CAST_CLASS_FAILURE.to_string());
             }
         }
         Ok(ArmFlow::Next)

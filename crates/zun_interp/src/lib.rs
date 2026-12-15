@@ -351,6 +351,19 @@ pub fn run_method_on_running_interp(
     runner::run_method_on_running_interp(module, loader, method_rid, args, output)
 }
 
+/// `castclass <target_rid>` of `value` for compiled code: the value back when the cast
+/// holds, else the `TypeError` Tier 0's arm throws. See
+/// [`runner::cast_class_on_current_heap`].
+pub fn cast_class_on_current_heap(
+    module: &Module,
+    loader: Option<&zun_loader::ModuleLoader>,
+    output: &mut dyn Output,
+    value: Value,
+    target_rid: u32,
+) -> Result<Value, RunError> {
+    runner::cast_class_on_current_heap(module, loader, output, value, target_rid)
+}
+
 /// Build the `TypeError` for a null dereference raised by JIT-compiled code and
 /// return its object handle. `kind` is 0 (read field), 1 (write field) or 2 (call
 /// method); `rid` is the field or method token. See

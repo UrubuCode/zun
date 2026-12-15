@@ -1060,7 +1060,14 @@ impl Translator<'_> {
                 Opcode::ArrayLength => self.op_array_length(&mut stack)?,
                 Opcode::NewArray => self.op_new_array(&mut stack)?,
                 Opcode::UnboxAny => self.op_unbox_any(instr, offset_of_index[i], instrs.get(i + 1), &mut stack)?,
-                Opcode::CastClass => self.op_cast_class(&mut stack)?,
+                Opcode::CastClass => self.op_cast_class(
+                    instr,
+                    i,
+                    &mut stack,
+                    &mut block_sigs,
+                    offset_of_index,
+                    index_of_offset,
+                )?,
                 Opcode::BoxAny => self.op_box_any(&mut stack)?,
                 Opcode::LoadArray => {
                     let (index, index_kind) = stack.pop().ok_or("stack underflow")?;
@@ -1085,7 +1092,7 @@ impl Translator<'_> {
                         || self.local_kinds.contains(&JitKind::Other)
                         || instrs
                             .get(i + 1)
-                            .is_some_and(|next| next.opcode == Opcode::UnboxAny);
+                            .is_some_and(|next| matches!(next.opcode, Opcode::UnboxAny | Opcode::CastClass));
                     let load_u64 = self.method_return_kind == JitKind::Num(NumKind::U64);
                     let load_i64 = self.method_return_kind == JitKind::Num(NumKind::I64);
                     let load_i32 = self.method_return_kind == JitKind::Num(NumKind::I32);

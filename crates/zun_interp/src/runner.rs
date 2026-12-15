@@ -732,7 +732,18 @@ pub(crate) fn bare_interp<'a>(
     output: &'a mut dyn Output,
 ) -> Result<Interp<'a>, RunError> {
     let types = zun_types::TypeSystem::from_module(module).map_err(|_| RunError::BadToken)?;
-    Ok(Interp {
+    Ok(bare_interp_with(module, loader, output, types))
+}
+
+/// [`bare_interp`] over a type system the caller already has, so a hot cold path
+/// need not rebuild one for every call.
+pub(crate) fn bare_interp_with<'a>(
+    module: &'a Module,
+    loader: Option<&'a zun_loader::ModuleLoader>,
+    output: &'a mut dyn Output,
+    types: zun_types::TypeSystem,
+) -> Interp<'a> {
+    Interp {
         module,
         output,
         hook: None,
@@ -765,7 +776,7 @@ pub(crate) fn bare_interp<'a>(
         prepared: Default::default(),
         fast_indirect: crate::prepared::fast_indirect_default(),
         native_link: None,
-    })
+    }
 }
 
 /// As [`run_method_loaded_on_current_heap`], but taking the module directly and
@@ -1356,24 +1367,125 @@ pub(crate) fn null_dereference_error_on_current_heap(
     kind: u32,
     rid: u32,
 ) -> Option<u64> {
-    let interp = bare_interp(module, loader, output).ok()?;
-    let class = if kind == 3 { "RangeError" } else { "TypeError" };
-    let message = match kind {
-        3 => "Maximum call stack size exceeded".to_string(),
-        0 | 1 => {
-            let token = zun_metadata::Token::new(zun_metadata::TableKind::FieldDef, rid);
-            interp.field_receiver_message(token, &Value::Null, kind == 1)
+    with_cached_bare_interp(module, loader, output, |interp| {
+        let class = if kind == 3 { "RangeError" } else { "TypeError" };
+        let message = match kind {
+            3 => "Maximum call stack size exceeded".to_string(),
+            0 | 1 => {
+                let token = zun_metadata::Token::new(zun_metadata::TableKind::FieldDef, rid);
+                interp.field_receiver_message(token, &Value::Null, kind == 1)
+            }
+            _ => {
+                let method = module.tables.method_defs.get((rid as usize).checked_sub(1)?)?;
+                format!(
+                    "Cannot read properties of null (reading '{}')",
+                    module.strings.get(method.name)
+                )
+            }
+        };
+        match interp.make_error_value(class, &message)? {
+            Value::Object(object) => Some(object.addr() as u64),
+            _ => None,
         }
-        _ => {
-            let method = module.tables.method_defs.get((rid as usize).checked_sub(1)?)?;
-            format!(
-                "Cannot read properties of null (reading '{}')",
-                module.strings.get(method.name)
-            )
-        }
-    };
-    match interp.make_error_value(class, &message)? {
-        Value::Object(object) => Some(object.addr() as u64),
-        _ => None,
+    })
+    .ok()
+    .flatten()
+}
+
+/// What a raise from compiled code keeps between calls: the module's type system, the
+/// class-name index and the source index that building an error object needs (its
+/// text renders a stack trace). Rebuilding them costs far more than the check and
+/// the allocation together: a loop of 4 200 failing casts took 2.4 s with them
+/// rebuilt every time, against 0.14 s in Tier 0, so a throw in a hot `try` would
+/// otherwise be a cliff.
+struct RaiseCache {
+    /// What the cached state was built for; see [`raise_cache_key`].
+    key: u64,
+    types: zun_types::TypeSystem,
+    type_rid_by_name: std::cell::OnceCell<std::collections::HashMap<String, u32>>,
+    source_index: std::cell::OnceCell<crate::stack_trace::SourceIndex>,
+}
+
+thread_local! {
+    static RAISE_CACHE: std::cell::RefCell<Option<RaiseCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Identity of a module's class table for [`RaiseCache`]: its address and every
+/// class's name, base and member ranges. An address alone is not an identity (a
+/// module dropped and another allocated in its place would match), and the type
+/// system and the name index depend on exactly these rows.
+fn raise_cache_key(module: &Module) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (module as *const Module as usize).hash(&mut hasher);
+    module.tables.type_defs.len().hash(&mut hasher);
+    module.tables.method_defs.len().hash(&mut hasher);
+    module.tables.field_defs.len().hash(&mut hasher);
+    module.code.len().hash(&mut hasher);
+    module.strings.as_bytes().len().hash(&mut hasher);
+    for ty in &module.tables.type_defs {
+        module.strings.get(ty.name).hash(&mut hasher);
+        (ty.base, ty.field_start, ty.field_end, ty.method_start, ty.method_end).hash(&mut hasher);
     }
+    hasher.finish()
+}
+
+/// Run `body` on a [`bare_interp`] whose type system and lookup indexes come from
+/// [`RaiseCache`] and go back to it afterwards.
+fn with_cached_bare_interp<R>(
+    module: &Module,
+    loader: Option<&zun_loader::ModuleLoader>,
+    output: &mut dyn Output,
+    body: impl FnOnce(&Interp<'_>) -> R,
+) -> Result<R, RunError> {
+    let key = raise_cache_key(module);
+    let cached = RAISE_CACHE.with(|cache| cache.borrow_mut().take());
+    let (types, type_rid_by_name, source_index) = match cached {
+        Some(cache) if cache.key == key => {
+            (cache.types, cache.type_rid_by_name, cache.source_index)
+        }
+        _ => (
+            zun_types::TypeSystem::from_module(module).map_err(|_| RunError::BadToken)?,
+            std::cell::OnceCell::new(),
+            std::cell::OnceCell::new(),
+        ),
+    };
+    let mut interp = bare_interp_with(module, loader, output, types);
+    interp.type_rid_by_name = type_rid_by_name;
+    interp.source_index = source_index;
+    let result = body(&interp);
+    let Interp { types, type_rid_by_name, source_index, .. } = interp;
+    RAISE_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(RaiseCache { key, types, type_rid_by_name, source_index });
+    });
+    Ok(result)
+}
+
+/// `castclass <target_rid>` of `value` for compiled code's cold path: the value
+/// back when the cast holds, else the `TypeError` Tier 0 throws, built by the same
+/// code (`Interp::cast_class_outcome`, `rare_ops::CAST_CLASS_FAILURE`).
+///
+/// `value` is what Tier 0 sees after unboxing an `any`. A failure that cannot
+/// build its error object (a module compiled without the prelude) is the same
+/// `RunError::Native` the arm's `throw_native_arm!` returns.
+pub(crate) fn cast_class_on_current_heap(
+    module: &Module,
+    loader: Option<&zun_loader::ModuleLoader>,
+    output: &mut dyn Output,
+    value: Value,
+    target_rid: u32,
+) -> Result<Value, RunError> {
+    with_cached_bare_interp(module, loader, output, |interp| {
+        if let Some(cast) = interp.cast_class_outcome(value, target_rid) {
+            return Ok(cast);
+        }
+        let message = crate::rare_ops::CAST_CLASS_FAILURE;
+        let exception = crate::native_error::split_native_error(message)
+            .and_then(|(class, text)| interp.make_error_value(class, text));
+        match exception {
+            Some(exception) => Err(RunError::Thrown(exception)),
+            None => Err(RunError::Native(message.to_string())),
+        }
+    })?
 }

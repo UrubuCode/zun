@@ -318,6 +318,7 @@ pub(crate) fn bridge_config() -> zun_codegen::BridgeConfig {
         route_pending: zun_jit_route_pending as *const u8,
         null_deref: zun_jit_null_deref as *const u8,
         dyn_access: zun_jit_dyn_access as *const u8,
+        cast_class: zun_jit_cast_class as *const u8,
         call_builtin: zun_jit_call_builtin as *const u8,
         foreign_access: zun_jit_foreign_access as *const u8,
         pending_slot_addr: pending_slot_addr(),
@@ -372,6 +373,51 @@ pub(crate) extern "C" fn zun_jit_null_deref(kind: i64, rid: i64, caller_sp: usiz
         rid as u32,
     ) {
         set_pending_exception(handle);
+    }
+}
+
+/// The cold path of `castclass`: the inline layout test could not prove the value is
+/// an instance of `target_rid` (or `null`), so Tier 0's own check runs here
+/// ([`zun_interp::cast_class_on_current_heap`]). `(tag, payload)` is the value as an
+/// `any` carrier; compiled code passes a typed reference as an object tag.
+///
+/// Returns the object address (0 for `null`) when the cast holds. A failing cast leaves
+/// the `TypeError` Tier 0 throws in the pending slot and returns 0, for the frame's
+/// post-call check to route. Building that error runs interpreter code, which can
+/// collect, so the calling frame is published first.
+pub(crate) extern "C" fn zun_jit_cast_class(
+    tag: u64,
+    payload: u64,
+    target_rid: u64,
+    caller_sp: usize,
+    caller_fp: usize,
+) -> u64 {
+    let _frame = unsafe { zun_gc::SuspendedFrameScope::enter_at_call(caller_sp, caller_fp) };
+    let context = BRIDGE_CONTEXT
+        .with(|cell| *cell.borrow())
+        .expect("bridge context must be installed before bridged code runs");
+    let module = unsafe { &*context.module };
+    let loader = context.loader.map(|loader| unsafe { &*loader });
+    let output = unsafe { &mut *context.output };
+    // Tier 0 reads an object-tagged carrier with no address as a corrupt value, not a
+    // wrong class: a fault, never a catchable `TypeError`.
+    if tag == zun_core::AnyTag::Object as u64 && payload == 0 {
+        park_fault(RunError::BadToken);
+        return 0;
+    }
+    let heap = zun_gc::current_heap_ptr().expect("a heap is installed while compiled code runs");
+    let value = unpack_any(tag, payload, unsafe { &*heap });
+    match zun_interp::cast_class_on_current_heap(module, loader, output, value, target_rid as u32) {
+        Ok(Value::Object(object)) => object.addr() as u64,
+        Ok(_) => 0,
+        Err(RunError::Thrown(value)) => {
+            park_thrown(value);
+            0
+        }
+        Err(other) => {
+            park_fault(other);
+            0
+        }
     }
 }
 

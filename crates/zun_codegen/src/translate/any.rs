@@ -1083,6 +1083,7 @@ impl Translator<'_> {
                 | Opcode::CmpGe
                 | Opcode::BoxAny
                 | Opcode::UnboxAny
+                | Opcode::CastClass
                 | Opcode::LoadArray
                 | Opcode::StoreArray
                 | Opcode::LoadDynamic

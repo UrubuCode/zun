@@ -142,6 +142,11 @@ fn opcode_supported(op: Opcode, instr: &zun_il::Instruction) -> bool {
             // (`translate/dynamic.rs`). Needs the bridge (checked in `method_candidate`).
             | Opcode::LoadDynamic
             | Opcode::StoreDynamic
+            // `castclass`: an inline header test, with one cold call into the host that
+            // runs Tier 0's own check and raises Tier 0's own `TypeError`
+            // (`translate/objects.rs`). It can throw, so it needs the bridge
+            // (`requires_exception_bridge`).
+            | Opcode::CastClass
     );
     // A builtin is lowerable when it has a specialised helper, or when the generic
     // bridge can carry it (see `translate::builtin_bridge`). There is no name list
@@ -187,11 +192,23 @@ fn is_bridged_builtin(instr: &zun_il::Instruction) -> bool {
     builtin_lowering(instr) == Some(BuiltinLowering::Bridged)
 }
 
-/// Checked operations are not eligible until Cranelift can route their
-/// exceptions through the same handler model as the interpreter. Keep this
-/// rule centralized instead of growing type- or container-specific allowlists.
-fn requires_exception_bridge(op: Opcode) -> bool {
-    matches!(op, Opcode::CastClass)
+/// Whether `op` is refused for want of the JIT-to-interpreter bridge. A checked
+/// operation can throw, and the throw is raised and routed through the bridge's
+/// pending-exception channel (the same handler model as a bridged callee's), so
+/// without a bridge (AOT, the codegen-only tests) it has no way to fail the way
+/// Tier 0 does. Keep this rule centralized instead of growing type- or
+/// container-specific allowlists.
+fn requires_exception_bridge(op: Opcode, bridge_available: bool) -> bool {
+    matches!(op, Opcode::CastClass) && (!bridge_available || !cast_class_lowering_enabled())
+}
+
+/// Kill switch for the `castclass` lowering: `ZUN_JIT_NO_CASTCLASS` set to any value
+/// puts a method containing one back on Tier 0, as it was before the lowering. Read
+/// once per process, so an A/B run inside one binary is two runs of the same build
+/// with and without the variable.
+fn cast_class_lowering_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("ZUN_JIT_NO_CASTCLASS").is_none())
 }
 
 /// Opcodes allowed inside a protected (`try`) region for the same-frame
@@ -1036,7 +1053,7 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
     for instr in &instrs {
         let next = offset + instr.encoded_len();
         if offset >= start && offset < end {
-            let why = if requires_exception_bridge(instr.opcode) {
+            let why = if requires_exception_bridge(instr.opcode, true) {
                 Some("needs the exception bridge")
             } else if !opcode_supported(instr.opcode, instr) {
                 Some("opcode not lowered")
@@ -1292,7 +1309,7 @@ pub(crate) fn array_load_is_any(
     (body.returns_value && JitKind::from_byte(body.return_kind) == JitKind::Other)
         || instrs
             .get(index + 1)
-            .is_some_and(|next| next.opcode == Opcode::UnboxAny)
+            .is_some_and(|next| matches!(next.opcode, Opcode::UnboxAny | Opcode::CastClass))
         || body
             .local_kinds
             .iter()
@@ -1946,6 +1963,7 @@ fn any_operand_forms_rejections(
                             Opcode::Pop
                                 | Opcode::StoreLocal
                                 | Opcode::UnboxAny
+                                | Opcode::CastClass
                                 | Opcode::BranchTrue
                                 | Opcode::BranchFalse
                                 | Opcode::Ret
@@ -2342,7 +2360,7 @@ fn method_candidate(
     if !bridge_available && instrs.iter().any(is_bridged_builtin) {
         return Err("builtin without a specialised lowering needs the bridge".into());
     }
-    if let Some(i) = instrs.iter().find(|i| requires_exception_bridge(i.opcode)) {
+    if let Some(i) = instrs.iter().find(|i| requires_exception_bridge(i.opcode, bridge_available)) {
         return Err(format!("opcode {:?} needs the exception bridge", i.opcode));
     }
     if instrs.iter().any(allocation_builtin)
@@ -2644,7 +2662,7 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
         out.push("has exception region".into());
     }
     for i in &instrs {
-        let why = if requires_exception_bridge(i.opcode) {
+        let why = if requires_exception_bridge(i.opcode, true) {
             Some(format!("opcode {:?} needs the exception bridge", i.opcode))
         } else if !opcode_supported(i.opcode, i) {
             first_unsupported(std::slice::from_ref(i))
@@ -2893,6 +2911,8 @@ fn any_aware(op: Opcode) -> bool {
             | Opcode::CmpNe
             | Opcode::BoxAny
             | Opcode::UnboxAny
+            // `castclass` takes the `any` itself: the tag test is part of its lowering.
+            | Opcode::CastClass
             | Opcode::LoadArray
             | Opcode::StoreArray
             | Opcode::ArrayPush

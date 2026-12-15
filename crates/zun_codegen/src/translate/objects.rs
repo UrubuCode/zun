@@ -72,13 +72,125 @@ impl Translator<'_> {
         Ok(())
     }
 
-    pub(crate) fn op_cast_class(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
-        let value = stack.pop().ok_or("stack underflow")?;
-        if !matches!(value.1, JitKind::Object | JitKind::Array) {
-            return Err("castclass requires a managed object value".into());
+    /// `castclass <class>`: the operand is `null` or an instance of the class (or a
+    /// subclass), else Tier 0's `TypeError`. The operand is a typed reference or an
+    /// `any`; the result is always an `Object`.
+    ///
+    /// The hot cases are inline and allocate nothing: `null` passes, and a header
+    /// test (`branch_on_layout`, the check `callvirt` already makes: the exact class,
+    /// else the ancestor table of the receiver's own class) accepts the class and its
+    /// subclasses. Everything else -- a wrong class, a primitive in an `any`, a
+    /// built-in object -- takes one cold call, `zun_jit_cast_class`, which runs Tier
+    /// 0's own check and builds Tier 0's own error, so a failing cast throws exactly
+    /// what the interpreter throws. A throw is routed like a callee's. The helper is a
+    /// safepoint: the values live across it are the frame's stack-map values.
+    ///
+    /// The result is recorded as an instance of the class, so a field read or
+    /// method call on it needs no layout check of its own.
+    pub(crate) fn op_cast_class(
+        &mut self,
+        instr: &zun_il::Instruction,
+        i: usize,
+        stack: &mut Vec<Slot>,
+        block_sigs: &mut HashMap<Block, Vec<JitKind>>,
+        offset_of_index: &[usize],
+        index_of_offset: &BTreeMap<usize, usize>,
+    ) -> Result<(), String> {
+        if !self.bridge_enabled {
+            // Without a host there is no one to build the error of a failing cast.
+            return Err("castclass needs the interpreter bridge".into());
         }
-        self.builder.declare_value_needs_stack_map(value.0);
-        stack.push(value);
+        let target = match instr.operand {
+            Operand::Token(token) if token.table() == Some(zun_metadata::TableKind::TypeDef) => {
+                token.rid()
+            }
+            _ => return Err("castclass operand".into()),
+        };
+        let value = stack.pop().ok_or("stack underflow")?;
+        let below: Vec<Slot> = stack.clone();
+        let with = |result: Value| -> Vec<Slot> {
+            let mut edge = below.clone();
+            edge.push((result, JitKind::Object));
+            edge
+        };
+        let object_tag = zun_core::AnyTag::MANAGED_REFERENCE as i64;
+
+        let merge = self.builder.create_block();
+        let check = self.builder.create_block();
+        let cold = self.builder.create_block();
+        self.builder.set_cold_block(cold);
+
+        // `(tag, payload)` is what the cold call takes; `object` is the address the
+        // header test reads once the value is known to be a non-null object.
+        let (tag, payload, object) = match value.1 {
+            JitKind::Object => {
+                self.builder.declare_value_needs_stack_map(value.0);
+                let tag = self.builder.ins().iconst(types::I64, object_tag);
+                // `null` is a zero handle and passes the cast.
+                let edge = self.thread_edge(block_sigs, merge, &with(value.0));
+                self.builder.ins().brif(value.0, check, &[], merge, &edge);
+                (tag, value.0, value.0)
+            }
+            JitKind::Other => {
+                let any = self.any_of(value)?;
+                let payload = self.join_payload(any);
+                let is_object = self.builder.ins().icmp_imm(IntCC::Equal, any.tag, object_tag);
+                let has_object = self.builder.create_block();
+                let not_object = self.builder.create_block();
+                self.builder.ins().brif(is_object, has_object, &[], not_object, &[]);
+                // An object tag with no address is Tier 0's `BadToken`, which the
+                // cold call reproduces.
+                self.builder.switch_to_block(has_object);
+                self.builder.ins().brif(any.obj, check, &[], cold, &[]);
+                // A `null` in an `any` passes as a null reference; every other tag
+                // is the cold call's TypeError.
+                self.builder.switch_to_block(not_object);
+                let is_null = self.builder.ins().icmp_imm(
+                    IntCC::Equal,
+                    any.tag,
+                    zun_core::AnyTag::Null as i64,
+                );
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let edge = self.thread_edge(block_sigs, merge, &with(zero));
+                self.builder.ins().brif(is_null, merge, &edge, cold, &[]);
+                (any.tag, payload, any.obj)
+            }
+            other => return Err(format!("castclass of a {other:?} value")),
+        };
+
+        self.builder.switch_to_block(check);
+        let (typed, foreign) = self.branch_on_layout(object, target);
+        self.builder.switch_to_block(typed);
+        let edge = self.thread_edge(block_sigs, merge, &with(object));
+        self.builder.ins().jump(merge, &edge);
+        self.builder.switch_to_block(foreign);
+        self.builder.ins().jump(cold, &[]);
+
+        self.builder.switch_to_block(cold);
+        let fref = self.import(
+            "zun_jit_cast_class",
+            &[types::I64, types::I64, types::I64, types::I64, types::I64],
+            &[types::I64],
+        );
+        let target_c = self.builder.ins().iconst(types::I64, i64::from(target));
+        let caller_sp = self.builder.ins().get_stack_pointer(types::I64);
+        let caller_fp = self.builder.ins().get_frame_pointer(types::I64);
+        let call = self
+            .builder
+            .ins()
+            .call(fref, &[tag, payload, target_c, caller_sp, caller_fp]);
+        let result = self.builder.inst_results(call)[0];
+        self.builder.declare_value_needs_stack_map(result);
+        let mut after = with(result);
+        self.route_pending_check(block_sigs, &mut after, offset_of_index[i], index_of_offset, true)?;
+        let edge = self.thread_edge(block_sigs, merge, &after);
+        self.builder.ins().jump(merge, &edge);
+
+        self.builder.switch_to_block(merge);
+        *stack = self.rebuild_stack(block_sigs, merge);
+        if let Some(&(result, _)) = stack.last() {
+            self.known_classes.created(result, target);
+        }
         Ok(())
     }
 
