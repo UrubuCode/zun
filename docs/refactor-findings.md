@@ -2007,3 +2007,16 @@ prints nothing. A `ZUN_JIT_TRACE=1` decline list, diffed as a list against the
 previous binary, is now part of the gate for any change to the shape of emitted
 IL. It costs seconds and needs no purpose-built baseline, provided the previous
 binary is kept.
+
+**11. The interpreter-to-compiled-code entry, measured.** `jit_hook::try_call` now
+enters a defined method through one `Vec`-indexed `zun_codegen::FastEntry` per rid
+(filled in `refresh_virtual_table`, so only from `defined`), with no hash lookups,
+no signature clone, no duplicate `RootArray` and no per-call `Vec`.
+`ZUN_NO_FAST_JIT_ENTRY=1` (read once at hook construction) restores the old path in
+the same binary. A/B, best of 3, 2M iterations: `const f = inc; f(i)` 1344 -> 915 ms
+(672 -> 458 ns per call); direct `inc(i)` 91 ms (floor, OSR-compiled whole);
+`mk(i)()` 2322 -> 2283 ms and `scale` via `map` 605 -> 605 ms, both unchanged
+because the closure bodies are declined (finding 10) and never reach the boundary.
+Callgrind on the plain loop puts ~4000 instructions per iteration, of which the
+whole boundary is now ~1200; the rest is the interpreter's own loop body, so the
+"600 ns per call" was mostly Tier 0 executing the loop, not the entry.

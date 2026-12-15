@@ -46,7 +46,14 @@ impl Heap {
     /// Whether the layouts registered under `key` (one module's type system) are
     /// already published, so a caller can skip rebuilding them.
     pub fn string_layouts_registered(&self, key: u64) -> bool {
-        self.string_layout_keys.contains(&key)
+        if self.last_string_layout_key.get() == Some(key) {
+            return true;
+        }
+        let present = self.string_layout_keys.contains(&key);
+        if present {
+            self.last_string_layout_key.set(Some(key));
+        }
+        present
     }
 
     /// Publish one module's string layouts under `key`. Every interpreter and

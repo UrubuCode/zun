@@ -332,6 +332,11 @@ pub struct Heap {
     string_slots: HashMap<u32, std::rc::Rc<[usize]>>,
     /// Keys of the module layouts already merged into `string_slots`.
     string_layout_keys: HashSet<u64>,
+    /// The key last confirmed present in `string_layout_keys`. The compiled-code
+    /// entry asks the same question on every call; one word compare answers it
+    /// where the set would hash. It only ever holds a key that is in the set,
+    /// and the set never loses one.
+    last_string_layout_key: std::cell::Cell<Option<u64>>,
     /// Key of the module whose reference layouts were published last. Layouts are
     /// keyed by type rid, so a second module overwrites the first; only the most
     /// recent publisher is known to be in place.

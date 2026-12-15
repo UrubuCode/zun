@@ -244,6 +244,49 @@ pub const DYN_SITE_STORE: i64 = 1;
 pub const DYN_SITE_OBJECT_RECEIVER: i64 = 2;
 pub const DYN_SITE_NAME_SHIFT: u32 = 3;
 
+/// How a [`FastEntry`] is entered: the three machine signatures of an entry shim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryShape {
+    /// `extern "C" fn(*const u64) -> u64`; no `any` parameter, scalar result.
+    Scalar,
+    /// The same signature, with a two-word carrier for each `any` parameter.
+    AnyArgs,
+    /// `extern "C" fn(*const u64, *mut JitAnyAbi) -> i32`: an `any` result.
+    AnyResult,
+}
+
+/// Everything the interpreter's call path needs to enter one compiled method,
+/// found with a single `Vec` index instead of several hash lookups and a clone
+/// of the signature.
+///
+/// A record exists **only** for a method that is in `Jit::defined`, i.e. whose
+/// body (and every callee's) was finalized. It is built by
+/// `Jit::refresh_fast_entries`, which runs at the one place `refresh_virtual_table`
+/// runs, and `defined` only grows; so a record cannot outlive the code it names and
+/// a method whose translation failed (or failed part-way) never has one.
+#[derive(Debug)]
+pub struct FastEntry {
+    /// Kinds of the parameters, as `Jit::param_kinds` reports them.
+    pub param_kinds: Box<[JitKind]>,
+    /// Kind of the result; `None` for a void method.
+    pub returns: Option<JitKind>,
+    /// Packed words the arguments occupy (`any` is two words).
+    pub arg_words: usize,
+    shape: EntryShape,
+    /// Address of the finalized entry shim, rewritten by every refresh so a
+    /// redirection that re-runs the refresh is observed by the next call.
+    shim: usize,
+}
+
+/// The result of [`Jit::call_fast`].
+#[derive(Debug, Clone, Copy)]
+pub enum FastResult {
+    /// The single packed result word of a scalar method.
+    Word(u64),
+    /// The carrier of a method that returns `any`.
+    Any(JitAnyAbi),
+}
+
 pub struct Jit {
     module: JITModule,
     func_ids: HashMap<u32, FuncId>,
@@ -264,6 +307,9 @@ pub struct Jit {
     /// regression test to assert a failed method is attempted exactly once.
     attempts: HashMap<u32, u32>,
     sigs: HashMap<u32, Sig>,
+    /// One entry record per method rid (see [`FastEntry`]); `None` until the
+    /// method is defined. Rebuilt in `refresh_fast_entries`.
+    fast_entries: Vec<Option<FastEntry>>,
     ctx: cranelift_codegen::Context,
     fb_ctx: FunctionBuilderContext,
     types: zun_types::TypeSystem,
@@ -935,6 +981,7 @@ impl Jit {
             failure_details: HashMap::new(),
             attempts: HashMap::new(),
             sigs: HashMap::new(),
+            fast_entries: Vec::new(),
             ctx: cranelift_codegen::Context::new(),
             fb_ctx: FunctionBuilderContext::new(),
             types,
@@ -1080,6 +1127,14 @@ impl Jit {
                 self.failure_details.entry(rid).or_insert(why);
                 self.failed.insert(m);
                 self.failed.insert(rid);
+                // A failed method has no entry record, whatever an earlier
+                // refresh may have left (it cannot have one: `defined` and
+                // `failed` are disjoint; this keeps that true if it ever isn't).
+                for failed in [m, rid] {
+                    if let Some(slot) = self.fast_entries.get_mut(failed as usize) {
+                        *slot = None;
+                    }
+                }
                 // The members defined before the failure stay defined in the
                 // module and cannot be undefined. Finalize them now when they are
                 // complete, and remember them: left pending they would be defined
@@ -1722,6 +1777,127 @@ impl Jit {
         self.call_osr_loop_packed(id, locals, out_locals)
     }
 
+    /// Rebuild the per-rid entry records from `defined`, the single source of
+    /// truth for "has finalized code". Called from [`Self::refresh_virtual_table`],
+    /// so every event that publishes new code (a finished batch, the complete
+    /// part of a failed one, an OSR variant) refreshes the records and the vtable
+    /// together, and a pointer a redirection rewrites is re-read here.
+    ///
+    /// A record is never built for a rid in `failed` (the two sets are disjoint
+    /// by construction in `ensure_compiled`; this is the belt to that braces),
+    /// and a record present for a rid that is not `defined` is dropped.
+    fn refresh_fast_entries(&mut self) {
+        let wanted = self
+            .defined
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |max| max as usize + 1);
+        if self.fast_entries.len() < wanted {
+            self.fast_entries.resize_with(wanted, || None);
+        }
+        for rid in 0..self.fast_entries.len() as u32 {
+            if !self.defined.contains(&rid) || self.failed.contains(&rid) {
+                self.fast_entries[rid as usize] = None;
+                continue;
+            }
+            let (Some(sig), Some(&shim_id)) = (self.sigs.get(&rid), self.shim_ids.get(&rid)) else {
+                self.fast_entries[rid as usize] = None;
+                continue;
+            };
+            let shim = self.module.get_finalized_function(shim_id) as usize;
+            let shape = if sig.returns == Some(JitKind::Other) {
+                EntryShape::AnyResult
+            } else if sig.param_kinds.contains(&JitKind::Other) {
+                EntryShape::AnyArgs
+            } else {
+                EntryShape::Scalar
+            };
+            let arg_words = sig
+                .param_kinds
+                .iter()
+                .map(|&kind| any_abi::abi_word_count(kind))
+                .sum();
+            self.fast_entries[rid as usize] = Some(FastEntry {
+                param_kinds: sig.param_kinds.clone().into_boxed_slice(),
+                returns: sig.returns,
+                arg_words,
+                shape,
+                shim,
+            });
+        }
+    }
+
+    /// The entry record of a defined method (one `Vec` index), or `None` when
+    /// the method has no finalized code: not eligible, not yet compiled, or its
+    /// translation failed. `None` always means "take the slow path", never "call
+    /// anyway".
+    pub fn fast_entry(&self, method_rid: u32) -> Option<&FastEntry> {
+        self.fast_entries.get(method_rid as usize)?.as_ref()
+    }
+
+    /// Enter a compiled method through its [`FastEntry`] with the arguments
+    /// already packed (`words.len() == entry.arg_words`), publishing `heap` as the
+    /// current heap for the call.
+    ///
+    /// This is [`Self::call_packed_with_heap`] and its `any` counterparts minus
+    /// their per-call setup: no hash lookups, no signature clone, and a root
+    /// registration only when an object argument exists.
+    ///
+    /// # Safety
+    /// `words` must have been packed against `entry.param_kinds` (an `any` as a
+    /// valid two-word carrier) and `heap` must be the live current heap.
+    pub unsafe fn call_fast(
+        &self,
+        entry: &FastEntry,
+        words: &[u64],
+        heap: &mut zun_gc::Heap,
+    ) -> Result<FastResult, JitError> {
+        if words.len() != entry.arg_words {
+            return Err(JitError::Arity {
+                expected: entry.arg_words,
+                found: words.len(),
+            });
+        }
+        self.register_heap_layouts(heap);
+        let _scope = unsafe { zun_gc::HeapScope::enter(heap as *mut _) };
+        // Keep every managed argument visible for the whole call, exactly as
+        // `call_packed*` do: from the words, so an object that arrived inside an
+        // `any` carrier is covered as well. Nothing is registered, and nothing
+        // allocated, for a call with no object argument.
+        let carrier_any = entry.shape != EntryShape::Scalar;
+        let _roots = if entry
+            .param_kinds
+            .iter()
+            .any(|&kind| any_abi::is_gc_reference(kind) || kind == JitKind::Other)
+        {
+            let native_roots =
+                any_abi::collect_native_roots(&entry.param_kinds, words, carrier_any)?;
+            (!native_roots.is_empty()).then(|| zun_gc::RootArray::from_objects(native_roots))
+        } else {
+            None
+        };
+        let _strings_args = zun_gc::ConservativeRangeScope::of(words);
+        let _stack_maps = unsafe { zun_gc::ActiveStackMapScope::enter(&self.stack_map_registry) };
+        match entry.shape {
+            EntryShape::Scalar | EntryShape::AnyArgs => {
+                // SAFETY: `shim` is the finalized entry shim of this method.
+                let f: extern "C" fn(*const u64) -> u64 =
+                    unsafe { std::mem::transmute(entry.shim) };
+                Ok(FastResult::Word(f(words.as_ptr())))
+            }
+            EntryShape::AnyResult => {
+                let f: extern "C" fn(*const u64, *mut JitAnyAbi) -> i32 =
+                    unsafe { std::mem::transmute(entry.shim) };
+                let mut result = JitAnyAbi { tag: 0, payload: 0 };
+                if f(words.as_ptr(), &mut result) == 0 {
+                    return Err(JitError::InvalidAnyTag(result.tag));
+                }
+                Ok(FastResult::Any(result))
+            }
+        }
+    }
+
     fn refresh_virtual_table(&mut self) {
         for type_rid in 1..=self.types.len() as u32 {
             let Some(ty) = self.types.get(type_rid) else {
@@ -1741,6 +1917,7 @@ impl Jit {
                 self.virtual_tables[type_rid as usize - 1][slot] = ptr as usize as u64;
             }
         }
+        self.refresh_fast_entries();
     }
 
     fn refresh_stack_map_pcs(&mut self) {

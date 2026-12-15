@@ -61,6 +61,10 @@ pub struct JitHook<'a> {
     /// [`JitHook::trace_osr_skip`], so a decline that is re-tested on every
     /// back-edge prints one line instead of one per iteration.
     osr_skips_reported: RefCell<std::collections::HashSet<(u32, usize, &'static str)>>,
+    /// Enter a defined method through its per-rid [`zun_codegen::FastEntry`]. Read
+    /// once, here, so `ZUN_NO_FAST_JIT_ENTRY` (set to anything but empty or `0`)
+    /// turns the whole fast entry off inside one binary for an A/B run.
+    fast_entry: bool,
 }
 
 /// State for explaining whole-method ineligibility under `ZUN_JIT_TRACE`.
@@ -253,6 +257,7 @@ impl<'a> JitHook<'a> {
                     reported: RefCell::new(Default::default()),
                 }),
             osr_skips_reported: RefCell::new(Default::default()),
+            fast_entry: std::env::var_os("ZUN_NO_FAST_JIT_ENTRY").is_none_or(|v| v.is_empty() || v == "0"),
         }
     }
 
@@ -629,6 +634,51 @@ fn method_contains_backedge(module: &Module, method_rid: u32) -> bool {
     false
 }
 
+/// Words the fast entry packs into a stack buffer; a method with more falls back
+/// to the general path.
+const FAST_ARG_WORDS: usize = 16;
+
+impl JitHook<'_> {
+    /// The fast half of [`CallHook::try_call`] for a defined method.
+    ///
+    /// Answers exactly what the general path would for the same call: `None` is a
+    /// decline (arity, representation, or an entry that failed), after which the
+    /// interpreter runs the method itself.
+    fn call_fast(
+        &self,
+        jit: &Jit,
+        entry: &zun_codegen::FastEntry,
+        args: &[Value],
+    ) -> Option<Value> {
+        if entry.param_kinds.len() != args.len() {
+            return None;
+        }
+        // Same representation gate as the general path: an argument that does not
+        // fit its packed kind stays on Tier 0 (see the comment there).
+        if args
+            .iter()
+            .zip(entry.param_kinds.iter())
+            .any(|(v, &k)| !packs_into(v, k))
+        {
+            return None;
+        }
+        let heap = zun_gc::current_heap_ptr()?;
+        let mut words = [0u64; FAST_ARG_WORDS];
+        pack_words_into(&mut words, args, &entry.param_kinds, unsafe { &mut *heap });
+        let words = &words[..entry.arg_words];
+        let result = unsafe { jit.call_fast(entry, words, &mut *heap) }.ok()?;
+        Some(match result {
+            zun_codegen::FastResult::Word(bits) => {
+                unpack_value(bits, entry.returns, unsafe { &*heap })
+            }
+            zun_codegen::FastResult::Any(carrier) => {
+                let (tag, payload) = carrier.raw_words();
+                unpack_any(tag, payload, unsafe { &*heap })
+            }
+        })
+    }
+}
+
 impl CallHook for JitHook<'_> {
     fn take_pending_fault(&self) -> Option<zun_interp::RunError> {
         crate::jit_bridge::take_pending_fault()
@@ -642,6 +692,19 @@ impl CallHook for JitHook<'_> {
     }
 
     fn try_call(&self, method_rid: u32, args: &[Value]) -> Option<Value> {
+        // A method that already has finalized code is entered through its
+        // per-rid record: no counter, no hash lookup, no signature clone. A
+        // record exists only for a defined method (see `zun_codegen::FastEntry`),
+        // so reaching it also answers `is_compiled` and `is_defined`.
+        if self.fast_entry {
+            let jit = self.jit.borrow();
+            if let Some(entry) = jit
+                .fast_entry(method_rid)
+                .filter(|entry| entry.arg_words <= FAST_ARG_WORDS)
+            {
+                return self.call_fast(&jit, entry, args);
+            }
+        }
         // Ineligible methods never go to the JIT.
         if !self.jit.borrow().is_compiled(method_rid) {
             if self.method_trace.is_some() {
@@ -1235,17 +1298,31 @@ pub(crate) fn unpack_any(tag: u64, payload: u64, heap: &zun_gc::Heap) -> Value {
 /// Pack `values` for `kinds` into the word buffer the entry shims read: one word
 /// per scalar or reference, two (tag, payload) per `any`.
 pub(crate) fn pack_words(values: &[Value], kinds: &[JitKind], heap: &mut zun_gc::Heap) -> Vec<u64> {
-    let mut words = Vec::with_capacity(values.len() + 1);
+    let mut words = vec![0; values.len() + kinds.iter().filter(|&&k| k == JitKind::Other).count()];
+    pack_words_into(&mut words, values, kinds, heap);
+    words
+}
+
+/// [`pack_words`] into a caller-provided buffer, which must hold every word
+/// (`any` is two); it allocates nothing.
+pub(crate) fn pack_words_into(
+    words: &mut [u64],
+    values: &[Value],
+    kinds: &[JitKind],
+    heap: &mut zun_gc::Heap,
+) {
+    let mut cursor = 0;
     for (value, &kind) in values.iter().zip(kinds) {
         if kind == JitKind::Other {
             let (tag, payload) = pack_any(value, heap);
-            words.push(tag);
-            words.push(payload);
+            words[cursor] = tag;
+            words[cursor + 1] = payload;
+            cursor += 2;
         } else {
-            words.push(pack_value(value, kind, heap));
+            words[cursor] = pack_value(value, kind, heap);
+            cursor += 1;
         }
     }
-    words
 }
 
 /// Inverse of [`pack_words`].
