@@ -128,8 +128,7 @@ pub(crate) fn cmp(stack: &mut Vec<Value>, want_equal: bool) -> Result<(), RunErr
         match value {
             Value::Any(any) => any.as_class_descriptor(),
             Value::Object(obj) => zun_gc::with_current_heap(|heap| {
-                heap.dynamic_get(*obj, "__classDesc")
-                    .and_then(|d| d.as_class_descriptor())
+                heap.dynamic_class_token(*obj)
             }),
             _ => None,
         }

@@ -116,6 +116,17 @@ pub struct DynamicObject {
     /// could answer with one of those, so a `Set` entry filed under the
     /// canonical cell would no longer be found by `set.has(f)`.
     canonical_cell: bool,
+    /// Internal slot of a **class record**: the metadata token of the class
+    /// this object stands for (`USER_CLASS_FLAG | typedef rid` for a user class,
+    /// the realm token for a built-in). The record is what `x.constructor`
+    /// answers and what `classBox` wraps a class value in. A nameless slot for
+    /// the same reason as `weak_value`: the previous encoding stored the
+    /// descriptor under the string key `__classDesc`, so a program object
+    /// holding a class under that key (`{ __classDesc: SomeClass }`) answered
+    /// `typeof` "function" and was compared as that class. A token is the
+    /// CLR's identity for a type; a name never is. It is a `u32` with no GC
+    /// edge, so tracing and relocation have nothing to visit.
+    class_token: Option<u32>,
     /// Symbol keys whose **enumerable** attribute is cleared (skipped by spread
     /// and `Object.assign`).
     non_enumerable_symbols: HashSet<SymbolId>,
@@ -165,6 +176,7 @@ impl PartialEq for DynamicObject {
             // that happens to hold the same properties are not the same thing.
             && self.boxed_function == other.boxed_function
             && self.canonical_cell == other.canonical_cell
+            && self.class_token == other.class_token
             && self.non_enumerable_symbols == other.non_enumerable_symbols
             && self.non_writable_symbols == other.non_writable_symbols
             && self.non_configurable_symbols == other.non_configurable_symbols
@@ -614,6 +626,15 @@ impl DynamicObject {
     /// array or a call minted for one value.
     pub fn is_canonical_cell(&self) -> bool {
         self.canonical_cell
+    }
+    /// Make this object the record of the class with metadata token `token`.
+    pub fn set_class_token(&mut self, token: u32) {
+        self.class_token = Some(token);
+    }
+    /// The class token this record stands for, if it is a class record. `None`
+    /// for every object a program can build, whatever keys it carries.
+    pub fn class_token(&self) -> Option<u32> {
+        self.class_token
     }
     /// Make this object the box of a weak-collection value, holding `value`.
     pub fn set_weak_value(&mut self, value: Any) {

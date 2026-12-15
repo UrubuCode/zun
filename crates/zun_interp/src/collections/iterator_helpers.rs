@@ -166,23 +166,17 @@ impl<'a> Interp<'a> {
         zun_gc::root!(namespace = namespace);
         zun_gc::root!(proto = proto);
         zun_gc::with_current_heap_mut(|heap| {
-            // The `__classDesc` record is what makes `typeof Iterator` answer
+            // The class token is what makes `typeof Iterator` answer
             // "function". The module initializer hands the descriptor over in
-            // the hidden `$IteratorDesc` global; it is defined non-enumerable
-            // here, since `Object.keys(Iterator)` is empty in node.
+            // the hidden `$IteratorDesc` global; the token lives in the
+            // nameless class slot, so `Object.keys(Iterator)` stays empty as in
+            // node.
             let global = heap.global_object();
-            if let Some(desc) = heap
+            if let Some(token) = heap
                 .dynamic_get(global, "$IteratorDesc")
-                .filter(|any| any.as_class_descriptor().is_some())
+                .and_then(|any| any.as_class_descriptor())
             {
-                heap.dynamic_define_data(
-                    namespace.get(),
-                    "__classDesc".to_owned(),
-                    desc,
-                    false,
-                    false,
-                    false,
-                );
+                heap.dynamic_set_class_token(namespace.get(), token);
             }
             heap.dynamic_set_function(
                 namespace.get(),

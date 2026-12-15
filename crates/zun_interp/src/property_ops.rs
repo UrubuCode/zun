@@ -1881,15 +1881,11 @@ impl Interp<'_> {
     }
 
     /// The class a constructor record names. `instance.constructor` of a typed
-    /// instance is a record object (`{ name, __classDesc }`), not the class
+    /// instance is a record object (a class-token slot plus `name`), not the class
     /// descriptor itself, so a caller holding one still resolves the class.
     fn constructor_record_token(record: zun_gc::Obj) -> Option<u32> {
         zun_gc::with_current_heap(|heap| {
-            if !heap.is_dynamic_object(record) {
-                return None;
-            }
-            heap.dynamic_get(record, "__classDesc")
-                .and_then(|descriptor| descriptor.as_class_descriptor())
+            heap.dynamic_class_token(record)
         })
     }
 

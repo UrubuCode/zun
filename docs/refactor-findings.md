@@ -1140,7 +1140,7 @@ only, at HEAD 63a7c728 + this stage). The later sweep starts here:
 | key | engine-side files | exploitability |
 |---|---|---|
 | ~~`__boxedFn`~~ | 0 -- **resolved**, see below | was the function-box marker |
-| `__classDesc` | 13 live sites, all now in `zun_interp` (was 14, incl. 1 in `zun_sema`) | **its `new.target` consumer is gone** (below); the carrier is not, and no longer crosses into sema |
+| ~~`__classDesc`~~ | 0 -- **resolved**, see below | was the class-record marker (`DynamicObject::class_token`) |
 | ~~`"\0fn"` (`FUNCTION_CELL_KEY`)~~ | 0 -- **resolved** with `__boxedFn`, see below | was the canonical function cell |
 | ~~`"\u{1}sym"` (`SYMBOL_CELL_KEY`)~~ | 0 -- **deleted**: the write had no reader | the cell is an identity, not a payload |
 | `__target` / `__args` | 4 (function, runtime_class_proxy, runtime_iter, decorators) | bound-function and decorator state |
@@ -2020,3 +2020,17 @@ because the closure bodies are declined (finding 10) and never reach the boundar
 Callgrind on the plain loop puts ~4000 instructions per iteration, of which the
 whole boundary is now ~1200; the rest is the interpreter's own loop body, so the
 "600 ns per call" was mostly Tier 0 executing the loop, not the entry.
+
+### `__classDesc` resolved -- the class record carries a token (2026-12-15)
+
+The last row of the census that held a payload. A constructor *record* (the
+object `x.constructor`, `classBox` and the `Iterator` namespace answer) stored its
+class as a descriptor `Any` under the string key `__classDesc`, and thirteen
+sites recognised a record by that key, so `{ __classDesc: C }` was taken for `C`
+(`typeof` answered `"function"`, `===` compared by token). A descriptor is
+already just a metadata token (`USER_CLASS_FLAG | typedef rid`), so the record
+now holds `DynamicObject::class_token: Option<u32>` -- a nameless slot with no GC
+edge -- reached through `Heap::alloc_class_record` / `dynamic_class_token`. The key
+was never emitted into a module (it is runtime-internal), so there is no `.zm`
+change and `PRELUDE_CACHE_VERSION` does not move. Tests:
+`crates/zun_vm/tests/end_to_end_class_record_token.rs`.

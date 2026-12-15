@@ -1519,7 +1519,7 @@ pub const MODULE: crate::Module = crate::Module {
         // `Reflect.construct` / Proxy `construct` trap, CLASS targets only.
         // A user class used as a value lowers to a class descriptor `Any`
         // (token = `USER_CLASS_FLAG | typedef rid`). `classBox(descriptor)` wraps
-        // it in a GC record (key `__classDesc`) so it can be a proxy target;
+        // it in a GC record (nameless class-token slot) so it can be a proxy target;
         // `reflectConstruct(descriptor, argsArray)` allocates an instance with
         // the array elements as the positional field values (the same shape
         // `new C(...)` lowers to); `proxyConstruct(proxy, argsArray)` routes

@@ -817,10 +817,10 @@ impl<'a> Interp<'a> {
 
     /// Read member `name` of a dynamic object for `o[name]`: own accessor,
     /// own data slot, own function slot, then the explicit prototype chain.
-    /// The `obj.constructor` record (`{ name, __classDesc }`) of a typed class
+    /// The `obj.constructor` record (`{ name }` plus the class token slot) of a typed class
     /// instance, or one naming `Array`/`Object` for arrays and plain objects
     /// without an own `constructor`.
-    /// `{ name, __classDesc }` for a built-in constructor, with the descriptor
+    /// `{ name }` plus class token for a built-in constructor, with the descriptor
     /// read off the realm global so `x.constructor === Array` holds.
     pub(crate) fn builtin_constructor_record(class_name: &str) -> zun_gc::Obj {
         zun_gc::with_current_heap_mut(|heap| {
@@ -830,10 +830,11 @@ impl<'a> Interp<'a> {
                 .unwrap_or_else(zun_core::Any::null);
             heap.dynamic_set(record, "name", name_any);
             let global = heap.global_object();
-            if let Some(desc) = heap.dynamic_get(global, class_name) {
-                if desc.as_class_descriptor().is_some() {
-                    heap.dynamic_set(record, "__classDesc", desc);
-                }
+            if let Some(token) = heap
+                .dynamic_get(global, class_name)
+                .and_then(|desc| desc.as_class_descriptor())
+            {
+                heap.dynamic_set_class_token(record, token);
             }
             record
         })
@@ -878,11 +879,9 @@ impl<'a> Interp<'a> {
                 .box_any(heap)
                 .unwrap_or_else(zun_core::Any::null);
             heap.dynamic_set(record, "name", name_any);
-            heap.dynamic_set(
-                record,
-                "__classDesc",
-                descriptor,
-            );
+            if let Some(token) = descriptor.as_class_descriptor() {
+                heap.dynamic_set_class_token(record, token);
+            }
             record
         }))
     }

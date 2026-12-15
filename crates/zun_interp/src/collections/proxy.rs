@@ -359,7 +359,7 @@ impl<'a> Interp<'a> {
                     );
                 }
                 let descriptor =
-                    zun_gc::with_current_heap(|heap| heap.dynamic_get(target, "__classDesc"))
+                    zun_gc::with_current_heap(|heap| heap.dynamic_class_descriptor(target))
                         .ok_or(RunError::BadToken)?;
                 if let Some(callback) =
                     zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "construct"))

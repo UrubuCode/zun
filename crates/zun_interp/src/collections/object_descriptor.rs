@@ -1417,10 +1417,7 @@ impl<'a> Interp<'a> {
                     }) {
                         "function"
                     } else if zun_gc::with_current_heap(|heap| {
-                        heap.is_dynamic_object(obj)
-                            && heap
-                                .dynamic_get(obj, "__classDesc")
-                                .is_some_and(|d| d.as_class_descriptor().is_some())
+                        heap.dynamic_class_token(obj).is_some()
                     }) {
                         // A `constructor` record stands for its class value.
                         "function"

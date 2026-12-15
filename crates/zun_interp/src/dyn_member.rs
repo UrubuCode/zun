@@ -1347,25 +1347,17 @@ impl Interp<'_> {
         }
         // `Class[Symbol.species]`: the class's static species getter, else
         // the constructor itself (the default `get [Symbol.species]() { return this; }`).
-        // A `{ name, __classDesc }` constructor record stands for its class.
+        // A constructor record (a class-token slot) stands for its class.
         let species_receiver = match &object_raw {
             Value::Any(any) if any.tag() == zun_core::AnyTag::ClassDescriptor => Some(*any),
             Value::Any(any) => any.as_object().and_then(|address| {
                 let obj = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
                 zun_gc::with_current_heap(|heap| {
-                    if heap.is_dynamic_object(obj) {
-                        heap.dynamic_get(obj, "__classDesc")
-                    } else {
-                        None
-                    }
+                    heap.dynamic_class_descriptor(obj)
                 })
             }),
             Value::Object(obj) => zun_gc::with_current_heap(|heap| {
-                if heap.is_dynamic_object(*obj) {
-                    heap.dynamic_get(*obj, "__classDesc")
-                } else {
-                    None
-                }
+                heap.dynamic_class_descriptor(*obj)
             }),
             _ => None,
         };

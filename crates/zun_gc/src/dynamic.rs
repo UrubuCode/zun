@@ -765,6 +765,34 @@ impl Heap {
             .and_then(|properties| properties.weak_value())
     }
 
+    /// Allocate a class record: the object `x.constructor` answers and
+    /// `classBox` wraps a class value in. The class is a nameless token slot,
+    /// not a `__classDesc` property, so no program object can pose as one.
+    pub fn alloc_class_record(&mut self, token: u32) -> Obj {
+        let record = self.alloc_dynamic();
+        self.dynamic_set_class_token(record, token);
+        record
+    }
+
+    /// Make an existing dynamic object the record of class `token`.
+    pub fn dynamic_set_class_token(&mut self, object: Obj, token: u32) {
+        if let Some(properties) = self.dynamic_objects.get_mut(&(object.addr() as usize)) {
+            properties.set_class_token(token);
+        }
+    }
+
+    /// The class token of a class record, or `None` for anything else.
+    pub fn dynamic_class_token(&self, object: Obj) -> Option<u32> {
+        self.dynamic_objects
+            .get(&(object.addr() as usize))
+            .and_then(|properties| properties.class_token())
+    }
+
+    /// The class record's class as a descriptor `Any`.
+    pub fn dynamic_class_descriptor(&self, object: Obj) -> Option<zun_core::Any> {
+        self.dynamic_class_token(object).map(zun_core::Any::class_descriptor)
+    }
+
     /// Allocate the one-slot record an array index holds when a script puts an
     /// accessor on it. The marker is a nameless internal slot, so no program
     /// object is ever mistaken for a record: `[{__elemAcc: true, v: 5}]` used to

@@ -93,8 +93,7 @@ impl<'a> Interp<'a> {
     /// `[object <tag>]` for a string `@@toStringTag`, else `[object Object]`.
     pub(crate) fn default_object_string(&mut self, obj: zun_gc::Obj) -> Result<String, RunError> {
         // The record standing for a constructor (`e.constructor`) is a function.
-        let class = zun_gc::with_current_heap(|heap| heap.dynamic_get(obj, "__classDesc"))
-            .filter(|any| any.as_class_descriptor().is_some());
+        let class = zun_gc::with_current_heap(|heap| heap.dynamic_class_descriptor(obj));
         if let Some(text) = class.and_then(|any| self.native_function_text(&Value::Any(any))) {
             return Ok(text);
         }

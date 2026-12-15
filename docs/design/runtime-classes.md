@@ -34,7 +34,7 @@ The existing descriptor model was examined first, because it would have kept
 typed layouts:
 
 - A class value is an immediate token, so it cannot carry identity. Its record
-  form (`{ __classDesc }`, `classBox`) compares **by token** on purpose, so that
+  form (a record with a class-token slot, `classBox`) compares **by token** on purpose, so that
   `x.constructor === C` holds.
 - An instance can already carry a prototype other than its TypeDef's (the
   instance bag's link, used by `Reflect.construct(.., newTarget)`), so identity

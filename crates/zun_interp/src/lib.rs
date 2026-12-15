@@ -1629,7 +1629,7 @@ impl Interp<'_> {
                             // object) is a class; any other object is not callable.
                             Value::Object(obj)
                                 if zun_gc::with_current_heap(|heap| {
-                                    heap.dynamic_get(*obj, "__classDesc").is_some()
+                                    heap.dynamic_class_token(*obj).is_some()
                                 }) =>
                             {
                                 "class"

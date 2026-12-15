@@ -105,15 +105,11 @@ impl<'a> Interp<'a> {
                 Ok(Value::Void)
             }
             "classBox" => {
-                let descriptor = match args.first().ok_or(RunError::BadToken)? {
-                    Value::Any(any) if any.as_class_descriptor().is_some() => *any,
+                let token = match args.first().ok_or(RunError::BadToken)? {
+                    Value::Any(any) => any.as_class_descriptor().ok_or(RunError::BadToken)?,
                     _ => return Err(RunError::BadToken),
                 };
-                let record = zun_gc::with_current_heap_mut(|heap| {
-                    let record = heap.alloc_dynamic();
-                    heap.dynamic_set(record, "__classDesc", descriptor);
-                    record
-                });
+                let record = zun_gc::with_current_heap_mut(|heap| heap.alloc_class_record(token));
                 Ok(Value::Object(record))
             }
             "applyDecorator" => {
@@ -504,7 +500,7 @@ impl<'a> Interp<'a> {
                 // class it names decides membership.
                 let (record_desc, record_name) = zun_gc::with_current_heap(|heap| {
                     (
-                        heap.dynamic_get(rhs, "__classDesc"),
+                        heap.dynamic_class_descriptor(rhs),
                         heap.dynamic_get(rhs, "name").and_then(|any| {
                             match Value::unbox_any(any, heap) {
                                 Some(Value::Str(text)) => Some(text.to_string()),
