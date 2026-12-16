@@ -1183,11 +1183,16 @@ mod tests {
                 .expect("class B") as u32
                 + 1
         });
-        let jit = unsafe { zun_codegen::Jit::compile_with_bridge(scope.module(), bridge_config()) }
-            .expect("jit compiles with bridge");
+        // `describe` is held on the interpreter by the harness (it used to be refused on its
+        // own, because Tier 1 had no checked cast), so `caller`'s call to it is bridged.
+        let held_off: std::collections::HashSet<u32> = [describe_rid].into();
+        let jit = unsafe {
+            zun_codegen::Jit::compile_with_bridge_excluding(scope.module(), bridge_config(), &held_off)
+        }
+        .expect("jit compiles with bridge");
         assert!(
             !jit.is_compiled(describe_rid),
-            "the casting callee stays on the interpreter, so the call is bridged"
+            "the held-off callee stays on the interpreter, so the call is bridged"
         );
         assert!(jit.is_compiled(caller_rid), "the caller compiles with an any signature");
 
@@ -1229,13 +1234,24 @@ mod tests {
         out
     }
 
+    /// What one paired Tier 0 / bridged-JIT run observed.
+    struct PairedRun {
+        plain: (Vec<String>, Option<String>),
+        jitted: (Vec<String>, Option<String>),
+        defined: bool,
+        /// Hook-global OSR transfers: any loop in the program counts.
+        osr_transfers: u64,
+        /// Per-loop OSR counts of the named method only.
+        /// Interpreted back-edges the hook saw in the named method (and its clones).
+        backedges: u64,
+        loops: Vec<crate::jit_hook::OsrLoopReport>,
+    }
+
     /// Run `src` on Tier 0 alone and again with the bridged JIT at the default
-    /// threshold. Returns each run's `(lines, error text)`, and whether the named
-    /// method was compiled / any loop was OSR-transferred in the JIT run.
-    fn tier0_and_jit(
-        src: &str,
-        method: &str,
-    ) -> ((Vec<String>, Option<String>), (Vec<String>, Option<String>), bool, u64) {
+    /// threshold. With `hold_off_whole_method`, the named method is excluded from
+    /// whole-method Tier 1 (as a harness input, not a trick in the source), so any
+    /// native execution of its loops can only be on-stack replacement.
+    fn paired_run(src: &str, method: &str, hold_off_whole_method: bool) -> PairedRun {
         let module = zun_compiler::compile_with_oxc(src, true).expect("compiles");
         let loaded = crate::load(&module.write()).expect("loads");
         let outcome = |out: CaptureOutput, result: Result<Value, RunError>| {
@@ -1245,14 +1261,45 @@ mod tests {
         let plain_result = zun_interp::run_with(&loaded, &mut plain, None);
         let plain = outcome(plain, plain_result.map(|_| Value::Void));
 
-        let rid = loaded
+        let first = loaded
             .tables
             .method_defs
             .iter()
             .position(|m| loaded.strings.get(m.name) == method)
             .map(|i| i as u32 + 1)
             .expect("method");
-        let jit = unsafe { zun_codegen::Jit::new_bridged(&loaded, bridge_config()) }.unwrap();
+        // The compiler may monomorphise a function that takes an `any` into
+        // `<name>$mono$<shape>` clones, and the program then runs the clone. Holding
+        // off only the original would leave the loop that actually runs eligible
+        // (or, as here, leave the test measuring a method nobody calls), so the
+        // exclusion and the per-loop counts cover the whole family.
+        let clones = format!("{method}$mono$");
+        let family: Vec<u32> = if hold_off_whole_method {
+            loaded
+                .tables
+                .method_defs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    let name = loaded.strings.get(m.name);
+                    name == method || name.starts_with(&clones)
+                })
+                .map(|(i, _)| i as u32 + 1)
+                .collect()
+        } else {
+            vec![first]
+        };
+        let excluded: std::collections::HashSet<u32> =
+            if hold_off_whole_method { family.iter().copied().collect() } else { Default::default() };
+        if hold_off_whole_method {
+            let eligible = zun_codegen::eligible_methods_bridged_excluding(&loaded, true, &excluded);
+            assert!(
+                family.iter().all(|rid| !eligible.contains(rid)),
+                "{method} (and its clones) must be absent from the whole-method eligible set"
+            );
+        }
+        let jit = unsafe { zun_codegen::Jit::new_bridged_excluding(&loaded, bridge_config(), &excluded) }
+            .unwrap();
         let hook = crate::JitHook::with_threshold(jit, &loaded, 2);
         let mut out = CaptureOutput::default();
         let result = {
@@ -1260,8 +1307,70 @@ mod tests {
             zun_interp::run_with(&loaded, &mut out, Some(&hook))
         };
         let jitted = outcome(out, result.map(|_| Value::Void));
-        (plain, jitted, hook.jit_is_defined(rid), hook.osr_transfers())
+        let loops = hook
+            .osr_loop_report()
+            .into_iter()
+            .filter(|report| family.contains(&report.method_rid))
+            .collect();
+        PairedRun {
+            plain,
+            jitted,
+            defined: family.iter().any(|&rid| hook.jit_is_defined(rid)),
+            osr_transfers: hook.osr_transfers(),
+            backedges: family.iter().map(|&rid| hook.total_loop_backedges(rid)).sum(),
+            loops,
+        }
     }
+
+    /// Run `src` on Tier 0 alone and again with the bridged JIT at the default
+    /// threshold. Returns each run's `(lines, error text)`, and whether the named
+    /// method was compiled / any loop was OSR-transferred in the JIT run.
+    fn tier0_and_jit(
+        src: &str,
+        method: &str,
+    ) -> ((Vec<String>, Option<String>), (Vec<String>, Option<String>), bool, u64) {
+        let run = paired_run(src, method, false);
+        (run.plain, run.jitted, run.defined, run.osr_transfers)
+    }
+
+    /// The loops ran natively and cleanly: at least one OSR run, no deoptimisation, and
+    /// no loop demoted by the ping-pong policy.
+    fn assert_native_loops(loops: &[crate::jit_hook::OsrLoopReport], what: &str) {
+        let total = loop_totals(loops);
+        assert!(total.transfers > 0, "{what}: no OSR run completed: {loops:?}");
+        assert_eq!(total.deopts, 0, "{what}: {loops:?}");
+        assert!(loops.iter().all(|l| !l.demoted), "{what}: {loops:?}");
+    }
+
+    /// Sum of the OSR counts over `loops`.
+    fn loop_totals(loops: &[crate::jit_hook::OsrLoopReport]) -> crate::jit_hook::OsrLoopStats {
+        let mut total = crate::jit_hook::OsrLoopStats::default();
+        for report in loops {
+            total.transfers += report.stats.transfers;
+            total.deopts += report.stats.deopts;
+        }
+        total
+    }
+
+    /// [`tier0_and_jit`] for a method held out of whole-method Tier 1: returns the
+    /// two outcomes and the named method's own per-loop OSR counts (not the
+    /// hook-global total, which another loop in the program could satisfy). The
+    /// method is checked absent from the eligible set and undefined, so a caller
+    /// that asserts on the loops is asserting on OSR and nothing else.
+    fn tier0_and_jit_osr_only(
+        src: &str,
+        method: &str,
+    ) -> (
+        (Vec<String>, Option<String>),
+        (Vec<String>, Option<String>),
+        Vec<crate::jit_hook::OsrLoopReport>,
+    ) {
+        let run = paired_run(src, method, true);
+        assert!(!run.defined, "{method} is held on Tier 0, so only its loops can run natively");
+        assert!(run.backedges > 0, "{method}: its loop must have been interpreted hot under the hook");
+        (run.plain, run.jitted, run.loops)
+    }
+
 
     /// What Node prints for `bad` in `mismatch_program` (the sum over 2000 iterations
     /// whose last 500 read the tag), per tag and numeric target. These are Node's
@@ -1280,11 +1389,6 @@ mod tests {
             ("undefined" | "string" | "object", "int") => "1500",
             _ => unreachable!("{tag} <- {target}"),
         }
-    }
-
-    /// `node_answer` plus the `1` the OSR variant of `pick` adds after its loop (NaN stays NaN).
-    fn plus_one(answer: &str) -> String {
-        answer.parse::<i64>().map_or_else(|_| answer.to_string(), |n| (n + 1).to_string())
     }
 
     /// Like `tier0_and_jit`, but reports how many closure methods (`<closure@...>`) the
@@ -1431,30 +1535,29 @@ mod tests {
     }
 
     /// The same matrix when the unbox sits in an OSR loop region of a method that is
-    /// not eligible as a whole (it casts to a class after the loop).
+    /// not eligible as a whole (it is held off whole-method Tier 1 by the harness).
     #[test]
     fn a_mismatching_unbox_matches_tier0_in_an_osr_loop() {
         for (target, function) in [
             (
                 "number",
-                "function pick(x: any, y: any, n: number, p: any): number { let s = 0; for (let k = 0; k < n; k++) { if (k === 1500) { x = y; } s = s + (x as number); } return s + (p as B).v; }",
+                "function pick(x: any, y: any, n: number): number { let s = 0; for (let k = 0; k < n; k++) { if (k === 1500) { x = y; } s = s + (x as number); } return s; }",
             ),
             (
                 "int",
-                "function pick(x: any, y: any, n: number, p: any): int { let s: int = 0; for (let k = 0; k < n; k++) { if (k === 1500) { x = y; } s = s + (x as int); } return s + ((p as B).v as int); }",
+                "function pick(x: any, y: any, n: number): int { let s: int = 0; for (let k = 0; k < n; k++) { if (k === 1500) { x = y; } s = s + (x as int); } return s; }",
             ),
         ] {
             for (tag, bad) in TAGS {
-                let src = mismatch_program(function, "pick(1, 2, 2000, o)", bad);
-                let (plain, jitted, defined, osr) = tier0_and_jit(&src, "pick");
-                assert!(!defined, "pick casts to a class, so it is only OSR-compiled");
-                assert!(osr > 0, "the loop must have run natively ({target} <- {tag})");
+                let src = mismatch_program(function, "pick(1, 2, 2000)", bad);
+                let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "pick");
+                let osr = loop_totals(&loops);
+                assert!(osr.transfers > 0, "the loop must have run natively ({target} <- {tag})");
                 assert_eq!(plain, jitted, "{target} <- {tag}");
                 assert_eq!(plain.1, None, "Tier 0 outcome for {target} <- {tag}: {plain:?}");
-                // `pick` here also returns `+ (p as B).v` (1), once per call: 4 warm calls and the bad one.
                 assert_eq!(
                     plain.0,
-                    ["warm 10004".to_string(), format!("bad {}", plus_one(node_answer(tag, target))), "after".to_string()],
+                    ["warm 10000".to_string(), format!("bad {}", node_answer(tag, target)), "after".to_string()],
                     "{target} <- {tag}"
                 );
             }
@@ -1899,16 +2002,14 @@ let t = 0;
     /// whole: the loop runs natively and a throw leaves it like a null dereference.
     #[test]
     fn a_dynamic_access_in_an_osr_loop_matches_tier0() {
-        let src = "class B { v: number = 1; }\n\
-            function probe(o: any, n: number, p: any): number { let s = 0; for (let k = 0; k < n; k++) { s = s + (o.s as number); } return s + (p as B).v; }\n\
-            const p: any = new B();\n\
-            console.log(probe({ s: 2 }, 3000, p));\n\
-            try { console.log(probe({ get s() { return 1; } }, 3000, p)); } catch (e) { console.log('c1', String(e)); }\n\
-            try { console.log(probe({ get s() { throw new Error('late'); } }, 3000, p)); } catch (e) { console.log('c2', String(e)); }\n\
-            try { console.log(probe({ get s() { throw 'raw'; } }, 3000, p)); } catch (e) { console.log('c3', String(e)); }";
-        let (plain, jitted, defined, osr) = tier0_and_jit(src, "probe");
-        assert!(!defined, "probe casts to a class, so it is only OSR-compiled");
-        assert!(osr > 0, "the loop must have run natively");
+        let src = "\
+            function probe(o: any, n: number): number { let s = 0; for (let k = 0; k < n; k++) { s = s + (o.s as number); } return s; }\n\
+            console.log(probe({ s: 2 }, 3000));\n\
+            try { console.log(probe({ get s() { return 1; } }, 3000)); } catch (e) { console.log('c1', String(e)); }\n\
+            try { console.log(probe({ get s() { throw new Error('late'); } }, 3000)); } catch (e) { console.log('c2', String(e)); }\n\
+            try { console.log(probe({ get s() { throw 'raw'; } }, 3000)); } catch (e) { console.log('c3', String(e)); }";
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(src, "probe");
+        assert_native_loops(&loops, "the loop must have run natively");
         assert_eq!(plain, jitted);
     }
 
@@ -1952,24 +2053,22 @@ let t = 0;
     /// throw leaves the loop like a null dereference.
     #[test]
     fn a_bridged_builtin_in_an_osr_loop_matches_tier0() {
-        let src = "class B { v: number = 1; }\n\
-            function probe(a: any, b: any, n: number, p: any): number { let s: any = 0; for (let k = 0; k < n; k++) { s = a + b; } return (s as number) + (p as B).v; }\n\
-            function chars(a: any, n: number, p: any): number { let s: any = ''; for (let k = 0; k < n; k++) { s = s + a; } return (s as string).length + (p as B).v; }\n\
-            const p: any = new B();\n\
-            console.log(probe(1, 2, 3000, p), probe(1.5, 2, 3000, p), probe(undefined, 1, 3000, p));\n\
-            console.log(chars('ab', 3000, p));\n\
-            try { console.log(probe(1n, 1, 3000, p)); } catch (e) { console.log('c1', String(e)); }";
+        let src = "\
+            function probe(a: any, b: any, n: number): number { let s: any = 0; for (let k = 0; k < n; k++) { s = a + b; } return s as number; }\n\
+            function chars(a: any, n: number): number { let s: any = ''; for (let k = 0; k < n; k++) { s = s + a; } return (s as string).length; }\n\
+            console.log(probe(1, 2, 3000), probe(1.5, 2, 3000), probe(undefined, 1, 3000));\n\
+            console.log(chars('ab', 3000));\n\
+            try { console.log(probe(1n, 1, 3000)); } catch (e) { console.log('c1', String(e)); }";
         for method in ["probe", "chars"] {
-            let (plain, jitted, defined, osr) = tier0_and_jit(src, method);
-            assert!(!defined, "{method} casts to a class, so it is only OSR-compiled");
-            assert!(osr > 0, "{method}: the loop must have run natively");
+            let (plain, jitted, loops) = tier0_and_jit_osr_only(src, method);
+            assert_native_loops(&loops, &format!("{method}: the loop"));
             assert_eq!(plain, jitted, "{method}");
             assert_eq!(plain.0.len(), 3, "{plain:?}");
         }
     }
 
     /// The classes and helpers the call-in-an-OSR-loop programs share. `run` is not
-    /// eligible as a whole (it casts to a class after the loop), so only its loop can run
+    /// eligible as a whole (it is held off whole-method Tier 1 by the harness), so only its loop can run
     /// natively; `relay` is a compiled callee, `thrower` and `throwerStr` are interpreted
     /// ones reached through the bridge.
     const LOOP_CALL_PRELUDE: &str = "class C { n: number = 0; acc: number = 0; limit: number; \
@@ -1983,7 +2082,7 @@ let t = 0;
             for (let k = 0; k < n; k++) { \
                 if (which === 0) { a = a + c.one(); } else if (which === 1) { a = a + c.relay(); } else { a = a + c.relayStr(); } \
                 c.acc = a; } \
-            const q: any = c; return a + (q as C).n * 0; }\n";
+            return a; }\n";
 
     /// A loop that calls through the vtable and through a bridged function runs natively,
     /// and the answer is the interpreter's. Reverting the OSR exit for a call's throw
@@ -1995,31 +2094,28 @@ let t = 0;
             for (let r = 0; r < 4; r++) {{ const c = new C(1000000); console.log(run(c, 500, 0), c.n, c.acc); }}\n\
             for (let r = 0; r < 4; r++) {{ const c = new C(1000000); console.log(run(c, 500, 1), c.n, c.acc); }}"
         );
-        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "run");
-        assert!(!defined, "run casts to a class, so it is only OSR-compiled");
-        assert!(osr > 0, "the loop must have run natively");
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "run");
+        assert_native_loops(&loops, "the loop must have run natively");
         assert_eq!(plain.0.len(), 8, "{plain:?}");
         assert_eq!(plain, jitted);
     }
 
-    const FOR_OF_PRELUDE: &str = "class B { v: number = 1; }\n\
-        function total(a: number[], p: any): number { let s = 0; for (const x of a) { s += x * 2; } return s + (p as B).v; }\n\
-        function fill(n: number, hole: number): number[] { const r: number[] = []; for (let i = 0; i < n; i++) { r.push(i); } if (hole >= 0) { r[hole + n] = 1; } return r; }\n\
-        const o: any = new B();\n";
+    const FOR_OF_PRELUDE: &str = "\
+        function total(a: number[]): number { let s = 0; for (const x of a) { s += x * 2; } return s; }\n\
+        function fill(n: number, hole: number): number[] { const r: number[] = []; for (let i = 0; i < n; i++) { r.push(i); } if (hole >= 0) { r[hole + n] = 1; } return r; }\n";
 
-    /// `for (const x of numbers)` in a method that is only OSR-compiled (it casts to a
-    /// class after the loop) runs natively through the array-iterator thunks and gives
+    /// `for (const x of numbers)` in a method that is only OSR-compiled (held off whole-method
+    /// Tier 1 by the harness) runs natively through the array-iterator thunks and gives
     /// the interpreter's answer, including over an array with holes.
     #[test]
     fn a_for_of_in_an_osr_loop_runs_natively_and_matches_tier0() {
         let src = format!(
             "{FOR_OF_PRELUDE}\
-            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, -1), o)); }}\n\
-            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, 5), o)); }}"
+            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, -1))); }}\n\
+            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, 5))); }}"
         );
-        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "total");
-        assert!(!defined, "total casts to a class, so it is only OSR-compiled");
-        assert!(osr > 0, "the for-of loop must have run natively");
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "total");
+        assert_native_loops(&loops, "the for-of loop must have run natively");
         assert_eq!(plain.0.len(), 8, "{plain:?}");
         assert_eq!(plain, jitted);
     }
@@ -2031,19 +2127,18 @@ let t = 0;
     fn a_string_in_a_number_array_fails_alike_in_an_osr_for_of() {
         let src = format!(
             "{FOR_OF_PRELUDE}\
-            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, -1), o)); }}\n\
+            for (let r = 0; r < 4; r++) {{ console.log(total(fill(3000, -1))); }}\n\
             const bag: any = fill(3000, -1); bag[2500] = 'a';\n\
-            console.log('before'); console.log(total(bag, o)); console.log('after');"
+            console.log('before'); console.log(total(bag)); console.log('after');"
         );
-        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "total");
-        assert!(!defined);
-        assert!(osr > 0, "the for-of loop must have run natively");
-        // Node: the four warm totals are 8997001; the total over the array holding 'a'
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "total");
+        assert_native_loops(&loops, "the for-of loop must have run natively");
+        // Node: the four warm totals are 8997000; the total over the array holding 'a'
         // is NaN (`s += 'a' * 2`).
         assert_eq!(plain.1, None, "{plain:?}");
         assert_eq!(
             plain.0,
-            ["8997001", "8997001", "8997001", "8997001", "before", "NaN", "after"],
+            ["8997000", "8997000", "8997000", "8997000", "before", "NaN", "after"],
             "{plain:?}"
         );
         assert_eq!(plain, jitted);
@@ -2064,9 +2159,8 @@ let t = 0;
               }}\n\
             }}"
         );
-        let (plain, jitted, defined, osr) = tier0_and_jit(&src, "run");
-        assert!(!defined, "run casts to a class, so it is only OSR-compiled");
-        assert!(osr > 0, "the loop must have run natively");
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "run");
+        assert_native_loops(&loops, "the loop must have run natively");
         assert_eq!(plain.1, None, "{plain:?}");
         assert!(
             plain.0.iter().any(|l| l == "caught Error: t300 300 299"),
@@ -2086,11 +2180,10 @@ let t = 0;
     fn a_loop_calling_an_uncompiled_virtual_method_runs_natively_through_the_bridge() {
         let src = "class D { v: number = 1; s: string = ''; step(i: number): number { this.s = 'k' + i; return this.v; } }\n\
             function run(d: D, n: number): number { let a = 0; for (let k = 0; k < n; k++) { a = a + d.step(k); } \
-                const q: any = d; return a + (q as D).v * 0; }\n\
+                return a; }\n\
             for (let r = 0; r < 4; r++) { console.log(run(new D(), 300)); }";
-        let (plain, jitted, defined, osr) = tier0_and_jit(src, "run");
-        assert!(!defined, "run casts to a class, so it is only OSR-compiled");
-        assert!(osr > 0, "the loop must run natively");
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(src, "run");
+        assert_native_loops(&loops, "the loop must run natively");
         assert_eq!(plain.0, vec!["300"; 4], "{plain:?}");
         assert_eq!(plain, jitted);
     }
@@ -2107,13 +2200,12 @@ let t = 0;
         ] {
             let src = format!(
                 "{LOOP_CALL_PRELUDE}\
-                function guarded(c: C, n: number): number {{ let a = 0; {body} const q: any = c; return a + (q as C).n * 0; }}\n\
+                function guarded(c: C, n: number): number {{ let a = 0; {body} return a; }}\n\
                 for (let r = 0; r < 4; r++) {{ const c = new C(300); \
                     try {{ console.log('ret', guarded(c, 500)); }} catch (e) {{ console.log('caught', String(e), c.n, c.acc); }} }}"
             );
-            let (plain, jitted, defined, osr) = tier0_and_jit(&src, "guarded");
-            assert!(!defined);
-            assert_eq!(osr, 0, "{body}");
+            let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "guarded");
+            assert!(loops.is_empty(), "{body}: no loop may have run natively, got {loops:?}");
             assert!(plain.0.iter().any(|l| l.starts_with("caught Error: t300 300")), "{plain:?}");
             assert_eq!(plain, jitted);
         }

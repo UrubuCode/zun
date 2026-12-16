@@ -1118,6 +1118,18 @@ pub fn eligible_methods_bridged(module: &Module, allow_const_str: bool) -> HashS
     eligible_impl(module, allow_const_str, true)
 }
 
+/// [`eligible_methods_bridged`] with `excluded` methods held on Tier 0. A test
+/// harness uses it to keep a method out of whole-method Tier 1 on purpose, so a
+/// hot loop in it is only ever entered through on-stack replacement (OSR never
+/// consults this set).
+pub fn eligible_methods_bridged_excluding(
+    module: &Module,
+    allow_const_str: bool,
+    excluded: &HashSet<u32>,
+) -> HashSet<u32> {
+    analyze(module, allow_const_str, true, false, excluded).eligible
+}
+
 /// Compute runtime-JIT eligibility when the JIT owns stable copies of module
 /// string bytes. Relocatable/AOT objects must keep the default false mode:
 /// their code cannot embed a process-local module-string pointer.
@@ -2174,7 +2186,7 @@ fn analyze(
         if excluded.contains(&rid) {
             rejected.insert(
                 rid,
-                "lowering needs a host thunk an AOT executable cannot link".into(),
+                "held on Tier 0 by the caller (excluded from Tier 1)".into(),
             );
             continue;
         }

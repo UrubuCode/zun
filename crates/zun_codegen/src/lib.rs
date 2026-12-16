@@ -25,7 +25,7 @@ pub use any_abi::{
     DYN_BUF_VALUE_WORD, DYN_BUF_WORDS,
 };
 pub use eligible::{
-    eligible_methods, eligible_methods_for_aot, eligible_methods_for_aot_excluding, eligible_methods_bridged, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
+    eligible_methods, eligible_methods_for_aot, eligible_methods_for_aot_excluding, eligible_methods_bridged, eligible_methods_bridged_excluding, eligible_methods_with_literals, loop_region, method_blockers, method_rejections,
     loop_region_eligible, loop_region_rejection, loop_region_rejections, region_local_use, RegionLocalUse,
 };
 pub use zun_il::{JitKind, NumKind};
@@ -420,7 +420,7 @@ impl Jit {
     /// defined on demand by [`Jit::ensure_compiled`] (lazy tiering) or all at
     /// once by [`Jit::compile`].
     pub fn new(zm: &Module) -> Result<Self, JitError> {
-        Self::new_impl(zm, None)
+        Self::new_impl(zm, None, &HashSet::new())
     }
 
     /// Like [`Jit::new`], but wires a JIT→interpreter call bridge: `bridge_fn` is
@@ -434,7 +434,21 @@ impl Jit {
     /// `bridge_fn` must be a valid `extern "C"` function pointer with the bridge
     /// signature, valid for as long as compiled code can run.
     pub unsafe fn new_bridged(zm: &Module, bridge: BridgeConfig) -> Result<Self, JitError> {
-        Self::new_impl(zm, Some(bridge))
+        Self::new_impl(zm, Some(bridge), &HashSet::new())
+    }
+
+    /// [`Jit::new_bridged`] with `tier0_only` methods held out of whole-method
+    /// Tier 1 (they stay on the interpreter), while their hot loops remain
+    /// eligible for OSR, which never consults the whole-method set.
+    ///
+    /// # Safety
+    /// See [`Jit::new_bridged`].
+    pub unsafe fn new_bridged_excluding(
+        zm: &Module,
+        bridge: BridgeConfig,
+        tier0_only: &HashSet<u32>,
+    ) -> Result<Self, JitError> {
+        Self::new_impl(zm, Some(bridge), tier0_only)
     }
 
     /// Compile every eligible method eagerly with a bridge wired (see
@@ -443,7 +457,20 @@ impl Jit {
     /// # Safety
     /// See [`Jit::new_bridged`].
     pub unsafe fn compile_with_bridge(zm: &Module, bridge: BridgeConfig) -> Result<Self, JitError> {
-        let mut jit = unsafe { Self::new_bridged(zm, bridge)? };
+        unsafe { Self::compile_with_bridge_excluding(zm, bridge, &HashSet::new()) }
+    }
+
+    /// [`Jit::compile_with_bridge`] with `tier0_only` methods held on the
+    /// interpreter (see [`Jit::new_bridged_excluding`]): their callers bridge to them.
+    ///
+    /// # Safety
+    /// See [`Jit::new_bridged`].
+    pub unsafe fn compile_with_bridge_excluding(
+        zm: &Module,
+        bridge: BridgeConfig,
+        tier0_only: &HashSet<u32>,
+    ) -> Result<Self, JitError> {
+        let mut jit = unsafe { Self::new_bridged_excluding(zm, bridge, tier0_only)? };
         let all: Vec<u32> = jit.eligible.iter().copied().collect();
         for rid in all {
             jit.ensure_compiled(zm, rid)?;
@@ -451,7 +478,11 @@ impl Jit {
         Ok(jit)
     }
 
-    fn new_impl(zm: &Module, bridge: Option<BridgeConfig>) -> Result<Self, JitError> {
+    fn new_impl(
+        zm: &Module,
+        bridge: Option<BridgeConfig>,
+        tier0_only: &HashSet<u32>,
+    ) -> Result<Self, JitError> {
         let bridge_fn = bridge.as_ref().map(|b| b.call_interp);
         let bridge_pending_addr = bridge.as_ref().map(|b| b.pending_slot_addr).unwrap_or(0);
         let mut flags = settings::builder();
@@ -935,7 +966,7 @@ impl Jit {
         }
         let literal_ptrs = literal_ptrs.into_boxed_slice();
         let eligible = if bridge_fn.is_some() {
-            eligible_methods_bridged(zm, true)
+            eligible_methods_bridged_excluding(zm, true, tier0_only)
         } else {
             eligible_methods_with_literals(zm, true)
         };

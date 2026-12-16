@@ -214,7 +214,7 @@ fn a_target_with_a_different_arity_is_an_error_not_a_call() {
     assert!(matches!(take_pending_fault(), Some(RunError::BadToken)));
 }
 
-/// A loop in a method that is only OSR-compiled (it casts to a class after the loop) runs
+/// A loop in a method that is only OSR-compiled (held off whole-method Tier 1 by the harness) runs
 /// natively when the virtual call's static callee is compiled, although another method of
 /// the same name is not, and answers as Tier 0 does. The receiver here is the sibling's
 /// class (a null slot, so the cold path) in half of the runs.
@@ -222,15 +222,17 @@ fn a_target_with_a_different_arity_is_an_error_not_a_call() {
 fn an_osr_loop_with_a_virtual_call_beside_an_uncompilable_sibling_runs_natively() {
     let src = format!(
         "{HIERARCHY}\
-        function run(a: Animal, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + a.step(k); }} \
-            const q: any = a; return t + (q as Animal).step(0) * 0; }}\n\
+        function run(a: Animal, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + a.step(k); }} return t; }}\n\
         for (let r = 0; r < 4; r++) {{ console.log(run(new Animal(), 300), run(new Slow(), 300)); }}"
     );
     let module = zun_compiler::compile_with_oxc(&src, true).expect("compiles");
     let loaded = crate::load(&module.write()).expect("loads");
     let mut plain = CaptureOutput::default();
     zun_interp::run_with(&loaded, &mut plain, None).expect("tier 0 runs");
-    let jit = unsafe { zun_codegen::Jit::new_bridged(&loaded, bridge_config()) }.expect("jit");
+    let run_rid = method_rid(&loaded, "", "run");
+    let held_off: std::collections::HashSet<u32> = [run_rid].into();
+    assert!(!zun_codegen::eligible_methods_bridged_excluding(&loaded, true, &held_off).contains(&run_rid));
+    let jit = unsafe { zun_codegen::Jit::new_bridged_excluding(&loaded, bridge_config(), &held_off) }.expect("jit");
     let hook = crate::JitHook::with_threshold(jit, &loaded, 2);
     let mut out = CaptureOutput::default();
     {
@@ -239,8 +241,10 @@ fn an_osr_loop_with_a_virtual_call_beside_an_uncompilable_sibling_runs_natively(
     }
     assert_eq!(plain.lines, vec!["45750 46950"; 4]);
     assert_eq!(plain.lines, out.lines);
-    assert!(!hook.jit_is_defined(method_rid(&loaded, "", "run")), "run is only OSR-compiled");
-    assert!(hook.osr_transfers() > 0, "the loop must have run natively");
+    assert!(!hook.jit_is_defined(run_rid), "run is held off whole-method Tier 1");
+    let loops: Vec<_> = hook.osr_loop_report().into_iter().filter(|l| l.method_rid == run_rid).collect();
+    assert!(loops.iter().map(|l| l.stats.transfers).sum::<u64>() > 0, "run's own loop must have run natively: {loops:?}");
+    assert!(loops.iter().all(|l| l.stats.deopts == 0 && !l.demoted), "{loops:?}");
 }
 
 /// A microtask queued by a callee the compiled caller reaches through the bridge
@@ -334,15 +338,17 @@ fn a_caller_compiles_when_the_static_callee_of_its_virtual_call_is_not() {
 fn an_osr_loop_compiles_when_the_static_callee_of_its_virtual_call_is_not() {
     let src = format!(
         "{COLLISION}\
-        function run(b: Bad, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + b.step(k); }} \
-            const q: any = b; return t + (q as Bad).step(0) * 0; }}\n\
+        function run(b: Bad, n: number): number {{ let t = 0; for (let k = 0; k < n; k++) {{ t = t + b.step(k); }} return t; }}\n\
         for (let r = 0; r < 4; r++) {{ console.log(run(new Bad(), 300)); }}"
     );
     let module = zun_compiler::compile_with_oxc(&src, true).expect("compiles");
     let loaded = crate::load(&module.write()).expect("loads");
     let mut plain = CaptureOutput::default();
     zun_interp::run_with(&loaded, &mut plain, None).expect("tier 0 runs");
-    let jit = unsafe { zun_codegen::Jit::new_bridged(&loaded, bridge_config()) }.expect("jit");
+    let run_rid = method_rid(&loaded, "", "run");
+    let held_off: std::collections::HashSet<u32> = [run_rid].into();
+    assert!(!zun_codegen::eligible_methods_bridged_excluding(&loaded, true, &held_off).contains(&run_rid));
+    let jit = unsafe { zun_codegen::Jit::new_bridged_excluding(&loaded, bridge_config(), &held_off) }.expect("jit");
     let hook = crate::JitHook::with_threshold(jit, &loaded, 2);
     let mut out = CaptureOutput::default();
     {
@@ -351,7 +357,9 @@ fn an_osr_loop_compiles_when_the_static_callee_of_its_virtual_call_is_not() {
     }
     assert_eq!(plain.lines, vec!["74850"; 4]);
     assert_eq!(plain.lines, out.lines);
-    assert!(!hook.jit_is_defined(method_rid(&loaded, "", "run")), "run is only OSR-compiled");
+    assert!(!hook.jit_is_defined(run_rid), "run is held off whole-method Tier 1");
     assert!(!hook.jit_is_defined(method_rid(&loaded, "Bad", "step")), "Bad.step keeps a null slot");
-    assert!(hook.osr_transfers() > 0, "the loop must have run natively");
+    let loops: Vec<_> = hook.osr_loop_report().into_iter().filter(|l| l.method_rid == run_rid).collect();
+    assert!(loops.iter().map(|l| l.stats.transfers).sum::<u64>() > 0, "run's own loop must have run natively: {loops:?}");
+    assert!(loops.iter().all(|l| l.stats.deopts == 0 && !l.demoted), "{loops:?}");
 }
