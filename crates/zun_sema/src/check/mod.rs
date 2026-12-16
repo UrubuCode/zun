@@ -860,6 +860,9 @@ fn check_once(
     // Tiny free-function calls are inlined before counters are promoted, so a
     // counter read inside an inlined body is wrapped like any other read.
     crate::inline::inline_tiny_calls(&mut hir_program);
+    // An object literal an inlined callee returned is now a local allocation of
+    // the caller; see `scalar_literals::scalarize_inlined_literals`.
+    crate::scalar_literals::scalarize_inlined_literals(&mut hir_program);
     // `any` arithmetic over operands typed `number` is plain `f64` arithmetic;
     // see `numeric_fold`.
     crate::numeric_fold::fold_numeric_any(&mut hir_program);

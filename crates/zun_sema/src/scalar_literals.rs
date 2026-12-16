@@ -58,6 +58,19 @@
 //! `Any` slot and stores the boxed value as written. Only a read-only property
 //! is peeled out of its `box.any` into a machine-typed slot.
 //!
+//! # An object a callee builds (escape analysis)
+//!
+//! The same proof answers a wider question -- does this allocation outlive the
+//! frame that made it -- for a binding initialised by a *call* of a callee whose
+//! body is `return { plain data }` ([`crate::inline::LiteralCallees`]). A second
+//! run after inlining expands the call to the callee's literal (arguments
+//! substituted under the inliner's own ordering rules) only for a binding the
+//! proof accepts; a refused call is left as written, so no `NewDynamic` is ever
+//! inlined into a loop that could not then lose it. The binding may be typed
+//! `any` (a callee's inferred return type is `any`): the proof never reads the
+//! slot type, because every whole-value read of the binding is an `other`
+//! mention. Both widenings are off under `ZUN_NO_ESCAPE_ANALYSIS=1`.
+//!
 //! # What it deliberately does not do
 //!
 //! A computed key, a spread, a method shorthand, a getter/setter, `__proto__`
@@ -75,6 +88,7 @@ use std::collections::{HashMap, HashSet};
 use crate::hir::{
     Expr, ExprKind, LocalSlot, ObjectEntry, ObjectKey, Program, Stmt, Ty,
 };
+use crate::inline::LiteralCallees;
 use crate::loop_counters::{expr_children, parts};
 
 /// Why a let-bound object literal was not scalarised.
@@ -111,25 +125,49 @@ pub struct ScalarReport {
 /// `__proto__` in a literal sets the prototype; it is never a property.
 const PROTO: &str = "__proto__";
 
+/// Whether the escape-analysis widening is on: callees that return a plain
+/// object literal are inlined, and the pass runs a second time over the inlined
+/// result. `ZUN_NO_ESCAPE_ANALYSIS=1` restores the single early pass exactly.
+pub fn escape_analysis_enabled() -> bool {
+    std::env::var_os("ZUN_NO_ESCAPE_ANALYSIS").is_none()
+}
+
+/// The second run, after inlining: literals an inlined callee returned are now
+/// visible in the caller's own body. Idempotent over what the first run left.
+pub fn scalarize_inlined_literals(program: &mut Program) -> ScalarReport {
+    if !escape_analysis_enabled() {
+        return ScalarReport::default();
+    }
+    run(program, true)
+}
+
 /// Replace provably-unobservable object literals in every function and closure.
 pub fn scalarize_object_literals(program: &mut Program) -> ScalarReport {
+    run(program, false)
+}
+
+fn run(program: &mut Program, expand_calls: bool) -> ScalarReport {
     let mut report = ScalarReport::default();
     // Debugging and A/B switch: `ZUN_NO_SCALAR_LITERALS=1` leaves every literal
     // as written.
     if std::env::var_os("ZUN_NO_SCALAR_LITERALS").is_some() {
         return report;
     }
+    let wide = escape_analysis_enabled();
+    // Built from the program before any body is mutably borrowed.
+    let callees = (wide && expand_calls).then(|| crate::inline::literal_callees(program));
+    let callees = callees.as_ref();
     for function in &mut program.functions {
         if function.is_async || function.is_generator {
             continue;
         }
-        scalarize_body(&mut function.locals, &mut function.body, &mut report);
+        scalarize_body(&mut function.locals, &mut function.body, wide, callees, &mut report);
     }
     for closure in &mut program.closures {
         if closure.is_async || closure.is_generator {
             continue;
         }
-        scalarize_body(&mut closure.locals, &mut closure.body, &mut report);
+        scalarize_body(&mut closure.locals, &mut closure.body, wide, callees, &mut report);
     }
     report
 }
@@ -149,11 +187,21 @@ struct Uses {
 struct Candidate {
     /// The literal's keys, in source order.
     names: Vec<String>,
+    /// The literal a call expands to, when the binding was initialised by a
+    /// call of a literal-returning callee. Installed only if the proof accepts
+    /// the candidate; a refused call is left exactly as written.
+    expanded: Option<Expr>,
 }
 
-fn scalarize_body(locals: &mut Vec<Ty>, body: &mut [Stmt], report: &mut ScalarReport) {
+fn scalarize_body(
+    locals: &mut Vec<Ty>,
+    body: &mut [Stmt],
+    wide: bool,
+    callees: Option<&LiteralCallees>,
+    report: &mut ScalarReport,
+) {
     let mut candidates: HashMap<LocalSlot, Candidate> = HashMap::new();
-    find_candidates(body, locals, &mut candidates, report);
+    find_candidates(body, locals, wide, callees, &mut candidates, report);
     if candidates.is_empty() {
         return;
     }
@@ -192,12 +240,36 @@ fn scalarize_body(locals: &mut Vec<Ty>, body: &mut [Stmt], report: &mut ScalarRe
     if plans.is_empty() {
         return;
     }
+    install_expansions(body, &mut candidates, &plans);
     // Slots are allocated before anything is rewritten, so an access that the
     // walk reaches before the `let` (only possible in a temporal-dead-zone
     // read, see the module comment) still resolves to a slot.
     allocate(body, locals, &mut plans);
     rewrite_stmts(body, &plans);
     report.scalarized += plans.len();
+}
+
+/// Replace each accepted call-initialised binding's call by the literal it
+/// expanded to, so `allocate` and `rewrite_stmts` see a literal like any other.
+fn install_expansions(
+    stmts: &mut [Stmt],
+    candidates: &mut HashMap<LocalSlot, Candidate>,
+    plans: &HashMap<LocalSlot, Plan>,
+) {
+    for stmt in stmts {
+        if let Stmt::Let { slot, init } = stmt {
+            if plans.contains_key(slot) {
+                if let Some(expanded) = candidates.get_mut(slot).and_then(|c| c.expanded.take()) {
+                    *init = expanded;
+                }
+            }
+        }
+        let (mut exprs, mut children) = (Vec::new(), Vec::new());
+        parts(stmt, &mut exprs, &mut children);
+        for child in children {
+            install_expansions(std::slice::from_mut(child), candidates, plans);
+        }
+    }
 }
 
 /// How one accepted literal becomes locals.
@@ -222,24 +294,38 @@ fn peelable(ty: Ty) -> bool {
 fn find_candidates(
     stmts: &mut [Stmt],
     locals: &[Ty],
+    wide: bool,
+    callees: Option<&LiteralCallees>,
     out: &mut HashMap<LocalSlot, Candidate>,
     report: &mut ScalarReport,
 ) {
     for stmt in stmts {
         if let Stmt::Let { slot, init } = stmt {
             if let ExprKind::DynamicObjectLiteral { entries } = &init.kind {
-                match candidate(*slot, locals, init.ty, entries) {
+                match candidate(*slot, locals, wide, init.ty, entries) {
                     Ok(c) => {
                         out.insert(*slot, c);
                     }
                     Err(reason) => report.bails.push(reason),
+                }
+            } else if let Some(expanded) = callees.and_then(|c| c.expand(init)) {
+                // Not yet rewritten: the call stays in the body until the proof
+                // has accepted the binding.
+                if let ExprKind::DynamicObjectLiteral { entries } = &expanded.kind {
+                    match candidate(*slot, locals, wide, expanded.ty, entries) {
+                        Ok(mut c) => {
+                            c.expanded = Some(expanded);
+                            out.insert(*slot, c);
+                        }
+                        Err(reason) => report.bails.push(reason),
+                    }
                 }
             }
         }
         let (mut exprs, mut children) = (Vec::new(), Vec::new());
         parts(stmt, &mut exprs, &mut children);
         for child in children {
-            find_candidates(std::slice::from_mut(child), locals, out, report);
+            find_candidates(std::slice::from_mut(child), locals, wide, callees, out, report);
         }
     }
 }
@@ -247,10 +333,21 @@ fn find_candidates(
 fn candidate(
     slot: LocalSlot,
     locals: &[Ty],
+    wide: bool,
     init_ty: Ty,
     entries: &[ObjectEntry],
 ) -> Result<Candidate, ScalarBail> {
-    if locals.get(slot as usize) != Some(&Ty::DynamicObject) || init_ty != Ty::DynamicObject {
+    // `wide` also accepts an `any` binding: a callee's inferred return type is
+    // `any`, so the slot an inlined `const p = mk(i)` binds is `any` although
+    // its initialiser is a literal. The proof never looks at the slot type --
+    // every bare read of the binding is an `other` mention -- so the type only
+    // says how much the checker knew, not what the object can do.
+    let object_like = |ty: Option<&Ty>| match ty {
+        Some(Ty::DynamicObject) => true,
+        Some(Ty::Any) => wide,
+        _ => false,
+    };
+    if !object_like(locals.get(slot as usize)) || !object_like(Some(&init_ty)) {
         return Err(ScalarBail::NotObjectSlot);
     }
     let mut names = Vec::new();
@@ -272,7 +369,10 @@ fn candidate(
         }
         names.push(name.clone());
     }
-    Ok(Candidate { names })
+    Ok(Candidate {
+        names,
+        expanded: None,
+    })
 }
 
 fn mark_other(uses: &mut HashMap<LocalSlot, Uses>, slot: LocalSlot) {
@@ -622,6 +722,35 @@ mod tests {
         }
     }
 
+    /// `Call` nodes still in `subject` after the pass.
+    fn calls_left(src: &str) -> usize {
+        let hir = checked(src);
+        let subject = hir
+            .functions
+            .iter()
+            .find(|f| f.name == "subject")
+            .expect("the fixture declares `subject`");
+        let mut found = 0;
+        for stmt in &subject.body {
+            let stmt: &mut Stmt = &mut stmt.clone();
+            let (mut exprs, mut children) = (Vec::new(), Vec::new());
+            parts(stmt, &mut exprs, &mut children);
+            for expr in exprs {
+                count_calls(expr, &mut found);
+            }
+        }
+        found
+    }
+
+    fn count_calls(expr: &mut Expr, found: &mut usize) {
+        if matches!(expr.kind, ExprKind::Call { .. }) {
+            *found += 1;
+        }
+        for child in expr_children(expr) {
+            count_calls(child, found);
+        }
+    }
+
     #[test]
     fn a_literal_only_read_by_name_is_replaced_by_locals() {
         let src = "function subject(): number { const o = { x: 1, y: 2 }; return o.x + o.y; }";
@@ -737,6 +866,31 @@ mod tests {
             "function subject(): number { const o: any = { x: 1 }; o.z = 2; return o.z; }",
         ] {
             assert!(!bails(src).is_empty(), "should bail: {src}");
+        }
+    }
+
+    #[test]
+    fn an_object_returned_by_an_inlined_callee_is_replaced_by_locals() {
+        let src = "function mk(x: number) { return { x: x, y: x * 2 }; }\n\
+                   function subject(n: number): number { const p = mk(n); return p.x + p.y; }";
+        assert_eq!(calls_left(src), 0, "the callee must have been inlined");
+        assert_eq!(literals_left(src), 0);
+    }
+
+    #[test]
+    fn an_object_returned_by_a_callee_and_then_observed_stays_an_object() {
+        for src in [
+            "function mk(x: number) { return { x: x }; }\n\
+             function subject(n: number): number { const p = mk(n); const q = p; return q.x; }",
+            "function mk(x: number) { return { x: x }; }\n\
+             function subject(n: number): string { const p = mk(n); return JSON.stringify(p); }",
+            "function mk(x: number) { return { x: x }; }\n\
+             function subject(n: number): boolean { return mk(n) === mk(n); }",
+        ] {
+            // The call is expanded only for a binding the proof accepts, so an
+            // observed result keeps its call and allocates in the callee.
+            assert!(calls_left(src) >= 1, "the call must survive: {src}");
+            assert_eq!(literals_left(src), 0, "nothing is inlined into the caller: {src}");
         }
     }
 

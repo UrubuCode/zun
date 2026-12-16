@@ -134,6 +134,12 @@ struct Template {
 struct Config {
     /// Ordered-once arguments and nested rounds; off by `ZUN_NO_EXTRA_INLINE`.
     extra: bool,
+    /// A callee may return a plain-data object literal. Only [`LiteralCallees`]
+    /// sets this: expanding such a call is worth it only when
+    /// [`crate::scalar_literals`] proves the object local, because an
+    /// allocation inlined into a loop that is not removed would pin the loop to
+    /// Tier 0 (`NewDynamic` is not lowered) where the call kept it native.
+    literals: bool,
 }
 
 type Templates = Vec<Result<Template, InlineBail>>;
@@ -147,6 +153,7 @@ pub fn inline_tiny_calls(program: &mut Program) -> InlineReport {
     }
     let config = Config {
         extra: std::env::var_os("ZUN_NO_EXTRA_INLINE").is_none(),
+        literals: false,
     };
     let report = inline_with(program, config);
     if std::env::var_os("ZUN_INLINE_TRACE").is_some() {
@@ -224,7 +231,10 @@ fn template(
         return Err(InlineBail::NotSingleReturn);
     };
     let param_count = f.param_count as usize;
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        literals: config.literals,
+        ..Scan::default()
+    };
     check_node(body, param_count, false, &mut scan)?;
     if scan.nodes > MAX_NODES {
         return Err(InlineBail::TooLarge);
@@ -244,6 +254,8 @@ struct Scan {
     nodes: usize,
     reads: Vec<ParamRead>,
     may_throw: bool,
+    /// Plain-data object literals are admitted (see [`Config::literals`]).
+    literals: bool,
 }
 
 fn is_float(ty: &crate::hir::Ty) -> bool {
@@ -289,6 +301,30 @@ fn check_node(
             let total = matches!(op, UnaryOp::Neg) && is_float(&operand.ty)
                 || matches!(op, UnaryOp::Not) && operand.ty == crate::hir::Ty::Boolean;
             scan.may_throw |= !total;
+        }
+        // A plain-data literal whose values are themselves whitelisted. Building
+        // it allocates and nothing else: it has no getter, spread or computed
+        // key to run user code, so it cannot throw, and each call site gets its
+        // own fresh object exactly as the call did.
+        DynamicObjectLiteral { entries } if scan.literals => {
+            let mut seen: Vec<&str> = Vec::new();
+            for entry in entries {
+                let crate::hir::ObjectEntry::Data {
+                    key: crate::hir::ObjectKey::Named(name),
+                    value,
+                } = entry
+                else {
+                    return Err(InlineBail::UnsupportedNode);
+                };
+                if name == "__proto__" || seen.contains(&name.as_str()) {
+                    return Err(InlineBail::UnsupportedNode);
+                }
+                seen.push(name);
+                check_node(value, param_count, conditional, scan)?;
+            }
+        }
+        BoxAny { value: inner } if scan.literals => {
+            check_node(inner, param_count, conditional, scan)?;
         }
         Convert { value: operand } | ArrayLength { object: operand } => {
             check_node(operand, param_count, conditional, scan)?;
@@ -409,24 +445,36 @@ fn try_inline(
             return Err(InlineBail::ArgumentNotSimple);
         }
     }
-    if t.body.ty != call.ty {
+    // A callee whose inferred return type is `any` returns a literal typed
+    // `DynamicObject`; the two are one representation and `ret` emits no
+    // conversion, so the call-site expression is that literal retyped.
+    let retyped = config.literals
+        && t.body.ty == crate::hir::Ty::DynamicObject
+        && call.ty == crate::hir::Ty::Any;
+    if t.body.ty != call.ty && !retyped {
         return Err(InlineBail::TypeMismatch);
     }
+    let fix = |mut e: Expr| {
+        if retyped {
+            e.ty = call.ty.clone();
+        }
+        e
+    };
     if !complex {
         let mut out = t.body.clone();
         let mut slots: Vec<Slot> = args.iter().map(|a| Slot::Shared(a.clone())).collect();
         substitute(&mut out, &mut slots);
-        return Ok(out);
+        return Ok(fix(out));
     }
     if let Some(mut slots) = effect_free(t, args) {
         let mut out = t.body.clone();
         substitute(&mut out, &mut slots);
-        return Ok(out);
+        return Ok(fix(out));
     }
     let mut slots = ordered_once(t, args)?;
     let mut out = t.body.clone();
     substitute(&mut out, &mut slots);
-    Ok(out)
+    Ok(fix(out))
 }
 
 /// The replacement for one parameter.
@@ -551,5 +599,48 @@ fn substitute(expr: &mut Expr, slots: &mut [Slot]) {
     }
     for child in expr_children(expr) {
         substitute(child, slots);
+    }
+}
+
+/// The callees whose returned expression is a plain-data object literal, for
+/// [`crate::scalar_literals`]: it asks to expand one call at a time, and only
+/// after it has proved the binding of the result never escapes.
+pub struct LiteralCallees {
+    templates: Templates,
+    config: Config,
+}
+
+/// Collect the literal-returning callees of `program` (as it stands now).
+pub fn literal_callees(program: &Program) -> LiteralCallees {
+    let config = Config {
+        extra: true,
+        literals: true,
+    };
+    let members: HashSet<FuncIndex> = program
+        .classes
+        .iter()
+        .flat_map(|c| c.methods.iter().copied())
+        .collect();
+    let templates = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| template(i as FuncIndex, f, &members, config))
+        .collect();
+    LiteralCallees { templates, config }
+}
+
+impl LiteralCallees {
+    /// The object literal `call` evaluates to, when `call` is a call of a
+    /// literal-returning callee that the inliner's own argument rules accept.
+    pub fn expand(&self, call: &Expr) -> Option<Expr> {
+        let ExprKind::Call { func, args } = &call.kind else {
+            return None;
+        };
+        let template = self.templates.get(*func as usize)?.as_ref().ok()?;
+        if !matches!(template.body.kind, ExprKind::DynamicObjectLiteral { .. }) {
+            return None;
+        }
+        try_inline(call, *func, args, &self.templates, self.config).ok()
     }
 }
