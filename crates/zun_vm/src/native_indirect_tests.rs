@@ -377,3 +377,210 @@ fn function_values_returning_objects_and_strings_match_tier0() {
     assert_eq!(jitted, plain);
     assert!(defined);
 }
+
+// ---------------------------------------------------------------------------
+// Ordinary TypeScript closures (`concrete_closure`): sema names the callee, so
+// the call carries a concrete token and reaches the native path above.
+// ---------------------------------------------------------------------------
+
+/// `run_source`, asserting the two tiers agree and print `want`, and that `run`
+/// was compiled. Returns how many calls went through the interpreter bridge.
+fn closure_agrees(name: &str, src: &str, want: &[&str]) -> (bool, u64) {
+    let (plain, jitted, defined, bridged) = run_source(src, "run");
+    assert_eq!(plain, want, "{name}: Tier 0 printed something unexpected");
+    assert_eq!(jitted, plain, "{name}: Tier 1 disagrees with Tier 0");
+    (defined, bridged)
+}
+
+#[test]
+fn a_const_arrow_called_in_a_loop_is_a_native_call() {
+    let (defined, bridged) = closure_agrees(
+        "typed arrow",
+        "function run(n: number): number {\n\
+           const f = (x: number): number => x + 1;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + f(i); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(3000));",
+        &["4501500"],
+    );
+    assert!(defined, "`run` must be compiled, or this proves nothing");
+    assert_eq!(bridged, 0, "a provably single closure must be a native call");
+}
+
+#[test]
+fn a_capturing_arrow_called_in_a_loop_is_a_native_call() {
+    let (defined, bridged) = closure_agrees(
+        "capturing arrow",
+        "function run(n: number): number {\n\
+           const k = n;\n\
+           const f = (x: number): number => x + k;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + f(i); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(3000));",
+        &["13498500"],
+    );
+    assert!(defined);
+    assert_eq!(bridged, 0);
+}
+
+#[test]
+fn an_untyped_parameter_boxes_its_argument_and_agrees() {
+    let (defined, bridged) = closure_agrees(
+        "untyped parameter",
+        "function run(n: number): number {\n\
+           const f = (x) => x * 2;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + (f(i) as number); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(3000));",
+        &["8997000"],
+    );
+    // The callee does `any` arithmetic, which Tier 1 does not compile, so the call
+    // stays on the bridge: the result must still agree. See the report.
+    let _ = (defined, bridged);
+}
+
+#[test]
+fn two_callees_on_different_paths_stay_correct() {
+    closure_agrees(
+        "two callees",
+        "function run(n: number): number {\n\
+           const f = n > 5 ? (x: number): number => x + 1 : (x: number): number => x + 2;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + f(i); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(3000));\n\
+         console.log(run(3));",
+        &["4501500", "9"],
+    );
+}
+
+#[test]
+fn a_reassigned_closure_variable_stays_correct() {
+    closure_agrees(
+        "reassignment",
+        "function run(n: number): number {\n\
+           let f = (x: number): number => x + 1;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) {\n\
+             if (i == 1500) { f = (x: number): number => x + 10; }\n\
+             s = s + f(i);\n\
+           }\n\
+           return s;\n\
+         }\n\
+         console.log(run(3000));",
+        &["4515000"],
+    );
+}
+
+#[test]
+fn a_recursive_closure_stays_correct() {
+    closure_agrees(
+        "recursion",
+        "function run(n: number): number {\n\
+           const fact = (m: number): number => m <= 1 ? 1 : m * fact(m - 1);\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + fact(10); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(200));",
+        &["725760000"],
+    );
+}
+
+#[test]
+fn closures_in_a_field_and_an_array_stay_correct() {
+    closure_agrees(
+        "field and array",
+        "function run(n: number): number {\n\
+           const o = { f: (x: number): number => x + 1 };\n\
+           const a = [(x: number): number => x + 2];\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + (o.f(i) as number) + a[0](i); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(1000));",
+        &["1002000"],
+    );
+}
+
+#[test]
+fn a_closure_passed_as_an_argument_and_returned_stays_correct() {
+    closure_agrees(
+        "argument and return",
+        "function apply(g: (x: number) => number, v: number): number { return g(v); }\n\
+         function mk(): (x: number) => number {\n\
+           const f = (x: number): number => x * 3;\n\
+           const r = f(2);\n\
+           return r == 6 ? f : (y: number): number => y;\n\
+         }\n\
+         function run(n: number): number {\n\
+           const f = (x: number): number => x + 1;\n\
+           const g = mk();\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + apply(f, i) + g(i); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(1000));",
+        &["1999000"],
+    );
+}
+
+#[test]
+fn a_closure_captured_by_another_closure_stays_correct() {
+    closure_agrees(
+        "captured by a closure",
+        "function run(n: number): number {\n\
+           const f = (x: number): number => x + 1;\n\
+           const g = (x: number): number => f(x) * 2;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + g(i) + f(i); }\n\
+           return s;\n\
+         }\n\
+         console.log(run(1000));",
+        &["1501500"],
+    );
+}
+
+#[test]
+fn a_call_with_the_wrong_arity_stays_correct() {
+    closure_agrees(
+        "arity",
+        "function run(n: number): number {\n\
+           const f = (x: number, y: number): number => x + y;\n\
+           const loose: any = f;\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) { s = s + f(i, 1); }\n\
+           loose(1);\n\
+           return s;\n\
+         }\n\
+         console.log(run(1000));",
+        &["500500"],
+    );
+}
+
+#[test]
+fn a_closure_made_inside_the_loop_is_a_native_call_per_iteration() {
+    let (defined, bridged) = closure_agrees(
+        "closure per iteration",
+        "function run(n: number): number {\n\
+           let s = 0;\n\
+           for (let i = 0; i < n; i = i + 1) {\n\
+             const k = i;\n\
+             const f = (x: number): number => x + k;\n\
+             s = s + f(1);\n\
+           }\n\
+           return s;\n\
+         }\n\
+         console.log(run(3000));",
+        &["4501500"],
+    );
+    assert!(defined);
+    assert_eq!(bridged, 0);
+}

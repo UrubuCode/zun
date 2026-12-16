@@ -863,6 +863,10 @@ fn check_once(
     // An object literal an inlined callee returned is now a local allocation of
     // the caller; see `scalar_literals::scalarize_inlined_literals`.
     crate::scalar_literals::scalarize_inlined_literals(&mut hir_program);
+    // A call through a closure variable that provably holds one closure names
+    // that closure; see `concrete_closure`. Before `numeric_fold`, which then
+    // sees the boxed scalar result.
+    crate::concrete_closure::concretize_closure_calls(&mut hir_program);
     // `any` arithmetic over operands typed `number` is plain `f64` arithmetic;
     // see `numeric_fold`.
     crate::numeric_fold::fold_numeric_any(&mut hir_program);

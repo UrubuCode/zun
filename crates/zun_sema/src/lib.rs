@@ -7,6 +7,7 @@
 //! [`hir::Ty::Error`] rather than cascading.
 
 pub mod check;
+pub mod concrete_closure;
 pub mod hir;
 pub mod inline;
 pub mod loop_counters;

@@ -19,9 +19,11 @@ use super::numkind_of;
 /// that comparison would have stamped a closure local as `JitKind::Function` —
 /// a bare one-word method rid with nowhere to put the captured environment.
 ///
-/// **Where exactly a closure may not be stamped `Function`, since the companion
-/// comment in `zun_codegen::translate::closures` says the opposite and both were
-/// written in the same change.** The distinction is the frame:
+/// A closure-tagged index (`hir::as_closure_function`) is concrete too, but only
+/// `zun_sema::concrete_closure` produces one, and only for a *local* whose every
+/// mention is the binding and its calls: the local then has a single callee and
+/// no other reader. That is what makes it sound to stamp such a local
+/// `Function`:
 ///
 /// * *Within* one JIT frame a `Function` local **can** carry a closure: the
 ///   environment rides beside the rid in `Translator::fn_env_vars`, and that is
@@ -29,16 +31,15 @@ use super::numkind_of;
 ///   carry it".
 /// * Across a **method boundary** (a parameter, a return, a field or static
 ///   slot) and at an **OSR entry** it cannot: each of those is one word, and the
-///   environment is dropped. `eligible.rs` refuses every one of them —
-///   including, since the OSR guard landed, a loop region in a method that makes
-///   a closure (`osr_closure_environment_rejection`).
+///   environment is dropped. `eligible.rs` refuses every one of them --
+///   including a loop region in a method that makes a closure
+///   (`osr_closure_environment_rejection`). A closure-typed local never crosses
+///   one, because the pass retypes it only when nothing else mentions it.
 ///
-/// So the stage that gives a non-escaping closure a concrete `Ty::Function` must
-/// flip this stamp *as well*, or the closure local becomes `JitKind::Other` and
-/// `StoreLocal` tries to box a function value into an `any`, which is refused —
-/// a sema-only change would move nothing.
+/// Without this stamp the retyped local would be `JitKind::Other` and `StoreLocal`
+/// would try to box a function value into an `any`, which is refused.
 fn is_concrete_function(ty: Ty) -> bool {
-    matches!(ty, Ty::Function(index) if hir::as_plain_function(index).is_some())
+    matches!(ty, Ty::Function(index) if !hir::is_dynamic_sentinel(index))
 }
 
 /// Choose between the integer and float opcode for a numeric operation.

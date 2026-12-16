@@ -450,7 +450,10 @@ const PRELUDE_CACHE_MAGIC: [u8; 4] = *b"ZPRC";
 // a hidden receiver, closure rest parameter) with bit 7 of the flags byte. A v8 cache has
 // no such bits and would still run, because the runtime falls back to the method name
 // when they are absent, but it would never exercise the recorded path.
-const PRELUDE_CACHE_VERSION: u16 = 9;
+// Version 10: a call through a closure local that provably holds one closure carries
+// that closure's method token (`concrete_closure`), so the same prelude source emits
+// different bytes.
+const PRELUDE_CACHE_VERSION: u16 = 10;
 
 /// Persist the compiled prelude as a versioned cache envelope.
 pub fn write_prelude_cache(path: impl AsRef<std::path::Path>) -> Result<u64, PreludeCacheError> {

@@ -1741,7 +1741,10 @@ fn invokes_a_non_capturing_arrow_closure() {
             .expect("compile arrow closure");
     let mut output = CaptureOutput::default();
     let result = run(&module, &mut output).expect("run arrow closure");
-    assert!(matches!(result, Value::Float(42.0, zun_il::NumKind::F64)));
+    // The closure is called through its concrete token and the `any`-typed result
+    // is boxed (`concrete_closure`), where the dynamic call handed back the raw
+    // number; either representation is the same value.
+    assert_eq!(closure_result_number(&result), 42.0);
 }
 
 /// Extract the numeric result of a closure test, whether it comes back as a
