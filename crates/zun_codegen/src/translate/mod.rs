@@ -1061,7 +1061,13 @@ impl Translator<'_> {
                 }
                 Opcode::ArrayLength => self.op_array_length(&mut stack)?,
                 Opcode::NewArray => self.op_new_array(&mut stack)?,
-                Opcode::UnboxAny => self.op_unbox_any(instr, offset_of_index[i], instrs.get(i + 1), &mut stack)?,
+                Opcode::UnboxAny => self.op_unbox_any_for(
+                    instr,
+                    offset_of_index[i],
+                    instrs.get(i + 1),
+                    crate::eligible::unbox_is_dynamic_receiver(instrs, i),
+                    &mut stack,
+                )?,
                 Opcode::CastClass => self.op_cast_class(
                     instr,
                     i,
@@ -1236,6 +1242,14 @@ impl Translator<'_> {
                 }
                 Opcode::ArrayPop => self.op_array_pop(&mut stack)?,
                 Opcode::ArrayPush => self.op_array_push(&mut stack)?,
+                Opcode::LoadField if self.is_any_field(&instr.operand) => self.op_load_any_field(
+                    instrs,
+                    i,
+                    &mut stack,
+                    &mut block_sigs,
+                    offset_of_index,
+                    index_of_offset,
+                )?,
                 Opcode::LoadField => {
                     let (kind, slot) = self.field_info(&instr.operand)?;
                     let (ptr, ptr_kind) = stack.pop().ok_or("stack underflow")?;

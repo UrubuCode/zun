@@ -184,3 +184,40 @@ impl Interp<'_> {
         Ok(true)
     }
 }
+
+/// The own-data-property read of [`Interp::try_load_dynamic_fast`], for a caller
+/// that has no interpreter stack to run it on (compiled code's `lddyn`): the same
+/// predicates over the same heap lookup, answering `None` for everything the
+/// general arm owns. It allocates nothing and touches no interpreter state.
+pub(super) fn lean_load(module: &zun_module::Module, name: u32, receiver: &Value) -> Option<Value> {
+    let object = plain_receiver(receiver)?;
+    let name = module.strings.get(zun_metadata::StringIndex(name));
+    if !is_table_only_name(name) {
+        return None;
+    }
+    zun_gc::with_current_heap(|heap| heap.dynamic_plain_own(object, name)).map(Value::Any)
+}
+
+/// The existing-own-data-property write of [`Interp::try_store_dynamic_fast`],
+/// with the same relationship to it as [`lean_load`]. `true` means the store
+/// happened and the stored value is the access's result.
+pub(super) fn lean_store(
+    module: &zun_module::Module,
+    name: u32,
+    receiver: &Value,
+    value: &Value,
+) -> bool {
+    if matches!(value, Value::Function(_)) {
+        return false;
+    }
+    let Some(object) = plain_receiver(receiver) else {
+        return false;
+    };
+    let name = module.strings.get(zun_metadata::StringIndex(name));
+    if !is_table_only_name(name) {
+        return false;
+    }
+    zun_gc::with_current_heap_mut(|heap| {
+        heap.dynamic_plain_store_existing(object, name, |heap| value.box_any(heap))
+    })
+}

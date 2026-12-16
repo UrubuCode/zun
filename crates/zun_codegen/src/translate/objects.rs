@@ -591,3 +591,113 @@ impl Translator<'_> {
         self.import("zun_jit_null_deref", &[types::I64; 4], &[])
     }
 }
+
+impl Translator<'_> {
+    /// Whether `operand` names a field of the `FIELD_ANY` kind: a dynamically
+    /// typed slot whose two-word value lives in the heap's `any_fields` side
+    /// table rather than in the object.
+    pub(crate) fn is_any_field(&self, operand: &Operand) -> bool {
+        let Operand::Token(token) = operand else {
+            return false;
+        };
+        self.types
+            .get_field(token.rid())
+            .is_some_and(|field| field.kind == zun_il::FIELD_ANY)
+    }
+
+    /// `ldfld` of a `FIELD_ANY` field: push the field's `any`.
+    ///
+    /// Structured as the typed `ldfld` is: a null receiver raises Tier 0's
+    /// `TypeError`, a receiver known to be the declaring class (or a derived one)
+    /// reads the side table through `zun_jit_load_any_field`, and any other object
+    /// is read by name through the interpreter, as every typed access to an object
+    /// its class does not describe is.
+    #[allow(dead_code)] // as `is_any_field`
+    pub(crate) fn op_load_any_field(
+        &mut self,
+        instrs: &[zun_il::Instruction],
+        i: usize,
+        stack: &mut Vec<Slot>,
+        block_sigs: &mut HashMap<Block, Vec<JitKind>>,
+        offset_of_index: &[usize],
+        index_of_offset: &BTreeMap<usize, usize>,
+    ) -> Result<(), String> {
+        let instr = &instrs[i];
+        let (_, slot) = self.field_info(&instr.operand)?;
+        let (ptr, ptr_kind) = stack.pop().ok_or("stack underflow")?;
+        require_reference_receiver(ptr_kind, "ldfld")?;
+        self.builder.declare_value_needs_stack_map(ptr);
+        let field_rid = field_token_rid(&instr.operand)?;
+        self.emit_null_check(
+            ptr,
+            NullDeref::Field { rid: field_rid, storing: false },
+            stack,
+            block_sigs,
+            offset_of_index[i],
+            index_of_offset,
+        )?;
+        // `this` was checked where the method was entered.
+        let receiver_known = self.is_instance_method()
+            && i > 0
+            && instrs[i - 1].opcode == Opcode::LoadLocal
+            && instrs[i - 1].operand == Operand::Local(0);
+        let owner = self
+            .field_owner(field_rid)
+            .filter(|_| self.bridge_enabled && ptr_kind == JitKind::Object && !receiver_known)
+            .filter(|&owner| !self.class_is_known(ptr, owner));
+        let (tag, payload) = if let Some(owner) = owner {
+            let (typed, foreign) = self.branch_on_layout(ptr, owner);
+            let join = self.builder.create_block();
+            let tag = self.builder.append_block_param(join, types::I64);
+            let payload = self.builder.append_block_param(join, types::I64);
+            self.builder.switch_to_block(foreign);
+            let named = self.emit_foreign_access(
+                crate::FOREIGN_LOAD,
+                field_rid,
+                &[(ptr, ptr_kind)],
+                Some(JitKind::Other),
+            )?;
+            let mut after = stack.to_vec();
+            self.route_pending_check(block_sigs, &mut after, offset_of_index[i], index_of_offset, true)?;
+            self.builder.ins().jump(join, &[BlockArg::from(named[0]), BlockArg::from(named[1])]);
+            self.builder.switch_to_block(typed);
+            let (tag_word, payload_word) = self.emit_any_field_read(ptr, slot);
+            self.builder
+                .ins()
+                .jump(join, &[BlockArg::from(tag_word), BlockArg::from(payload_word)]);
+            self.builder.switch_to_block(join);
+            (tag, payload)
+        } else {
+            self.emit_any_field_read(ptr, slot)
+        };
+        let any = self.any_from_words(tag, payload);
+        self.push_any(stack, any);
+        Ok(())
+    }
+
+    /// The `(tag, payload)` words `zun_jit_load_any_field` leaves for `slot` of
+    /// `owner`, `undefined` when the field was never stored.
+    fn emit_any_field_read(&mut self, owner: Value, slot: usize) -> (Value, Value) {
+        let carrier = self.carrier_area();
+        let void_tag = self.builder.ins().iconst(types::I64, zun_core::AnyTag::Void as i64);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().store(MemFlags::trusted(), void_tag, carrier, crate::any_abi::TAG_OFFSET);
+        self.builder.ins().store(MemFlags::trusted(), zero, carrier, crate::any_abi::PAYLOAD_OFFSET);
+        let load = self.import(
+            "zun_jit_load_any_field",
+            &[types::I64, types::I64, types::I64],
+            &[types::I32],
+        );
+        let slot = self.builder.ins().iconst(types::I64, slot as i64);
+        self.builder.ins().call(load, &[owner, slot, carrier]);
+        let tag =
+            self.builder.ins().load(types::I64, MemFlags::trusted(), carrier, crate::any_abi::TAG_OFFSET);
+        let payload = self.builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            carrier,
+            crate::any_abi::PAYLOAD_OFFSET,
+        );
+        (tag, payload)
+    }
+}

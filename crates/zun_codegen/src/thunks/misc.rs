@@ -422,6 +422,33 @@ pub unsafe extern "C" fn zun_jit_array_load_any(
     1
 }
 
+/// `ldfld` of a `FIELD_ANY` slot: copy the field's `Any` out of the heap's
+/// `any_fields` side table into the dynamic carrier.
+///
+/// It is `Heap::load_any_field`, the lookup Tier 0's `load_field` makes for the
+/// same slot, so both tiers read one table. An absent field writes nothing and
+/// answers 0: the caller seeds the carrier as `undefined`, which is what Tier 0
+/// reads for it. A pure lookup: it neither allocates nor collects, so the owner
+/// reference may stay live across the call without a published frame.
+#[inline]
+#[allow(clippy::missing_safety_doc)] // JIT thunk ABI; safety is the module-wide JIT calling contract
+pub unsafe extern "C" fn zun_jit_load_any_field(
+    owner: i64,
+    slot: i64,
+    out: *mut JitAnyAbi,
+) -> i32 {
+    if out.is_null() || slot < 0 {
+        return 0;
+    }
+    let owner = unsafe { zun_gc::Obj::from_addr(owner as *mut u64) };
+    let Some(value) = zun_gc::with_current_heap(|heap| heap.load_any_field(owner, slot as usize))
+    else {
+        return 0;
+    };
+    unsafe { out.write(JitAnyAbi::from_any(value)) };
+    1
+}
+
 /// `<kind>ArrayGetAny`: copy one typed-array element into the dynamic carrier.
 ///
 /// The element is read by `Heap::typed_array_get_any`, the same function Tier 0's

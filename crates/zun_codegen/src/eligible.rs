@@ -202,6 +202,16 @@ fn requires_exception_bridge(op: Opcode, bridge_available: bool) -> bool {
     matches!(op, Opcode::CastClass) && (!bridge_available || !cast_class_lowering_enabled())
 }
 
+/// Kill switch for the `any`-field read and the `unbox.any` receiver of a named access:
+/// `ZUN_NO_DYN_FASTPATH` set to any value puts every loop that needed either back on
+/// Tier 0, as it was before. (`zun_interp` reads the same variable for the host-side
+/// lean path.) Read once per process, so an A/B run inside one binary is two runs of
+/// the same build with and without the variable.
+pub(crate) fn dyn_receiver_lowering_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("ZUN_NO_DYN_FASTPATH").is_none())
+}
+
 /// Kill switch for the `castclass` lowering: `ZUN_JIT_NO_CASTCLASS` set to any value
 /// puts a method containing one back on Tier 0, as it was before the lowering. Read
 /// once per process, so an A/B run inside one binary is two runs of the same build
@@ -435,6 +445,15 @@ fn builtin_cannot_raise(instr: &zun_il::Instruction) -> bool {
     zun_natives::by_id(id as u32).is_some_and(|f| !f.effects.can_raise)
 }
 
+/// Whether a field (by FieldDef token RID) is of the dynamically typed `FIELD_ANY` kind.
+fn field_is_any(module: &Module, field_rid: u32) -> bool {
+    module
+        .tables
+        .field_defs
+        .get((field_rid as usize).wrapping_sub(1))
+        .is_some_and(|f| f.kind == zun_il::FIELD_ANY)
+}
+
 /// Whether a field (by FieldDef token RID) has a JIT-representable type, i.e.
 /// numeric, bool, object, or an interned string handle — not anything else.
 fn field_jit_ok(module: &Module, field_rid: u32) -> bool {
@@ -452,11 +471,17 @@ fn field_jit_ok(module: &Module, field_rid: u32) -> bool {
 }
 
 /// Whether an instruction's field/type operand references only JIT types.
-fn instr_fields_ok(module: &Module, instr: &zun_il::Instruction) -> bool {
+fn instr_fields_ok(module: &Module, instr: &zun_il::Instruction, bridge_available: bool) -> bool {
     match (instr.opcode, instr.operand) {
-        (Opcode::LoadField | Opcode::StoreField, Operand::Token(t)) => {
+        // A read of an `any` field is lowered as a side-table lookup through a host thunk
+        // (`zun_jit_load_any_field`); the write has no lowering.
+        (Opcode::LoadField, Operand::Token(t)) => {
             field_jit_ok(module, t.rid())
+                || (bridge_available
+                    && dyn_receiver_lowering_enabled()
+                    && field_is_any(module, t.rid()))
         }
+        (Opcode::StoreField, Operand::Token(t)) => field_jit_ok(module, t.rid()),
         // A static field's declared type must be JIT-representable; the helpers
         // store it in the shared `Any` statics slot by that kind.
         (Opcode::LoadStatic | Opcode::StoreStatic, Operand::Token(t)) => {
@@ -1057,7 +1082,7 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
                 Some("needs the exception bridge")
             } else if !opcode_supported(instr.opcode, instr) {
                 Some("opcode not lowered")
-            } else if !instr_fields_ok(module, instr) {
+            } else if !instr_fields_ok(module, instr, true) {
                 Some("field kind not lowered")
             } else if !callvirt_is_non_overridden(module, instr, &string_method_rids) {
                 Some("overridden virtual call")
@@ -1166,6 +1191,42 @@ fn pushes_function(
 }
 
 /// The `JitKind` an `unbox.any` instruction declares for its result, when `instr` is one.
+/// Whether the `unbox.any` at `index` yields the receiver of the named access that
+/// consumes it: a `lddyn` straight after, or a `stdyn` whose value is built by the
+/// straight-line code between (fixed stack effects only: a branch or a call in
+/// between is not decided here, and answers `false`).
+///
+/// Such an `unbox.any` stays an `any` carrier in Tier 1 whatever kind sema proved: the
+/// access takes its receiver as a carrier, and the bridge unboxes it as Tier 0 does for
+/// an `any` local. Any other consumer would read the slot as a typed value.
+pub(crate) fn unbox_is_dynamic_receiver(instrs: &[zun_il::Instruction], index: usize) -> bool {
+    dyn_receiver_lowering_enabled() && unbox_feeds_named_access(instrs, index)
+}
+
+/// The shape test of [`unbox_is_dynamic_receiver`], without the switches.
+fn unbox_feeds_named_access(instrs: &[zun_il::Instruction], index: usize) -> bool {
+    let mut above = 0usize;
+    for instr in instrs.iter().skip(index + 1) {
+        if matches!(instr.operand, Operand::Branch(_)) {
+            return false;
+        }
+        let zun_il::StackEffect::Fixed { pops, pushes } = instr.opcode.stack_effect() else {
+            return false;
+        };
+        let (pops, pushes) = (usize::from(pops), usize::from(pushes));
+        match instr.opcode {
+            Opcode::LoadDynamic if above == 0 => return true,
+            Opcode::StoreDynamic if above == 1 => return true,
+            _ => {}
+        }
+        if pops > above {
+            return false;
+        }
+        above = above - pops + pushes;
+    }
+    false
+}
+
 fn unbox_any_kind(instr: &zun_il::Instruction) -> Option<JitKind> {
     match (instr.opcode, instr.operand) {
         (Opcode::UnboxAny, Operand::Imm32(imm)) => u8::try_from(imm).ok().map(JitKind::from_byte),
@@ -1277,6 +1338,13 @@ fn pushes_any(
             .get(slot as usize)
             .is_some_and(|&kind| JitKind::from_byte(kind) == JitKind::Other),
         (Opcode::BoxAny, _) => true,
+        // `unbox.any` of a kind Tier 1 has no lowering for stays an `any` carrier, and a
+        // named read takes it as its receiver (`op_unbox_any`).
+        (Opcode::UnboxAny, _) => {
+            unbox_is_dynamic_receiver(instrs, index)
+                && unbox_any_kind(instr)
+                    .is_some_and(|kind| !matches!(kind, JitKind::Num(_) | JitKind::String))
+        }
         (Opcode::LoadDynamic | Opcode::StoreDynamic, _) => true,
         (Opcode::Call | Opcode::CallVirt, Operand::Token(token)) => module
             .tables
@@ -1491,7 +1559,8 @@ fn unbox_any_use_rejections(
             _ => {
                 let ok = instrs
                     .get(i + 1)
-                    .is_some_and(|next| matches!(next.opcode, Opcode::BranchTrue | Opcode::BranchFalse));
+                    .is_some_and(|next| matches!(next.opcode, Opcode::BranchTrue | Opcode::BranchFalse))
+                    || unbox_is_dynamic_receiver(instrs, i);
                 if !ok {
                     let consumer = instrs
                         .get(i + 1)
@@ -2491,7 +2560,7 @@ fn method_candidate(
         return Err("ArrayPop shape (array kind / return kind)".into());
     }
     // Reject methods whose field/newobj operands touch non-JIT types.
-    if let Some(i) = instrs.iter().find(|i| !instr_fields_ok(module, i)) {
+    if let Some(i) = instrs.iter().find(|i| !instr_fields_ok(module, i, bridge_available)) {
         return Err(format!(
             "field kind of {:?} {}",
             i.opcode,
@@ -2666,7 +2735,7 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
             Some(format!("opcode {:?} needs the exception bridge", i.opcode))
         } else if !opcode_supported(i.opcode, i) {
             first_unsupported(std::slice::from_ref(i))
-        } else if !instr_fields_ok(module, i) {
+        } else if !instr_fields_ok(module, i, true) {
             Some(format!("field kind of {:?}", i.opcode))
         } else {
             None
@@ -3022,5 +3091,72 @@ mod region_local_use_tests {
         let use_ = region_local_use(&code, 3, 9, 4);
         assert_eq!(use_.referenced, vec![false, true, true, false]);
         assert_eq!(use_.written, vec![false, true, false, false]);
+    }
+}
+
+#[cfg(test)]
+mod unbox_receiver_tests {
+    use super::*;
+    use zun_il::Instruction;
+
+    fn at(opcode: Opcode, operand: Operand) -> Instruction {
+        Instruction { opcode, operand }
+    }
+
+    fn unbox() -> Instruction {
+        at(Opcode::UnboxAny, Operand::Imm32(255))
+    }
+
+    #[test]
+    fn a_read_straight_after_takes_the_unboxed_value_as_its_receiver() {
+        let code = [unbox(), at(Opcode::LoadDynamic, Operand::StringRef(1))];
+        assert!(unbox_feeds_named_access(&code, 0));
+    }
+
+    #[test]
+    fn a_write_takes_it_when_the_value_is_built_in_between() {
+        let code = [
+            unbox(),
+            at(Opcode::LoadLocal, Operand::Local(3)),
+            at(Opcode::BoxAny, Operand::None),
+            at(Opcode::StoreDynamic, Operand::StringRef(1)),
+        ];
+        assert!(unbox_feeds_named_access(&code, 0));
+    }
+
+    #[test]
+    fn a_read_of_another_value_in_between_does_not_consume_it() {
+        // `ldloc; lddyn` reads the local; the stdyn then takes the unboxed value.
+        let code = [
+            unbox(),
+            at(Opcode::LoadLocal, Operand::Local(3)),
+            at(Opcode::LoadDynamic, Operand::StringRef(1)),
+            at(Opcode::StoreDynamic, Operand::StringRef(2)),
+        ];
+        assert!(unbox_feeds_named_access(&code, 0));
+    }
+
+    #[test]
+    fn any_other_consumer_is_not_a_receiver() {
+        // A typed return, a store, a call and a branch all read the slot as a value.
+        for consumer in [
+            at(Opcode::Ret, Operand::None),
+            at(Opcode::StoreLocal, Operand::Local(1)),
+            at(Opcode::Pop, Operand::None),
+            at(Opcode::BoxAny, Operand::None),
+        ] {
+            let code = [unbox(), consumer, at(Opcode::LoadDynamic, Operand::StringRef(1))];
+            assert!(!unbox_feeds_named_access(&code, 0), "{consumer:?}");
+        }
+    }
+
+    #[test]
+    fn a_write_whose_value_comes_from_a_call_is_not_decided_here() {
+        let code = [
+            unbox(),
+            at(Opcode::CallBuiltin, Operand::Imm32(1)),
+            at(Opcode::StoreDynamic, Operand::StringRef(1)),
+        ];
+        assert!(!unbox_feeds_named_access(&code, 0));
     }
 }

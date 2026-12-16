@@ -369,6 +369,20 @@ impl Translator<'_> {
         next: Option<&zun_il::Instruction>,
         stack: &mut Vec<Slot>,
     ) -> Result<(), String> {
+        self.op_unbox_any_for(instr, pc, next, false, stack)
+    }
+
+    /// [`Self::op_unbox_any`], told whether the value is the receiver of the named access that
+    /// consumes it (`eligible::unbox_is_dynamic_receiver`): then it stays an `any` carrier
+    /// whatever kind sema proved.
+    pub(crate) fn op_unbox_any_for(
+        &mut self,
+        instr: &zun_il::Instruction,
+        pc: usize,
+        next: Option<&zun_il::Instruction>,
+        dynamic_receiver: bool,
+        stack: &mut Vec<Slot>,
+    ) -> Result<(), String> {
         let slot = stack.pop().ok_or("stack underflow")?;
         if slot.1 != JitKind::Other {
             stack.push(slot);
@@ -428,6 +442,9 @@ impl Translator<'_> {
             // consumer can only use as a branch condition.
             _ => match next.map(|n| n.opcode) {
                 Some(Opcode::BranchTrue | Opcode::BranchFalse) => stack.push(slot),
+                // The receiver of a named access is taken as an `any` carrier whatever the
+                // proven kind, and the bridge unboxes it as Tier 0 does for an `any` local.
+                _ if dynamic_receiver => stack.push(slot),
                 other => {
                     return Err(format!(
                         "unbox.any of an opaque {kind:?} kind consumed by {other:?}, not a branch"

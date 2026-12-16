@@ -23,6 +23,14 @@ use zun_il::{Instruction, Opcode, Operand};
 
 use super::*;
 
+/// Whether the host-side lean path of [`dynamic_member_access`] is on. Read once
+/// per process: `ZUN_NO_DYN_FASTPATH` set to any value turns it (and the
+/// `zun_codegen` lowerings that feed it) off.
+fn lean_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("ZUN_NO_DYN_FASTPATH").is_none())
+}
+
 /// Which named access compiled code asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DynamicAccess {
@@ -124,6 +132,26 @@ pub fn dynamic_member_access(
     receiver: Value,
     value: Option<Value>,
 ) -> Result<Value, RunError> {
+    // The common case -- an own data property of a plain object -- needs no
+    // interpreter, no operand stack and no published activation: it runs no
+    // managed code. Everything else (a getter, a setter, a Proxy, an absent key,
+    // a frozen object, a typed instance) is the general arm's, below.
+    // (`ZUN_NO_DYN_FASTPATH` turns this off, read once, as `zun_codegen` reads it.)
+    if lean_enabled() {
+        match (access, &value) {
+            (DynamicAccess::Load, _) => {
+                if let Some(found) = dyn_fast::lean_load(module, name, &receiver) {
+                    return Ok(found);
+                }
+            }
+            (DynamicAccess::Store, Some(stored)) => {
+                if dyn_fast::lean_store(module, name, &receiver, stored) {
+                    return Ok(stored.clone());
+                }
+            }
+            (DynamicAccess::Store, None) => {}
+        }
+    }
     let running = RUNNING.with(Cell::get);
     if !running.is_null() {
         // SAFETY: see `RunningInterpScope::enter`; the pointer is only non-null

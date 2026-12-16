@@ -1,0 +1,33 @@
+getter 30000 calls=30000
+setter 449985000
+proxy 30000 gets=30000 sets=30000
+chain 60000
+setPrototypeOf 30000 30000
+protoWrite-before 0
+protoWrite-after 30000
+ownShadow 30000
+define-before 0
+define-after 30000 calls=30000
+writable 29999
+nonWritable 5 TypeError
+delete-before 0
+delete-after 30000
+re-add 0
+fr-before 30000
+frozen 30000 TypeError
+sealed 29999
+private 30000
+privateForeign TypeError
+proto-before 0
+proto-after 30000
+late-before 0
+late-after 30000 calls=30000
+fnLength 30000
+strLength 30000
+nullRead TypeError
+own 59999
+ownBool true
+ownStr x
+ownObj true
+ownFn true
+ownNull true
