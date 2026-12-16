@@ -21,6 +21,8 @@ mod jit_hook;
 mod jit_exception_tests;
 #[cfg(test)]
 mod jit_virtual_tests;
+#[cfg(test)]
+mod native_indirect_tests;
 mod native_hook;
 mod verify_module;
 

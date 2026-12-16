@@ -20,6 +20,7 @@ mod dynamic;
 mod exceptions;
 mod host_helper;
 mod layout;
+mod native_indirect;
 mod objects;
 mod strings;
 
@@ -40,6 +41,7 @@ use zun_module::{read_body, MethodBody, Module as ZmModule};
 use zun_types::TypeSystem;
 use any::{AnyConst, ImportKey};
 pub(crate) use layout::lineage;
+pub(crate) use native_indirect::{native_indirect_callee_ok, native_indirect_enabled};
 use objects::{
     field_token_rid, require_reference_agreement, require_reference_receiver, NullDeref,
 };

@@ -392,6 +392,23 @@ impl Translator<'_> {
         // environment beside it in `fn_envs` (0 when there is none). Dispatch
         // through the handle-reconstructing indirect bridge, which rebuilds the
         // `FunctionHandle` so the callee reads its captures.
+        let recorded_environment = self.fn_envs.get(&fn_value).copied();
+        if let Some(target) =
+            self.native_indirect_target(token.rid(), &signature, recorded_environment)?
+        {
+            self.emit_native_indirect_call(
+                target,
+                fn_value,
+                recorded_environment,
+                &arg_values,
+                &signature,
+                return_kind,
+                token.rid(),
+                stack,
+            )?;
+            self.after_call_pending_check(block_sigs, stack, offset_of_index[i], index_of_offset)?;
+            return Ok(());
+        }
         let environment = self.fn_env_of(fn_value);
         self.emit_bridged_indirect_dispatch(
             fn_value,
@@ -622,6 +639,54 @@ impl Translator<'_> {
         expected_rid: u32,
         stack: &mut Vec<Slot>,
     ) -> Result<(), String> {
+        let (buf, arg_words, result) =
+            self.call_bridged_indirect(identity, environment, arg_values, return_kind, expected_rid)?;
+        self.unpack_bridge_result(buf, arg_words, result, return_kind, stack);
+        Ok(())
+    }
+
+    /// The bridged indirect call answering the raw result words (none for a void
+    /// callee, a (tag, payload) pair for an `any`, else one value), for a caller
+    /// that merges them with another path, as the guarded native call does.
+    pub(crate) fn emit_bridged_indirect_words(
+        &mut self,
+        identity: Value,
+        environment: Value,
+        arg_values: &[Slot],
+        return_kind: Option<JitKind>,
+        expected_rid: u32,
+    ) -> Result<Vec<Value>, String> {
+        let (buf, arg_words, result) =
+            self.call_bridged_indirect(identity, environment, arg_values, return_kind, expected_rid)?;
+        Ok(match return_kind {
+            None => Vec::new(),
+            Some(JitKind::Other) => {
+                let tag = self.builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    buf,
+                    (arg_words * 8) as i32,
+                );
+                let payload = self.builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    buf,
+                    (arg_words * 8 + 8) as i32,
+                );
+                vec![tag, payload]
+            }
+            Some(kind) => vec![crate::shim::unpack_arg(&mut self.builder, result, kind)],
+        })
+    }
+
+    fn call_bridged_indirect(
+        &mut self,
+        identity: Value,
+        environment: Value,
+        arg_values: &[Slot],
+        return_kind: Option<JitKind>,
+        expected_rid: u32,
+    ) -> Result<(Value, usize, Value), String> {
         let (buf, arg_words) = self.pack_bridge_args(arg_values, return_kind)?;
         // The closure environment is a managed root across the bridged call.
         self.builder.declare_value_needs_stack_map(environment);
@@ -635,7 +700,6 @@ impl Translator<'_> {
             &[identity, environment, buf, argc_c, rid_c, caller_sp, caller_fp],
         );
         let result = self.builder.inst_results(call)[0];
-        self.unpack_bridge_result(buf, arg_words, result, return_kind, stack);
-        Ok(())
+        Ok((buf, arg_words, result))
     }
 }

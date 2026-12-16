@@ -607,7 +607,16 @@ pub(crate) extern "C" fn zun_jit_call_interp(
                 outcome.packed
             }
         }
-        Err(_) => 0,
+        // Park the fault so the frame's post-call check raises it, as
+        // `zun_jit_call_indirect` does and as every other host helper does.
+        // Returning a bare 0 handed the compiled caller a result that was never
+        // computed, with nothing recorded anywhere: a wrong answer rather than a
+        // failure. Reached for a `RunError` the interpreter cannot express as a
+        // throw, such as a bad token.
+        Err(error) => {
+            park_fault(error);
+            0
+        }
     }
 }
 
@@ -680,6 +689,14 @@ pub(crate) extern "C" fn zun_jit_call_virtual(
 }
 
 
+#[cfg(test)]
+thread_local! {
+    /// How many times compiled code entered the indirect bridge on this thread: a
+    /// concrete `call.indirect` lowered natively never does, so a test reads this
+    /// to tell the two lowerings apart.
+    pub(crate) static INDIRECT_BRIDGE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The `extern "C"` entry JIT code calls for a `CallIndirect` on a concrete
 /// function value. `identity`/`environment` are the two carrier words of a
 /// [`zun_core::FunctionHandle`] (see `FunctionHandle::to_carrier_words`): the
@@ -696,6 +713,8 @@ pub(crate) extern "C" fn zun_jit_call_indirect(
     caller_sp: usize,
     caller_fp: usize,
 ) -> u64 {
+    #[cfg(test)]
+    INDIRECT_BRIDGE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let _frame = unsafe { zun_gc::SuspendedFrameScope::enter_at_call(caller_sp, caller_fp) };
     let handle = zun_core::FunctionHandle::from_carrier_words(identity as u64, environment as u64);
     let context = BRIDGE_CONTEXT
@@ -719,7 +738,14 @@ pub(crate) extern "C" fn zun_jit_call_indirect(
                 outcome.packed
             }
         }
-        Err(_) => 0,
+        // A fault (the token's rid does not name the handle's method, an arity
+        // mismatch) is the interpreter's own error. Park it so the frame's
+        // post-call check raises it, as every other host helper does; returning 0
+        // would hand the compiled caller a result that was never computed.
+        Err(error) => {
+            park_fault(error);
+            0
+        }
     }
 }
 

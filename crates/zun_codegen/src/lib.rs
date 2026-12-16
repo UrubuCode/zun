@@ -1048,13 +1048,39 @@ impl Jit {
                 detail: e.to_string(),
             })?;
             let mut callees = Vec::new();
-            for instr in instrs
-                .iter()
-                .filter(|i| matches!(i.opcode, zun_il::Opcode::Call | zun_il::Opcode::CallVirt))
-            {
+            for instr in instrs.iter().filter(|i| {
+                matches!(
+                    i.opcode,
+                    zun_il::Opcode::Call | zun_il::Opcode::CallVirt | zun_il::Opcode::CallIndirect
+                )
+            }) {
                 let zun_il::Operand::Token(token) = instr.operand else {
                     continue;
                 };
+                if instr.opcode == zun_il::Opcode::CallIndirect {
+                    // A concrete `call.indirect` is a native call to its callee when
+                    // the callee is compiled and the lowering takes it
+                    // (`translate::native_indirect`), so the callee is defined first.
+                    // The edge exists exactly under the lowering's own conditions.
+                    if translate::native_indirect_enabled()
+                        && bridge_fn.is_some()
+                        && token.rid() != 0
+                        && eligible.contains(&token.rid())
+                    {
+                        let callee_body = read_body(
+                            &zm.code,
+                            zm.tables.method_defs[token.rid() as usize - 1].body_offset,
+                        )
+                        .map_err(|e| JitError::Compile {
+                            method_rid: rid,
+                            detail: e.to_string(),
+                        })?;
+                        if translate::native_indirect_callee_ok(zm, token.rid(), &callee_body) {
+                            callees.push(token.rid());
+                        }
+                    }
+                    continue;
+                }
                 if instr.opcode == zun_il::Opcode::CallVirt {
                     let name = zm.tables.method_defs[token.rid() as usize - 1].name;
                     callees.extend(
@@ -1346,6 +1372,31 @@ impl Jit {
             let next = offset + instr.encoded_len();
             let in_region = offset >= start && offset < end;
             offset = next;
+            if in_region && instr.opcode == zun_il::Opcode::CallIndirect {
+                // A concrete indirect call the translator lowers as a native call
+                // needs its callee defined first, exactly as a direct call does.
+                let zun_il::Operand::Token(token) = instr.operand else {
+                    continue;
+                };
+                let callee_rid = token.rid();
+                if translate::native_indirect_enabled()
+                    && self.bridge_enabled
+                    && callee_rid != 0
+                    && self.eligible.contains(&callee_rid)
+                {
+                    let callee_body = read_body(
+                        &zm.code,
+                        zm.tables.method_defs[callee_rid as usize - 1].body_offset,
+                    )
+                    .map_err(|e| refuse(e.to_string()))?;
+                    if translate::native_indirect_callee_ok(zm, callee_rid, &callee_body)
+                        && !self.ensure_compiled(zm, callee_rid)?
+                    {
+                        return Err(refuse("a callee of the loop did not compile".into()));
+                    }
+                }
+                continue;
+            }
             if !in_region || !matches!(instr.opcode, zun_il::Opcode::Call | zun_il::Opcode::CallVirt)
             {
                 continue;
