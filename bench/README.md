@@ -386,3 +386,54 @@ order:
 3. Reconsider the allocating-loop OSR gate. It is a *measured* trade-off from
    November and the GC has changed since (bump nursery), so lifting it needs
    its own interleaved A/B, not an argument.
+
+## The allocating-loop OSR gate is gone (2026-12-19)
+
+`JitHook::region_allocates` refused OSR for any loop whose IL range contained
+`NewObj`/`NewArray`, from `0765a7b2`: in November 2026 the transfer measured
+about **2x slower** on `methods.ts`, because the native nursery filled as fast
+as the interpreter's and the evacuating native collection cost more than the
+native loop saved. That refusal is why `methods.ts` never left Tier 0, which is
+what the allocation census of 2026-12-18 ran into.
+
+Two things changed since: the bump nursery, and `NewObj` plus the call arms no
+longer allocating Rust-side. So the trade-off was re-measured rather than
+argued, interleaved in both orders, on an **idle 8-vCPU Linux box** (the local
+machine was loaded, and its own run agreed: -90.9% and -1.4%):
+
+| workload | gated | OSR allowed | delta |
+|---|---|---|---|
+| `methods` | 1,915 ms | 166 ms | **-91.3%** |
+| `gcchurn` | 10,896 ms | 10,385 ms | **-4.7%** |
+| `alloc_obj` | 699 ms | 702 ms | +0.4% |
+| `escape_gc_stress` | 78 ms | 78 ms | 0.0% |
+| `dynprops` | 1,884 ms | 1,919 ms | +1.9% |
+| `errors` | 423 ms | 429 ms | +1.4% |
+
+The gate cost 11x on `methods` and bought nothing on the two workloads it was
+written for: `gcchurn` is *faster* without it and `alloc_obj` is inside its own
+noise. So it is removed, and `allocating_loop_stays_interpreted` is now
+`allocating_loop_transfers_and_matches`.
+
+Conformance is byte-identical to the pre-change report: 270 pass, 305
+reachable, 88.5%.
+
+### Measured 2026-12-19, idle 8-vCPU Linux box (exec best of 3, ms)
+
+| workload | ms |
+|---|---|
+| `compute` | 228 |
+| `compute_fn` | 223 |
+| `methods` | **159** |
+| `dynprops` | 1,881 |
+| `instanceofb` | 127 |
+| `gcchurn` | 10,410 |
+| `errors` | 435 |
+| `alloc_obj` | 683 |
+
+Not comparable to the 2026-12-01 table above, which was taken on the Windows
+development machine; `methods` went 3,069 -> 159 across both the hardware
+change and this series, and only the A/B above separates the two causes.
+`gcchurn` is now far and away the slowest row, and the census says most of its
+remaining allocations are on the `any` field paths (`n.next = head`, `p.v`),
+which have not been traced.

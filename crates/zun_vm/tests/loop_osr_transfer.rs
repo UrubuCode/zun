@@ -93,15 +93,24 @@ fn input_object_local_read_in_loop_matches() {
 }
 
 #[test]
-fn allocating_loop_stays_interpreted() {
-    // A loop that allocates each iteration must NOT OSR (it would regress), yet
-    // must still produce the same result.
+fn allocating_loop_transfers_and_matches() {
+    // A loop that allocates each iteration used to be refused by OSR, because
+    // in November 2026 the transfer measured ~2x *slower*: the native nursery
+    // filled as fast as the interpreter's and the evacuating native collection
+    // cost more than the native loop saved.
+    //
+    // Re-measured 2026-12-19, after the bump nursery and after `NewObj` and the
+    // call arms stopped allocating Rust-side, interleaved in both orders:
+    // `bench/methods` 1,990 ms gated against 181 ms transferred (-91%), and the
+    // two workloads the gate was written for do not pay for it --
+    // `bench/gcchurn` -1.4% over six alternating pairs and `bench/alloc_obj`
+    // inside its noise. So the refusal is gone, and this test is its inverse.
     let src = format!(
         "{P}function main() {{ let acc = 0; let i = 0; while (i < 2000) {{ const p = new P(); p.x = i; acc = acc + p.x; i = i + 1; }} print(acc); }}"
     );
     let (plain, hooked, transfers) = run_both(&src, 2);
     assert_eq!(plain, hooked);
-    assert_eq!(transfers, 0, "an allocating loop must stay interpreted");
+    assert!(transfers > 0, "an allocating loop must now transfer");
 }
 
 #[test]
