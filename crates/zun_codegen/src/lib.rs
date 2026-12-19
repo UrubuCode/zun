@@ -2129,29 +2129,38 @@ impl Jit {
     /// method's parameter count and kinds. Object arguments must be valid
     /// managed pointers for the current GC heap.
     pub fn call_packed(&self, method_rid: u32, args: &[u64]) -> Result<u64, JitError> {
+        // Borrowed, not cloned: the signature's `param_kinds` is a `Vec`, and
+        // cloning it was one Rust allocation on every call through this entry
+        // point. Nothing here mutates `self.sigs`, so the borrow holds for the
+        // whole call.
         let signature = self
             .sigs
             .get(&method_rid)
-            .ok_or(JitError::Ineligible(method_rid))?
-            .clone();
+            .ok_or(JitError::Ineligible(method_rid))?;
         if signature.returns == Some(JitKind::Other) {
             return Err(JitError::Ineligible(method_rid));
         }
         if signature.param_kinds.contains(&JitKind::Other) {
             return Err(JitError::Ineligible(method_rid));
         }
-        let param_kinds = signature.param_kinds;
+        let param_kinds = signature.param_kinds.as_slice();
         if param_kinds.len() != args.len() {
             return Err(JitError::Arity {
                 expected: param_kinds.len(),
                 found: args.len(),
             });
         }
-        let native_roots = any_abi::collect_native_roots(&param_kinds, args, false)?;
         // Keep managed arguments visible for the complete native call. The VM
         // hook also registers its Value-level roots; this scope protects direct
-        // callers of the public packed entry point as well.
-        let _roots = zun_gc::RootArray::from_objects(native_roots);
+        // callers of the public packed entry point as well. Filled from the
+        // walk rather than a `Vec`, as `call_fast` does.
+        let mut invalid = None;
+        let _roots = zun_gc::RootArray::from_addresses(|out| {
+            invalid = any_abi::push_native_root_addresses(param_kinds, args, false, out).err();
+        });
+        if let Some(error) = invalid {
+            return Err(error);
+        }
         // The packed words are a heap buffer, invisible to the native-stack scan of a
         // string sweep; scan them as raw words for the duration of the call.
         let _strings_args = zun_gc::ConservativeRangeScope::of(args);

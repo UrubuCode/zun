@@ -779,7 +779,21 @@ impl CallHook for JitHook<'_> {
         if args.iter().zip(kinds).any(|(v, &k)| !packs_into(v, k)) {
             return None;
         }
-        let packed = pack_words(args, kinds, unsafe { &mut *heap });
+        // Pack into a stack buffer when the call fits one, as the fast path
+        // does. `pack_words` returns a `Vec`, which was one Rust allocation on
+        // every interpreter-to-JIT call that reached this path -- and this path
+        // is reached whenever the method has no fast-entry record, so a
+        // compiled callee called from an interpreted loop paid it per call.
+        let word_count = args.len() + kinds.iter().filter(|&&k| k == JitKind::Other).count();
+        let mut inline = [0u64; FAST_ARG_WORDS];
+        let mut spilled;
+        let packed: &[u64] = if word_count <= FAST_ARG_WORDS {
+            pack_words_into(&mut inline[..word_count], args, kinds, unsafe { &mut *heap });
+            &inline[..word_count]
+        } else {
+            spilled = pack_words(args, kinds, unsafe { &mut *heap });
+            &mut spilled
+        };
         let return_kind = jit.return_kind(method_rid);
         // An `any` argument or result takes the carrier entry points: the words
         // are the (tag, payload) pairs, and a result comes back as a carrier.
