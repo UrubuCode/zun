@@ -124,3 +124,103 @@ fn any_array_copy_loop_keeps_heterogeneous_elements() {
     assert_eq!(plain, ["a", "b", "5", "true", "lit"]);
     assert_eq!(plain, hooked);
 }
+
+/// A compiled callee must see its arguments **rewritten in place and exactly
+/// once** when a collection moves them. The interpreted caller keeps them on
+/// its own operand stack now, so the caller link covers `stack[..base]` and the
+/// argument slice covers the rest; the two must stay disjoint, because a
+/// relocation pass de-duplicates per link and overlapping links would relocate
+/// the same address twice. Allocating inside the callee is what forces the
+/// move, and reading both objects after it is what proves the rewrite.
+#[test]
+fn a_moving_collection_rewrites_a_compiled_callee_arguments_once() {
+    let src = "class P { v: number; }\n\
+               function sum2(a: P, b: P) {\n\
+                 let filler = 0;\n\
+                 let i = 0;\n\
+                 while (i < 400) { let junk = new P(i); filler = filler + junk.v; i = i + 1; }\n\
+                 return a.v + b.v + filler - filler;\n\
+               }\n\
+               function main() {\n\
+                 let total = 0;\n\
+                 let k = 0;\n\
+                 while (k < 60) {\n\
+                   let x = new P(k);\n\
+                   let y = new P(k + 1);\n\
+                   total = total + sum2(x, y);\n\
+                   k = k + 1;\n\
+                 }\n\
+                 print(total);\n\
+               }";
+    let (plain, hooked, _) = run_both(src, 2);
+    assert_eq!(plain, hooked, "Tier 0 and the hooked run must agree");
+    assert_eq!(plain, ["3600"]);
+}
+
+/// A compiled callee that throws must land in the interpreted caller's handler
+/// with the operand stack at the depth the handler recorded. The arguments are
+/// popped by `stack.truncate(base)` immediately after the native attempt
+/// returns and before any routing; doing it later left the handler resuming on
+/// a stack that still carried them, and the *next* call read a stale slot.
+#[test]
+fn a_throw_out_of_a_compiled_callee_leaves_the_caller_stack_at_handler_depth() {
+    let src = "function risky(n: number) { if (n > 0) { throw n; } return 100; }\n\
+               function main() {\n\
+                 let caught = 0;\n\
+                 let i = 0;\n\
+                 while (i < 20) {\n\
+                   try { caught = caught + risky(i); } catch (e) { caught = caught + 1; }\n\
+                   i = i + 1;\n\
+                 }\n\
+                 print(caught);\n\
+               }";
+    let (plain, hooked, _) = run_both(src, 2);
+    assert_eq!(plain, hooked);
+    // i = 0 returns 100; i = 1..19 throw and add 1 each.
+    assert_eq!(plain, ["119"]);
+}
+
+/// The native attempt must happen **at most once per call**. A decline is not
+/// free: it advances the method's tiering counter, so attempting twice would
+/// compile the callee a call earlier than the threshold says. The callee here
+/// is called exactly as many times as the threshold, which must be enough and
+/// not one more than enough.
+#[test]
+fn a_declined_native_attempt_advances_the_tiering_counter_once() {
+    let src = "function once(n: number) { return n + 1; }\n\
+               function main() { let s = 0; let i = 0; while (i < 3) { s = s + once(i); i = i + 1; } print(s); }";
+    let module = load(src);
+    let once_rid = (1..=module.tables.method_defs.len() as u32)
+        .find(|&rid| {
+            module
+                .strings
+                .get(module.tables.method_defs[rid as usize - 1].name)
+                == "once"
+        })
+        .expect("the `once` method exists");
+
+    // Threshold 3 and exactly 3 calls: the method leaves Tier 0 on the third.
+    let jit = zun_codegen::Jit::new(&module).unwrap();
+    let hook = zun_vm::JitHook::with_threshold(jit, &module, 3);
+    let mut out = CaptureOutput::default();
+    run_with(&module, &mut out, Some(&hook)).unwrap();
+    assert_eq!(out.lines, ["6"]);
+    assert!(
+        hook.jit_is_defined(once_rid),
+        "three calls at threshold 3 must compile the callee"
+    );
+
+    // Threshold 4 and the same 3 calls: one short, so it must NOT compile. If
+    // the arm attempted the hook twice per call, six attempts would pass 4 and
+    // this would compile.
+    let jit = zun_codegen::Jit::new(&module).unwrap();
+    let hook = zun_vm::JitHook::with_threshold(jit, &module, 4);
+    let mut out = CaptureOutput::default();
+    run_with(&module, &mut out, Some(&hook)).unwrap();
+    assert_eq!(out.lines, ["6"]);
+    assert!(
+        !hook.jit_is_defined(once_rid),
+        "three calls at threshold 4 must leave the callee interpreted; \
+         compiling it means the call arm attempted the hook more than once"
+    );
+}

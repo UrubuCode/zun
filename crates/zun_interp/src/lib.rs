@@ -1426,14 +1426,55 @@ impl Interp<'_> {
                     // arity from the prepared form here means the header is
                     // parsed once per method instead of twice per call.
                     let callee_params = self.prepared(callee_rid)?.body.param_count;
-                    let args = pop_n(stack, callee_params as usize)?;
-                    let link = RootLink {
-                        stack: std::ptr::from_mut(stack.as_mut_slice()),
-                        locals: std::ptr::from_mut(locals.as_mut_slice()),
-                        parent,
-                        marks: Default::default(),
+                    // Offer the arguments to the JIT where they already are, on
+                    // the operand stack, and move them into a `Vec` only for a
+                    // Tier 0 callee. The census of 2026-12-18 put one allocation
+                    // per call on this `pop_n`.
+                    //
+                    // The caller link covers `stack[..base]` only, so it and the
+                    // argument slice are disjoint: `RootLink` de-duplicates a
+                    // relocation pass per link, not per slot, and two links over
+                    // overlapping slices would relocate the same address twice.
+                    // That is also exactly today's link, which was built after
+                    // the pop and so already excluded the arguments.
+                    let base = stack
+                        .len()
+                        .checked_sub(callee_params as usize)
+                        .ok_or(RunError::BadToken)?;
+                    let native = {
+                        let (below, args) = stack.split_at_mut(base);
+                        let link = RootLink {
+                            stack: std::ptr::from_mut(below),
+                            locals: std::ptr::from_mut(locals.as_mut_slice()),
+                            parent,
+                            marks: Default::default(),
+                        };
+                        self.dispatch_native(callee_rid, args, Some(&link))
                     };
-                    let result = match self.dispatch_outcome(callee_rid, args, Some(&link)) {
+                    let outcome = match native {
+                        Some(result) => {
+                            // Before any routing: a handler resumes on the depth
+                            // it recorded, which does not include these.
+                            stack.truncate(base);
+                            self.outcome_of(result)
+                        }
+                        None => {
+                            let args = stack.split_off(base);
+                            // Rebuilt rather than reused across `split_off`: the
+                            // buffer does not move, but a raw pointer taken from
+                            // the earlier split borrow is a provenance question
+                            // not worth carrying.
+                            let link = RootLink {
+                                stack: std::ptr::from_mut(stack.as_mut_slice()),
+                                locals: std::ptr::from_mut(locals.as_mut_slice()),
+                                parent,
+                                marks: Default::default(),
+                            };
+                            let result = self.call(callee_rid, args, Some(&link));
+                            self.outcome_of(result)
+                        }
+                    };
+                    let result = match outcome {
                         ExecutionOutcome::Complete(value) => value,
                         ExecutionOutcome::Thrown(exception) => {
                             if self.route_exception(&body, stack, pc, next - size, &exception) {
@@ -2260,19 +2301,30 @@ impl Interp<'_> {
                     // Arity from the prepared form: the same header parse the
                     // callee's own dispatch would do, done once per method.
                     let static_params = self.prepared(token.rid())?.body.param_count;
-                    let args = pop_n(stack, static_params as usize)?;
+                    // The receiver tests below read the arguments where they
+                    // are, on the operand stack, so a call that the JIT takes
+                    // never moves them into a `Vec`: that `pop_n` was one
+                    // allocation per method call in the census of 2026-12-18.
+                    // `stack.get(base)` and not `stack[base]`, because a
+                    // zero-parameter virtual call has no receiver slot and
+                    // indexing would read the caller's own value.
+                    let base = stack
+                        .len()
+                        .checked_sub(static_params as usize)
+                        .ok_or(RunError::BadToken)?;
+                    let receiver = stack.get(base);
                     // Primitive-backed classes use static method binding: the
                     // receiver is still passed as `this`, but has no heap type
                     // to consult for virtual dispatch.
                     let primitive_receiver =
-                        matches!(args.first(), Some(Value::Str(_) | Value::Float(_, _)))
+                        matches!(receiver, Some(Value::Str(_) | Value::Float(_, _)))
                             || (self.is_array_method(token.rid())
-                                && matches!(args.first(), Some(Value::Object(object))
+                                && matches!(receiver, Some(Value::Object(object))
                             if zun_gc::with_current_heap(|heap| heap.array_len(*object).is_some())));
                     // `null.m()` is a TypeError at the call, as in node; a null receiver has
                     // no header to dispatch on.
-                    if matches!(args.first(), Some(Value::Null | Value::Void)) {
-                        let shown = if matches!(args.first(), Some(Value::Null)) {
+                    if matches!(receiver, Some(Value::Null | Value::Void)) {
+                        let shown = if matches!(receiver, Some(Value::Null)) {
                             "null"
                         } else {
                             "undefined"
@@ -2281,16 +2333,24 @@ impl Interp<'_> {
                             "TypeError: Cannot read properties of {shown} (reading '{}')",
                             self.module.strings.get(static_method.name)
                         );
+                        // The arguments are still on the stack here; the handler
+                        // resumes on its recorded depth, which `throw_native!`
+                        // restores, so they are not popped first.
                         throw_native!(self, body, stack, pc, next - size, message);
                     }
                     let target = if primitive_receiver {
                         token.rid()
                     } else {
-                        let type_rid = args[0].as_object().typedef_rid();
+                        let type_rid = stack
+                            .get(base)
+                            .ok_or(RunError::BadToken)?
+                            .as_object()
+                            .typedef_rid();
                         let Some(target) = self.types.resolve_virtual(type_rid, token.rid()) else {
                             // The method runs on an object of another kind
                             // (`C.prototype.m.call({})`): its own calls on `this`
-                            // are by name.
+                            // are by name. A rare path, which keeps the `Vec`.
+                            let args = stack.split_off(base);
                             let name = self.module.strings.get(static_method.name).to_string();
                             let mut call = vec![args[0].clone(), Value::Str(name.into())];
                             call.extend(args.into_iter().skip(1));
@@ -2317,13 +2377,38 @@ impl Interp<'_> {
                         };
                         target
                     };
-                    let link = RootLink {
-                        stack: std::ptr::from_mut(stack.as_mut_slice()),
-                        locals: std::ptr::from_mut(locals.as_mut_slice()),
-                        parent,
-                        marks: Default::default(),
+                    // As in the `Call` arm: the caller link covers
+                    // `stack[..base]` only, disjoint from the argument slice,
+                    // because a relocation pass de-duplicates per link and two
+                    // links over overlapping slices would relocate twice.
+                    let native = {
+                        let (below, args) = stack.split_at_mut(base);
+                        let link = RootLink {
+                            stack: std::ptr::from_mut(below),
+                            locals: std::ptr::from_mut(locals.as_mut_slice()),
+                            parent,
+                            marks: Default::default(),
+                        };
+                        self.dispatch_native(target, args, Some(&link))
                     };
-                    let result = match self.dispatch_outcome(target, args, Some(&link)) {
+                    let outcome = match native {
+                        Some(result) => {
+                            stack.truncate(base);
+                            self.outcome_of(result)
+                        }
+                        None => {
+                            let args = stack.split_off(base);
+                            let link = RootLink {
+                                stack: std::ptr::from_mut(stack.as_mut_slice()),
+                                locals: std::ptr::from_mut(locals.as_mut_slice()),
+                                parent,
+                                marks: Default::default(),
+                            };
+                            let result = self.call(target, args, Some(&link));
+                            self.outcome_of(result)
+                        }
+                    };
+                    let result = match outcome {
                         ExecutionOutcome::Complete(value) => value,
                         ExecutionOutcome::Thrown(exception) => {
                             if self.route_exception(&body, stack, pc, next - size, &exception) {

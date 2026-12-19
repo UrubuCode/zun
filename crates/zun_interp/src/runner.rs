@@ -1266,7 +1266,15 @@ impl Interp<'_> {
         args: Vec<Value>,
         parent: Option<&super::RootLink>,
     ) -> ExecutionOutcome {
-        match self.dispatch(method_rid, args, parent) {
+        let result = self.dispatch(method_rid, args, parent);
+        self.outcome_of(result)
+    }
+
+    /// Classify a completed call. `Suspended` is the one result that is not
+    /// self-describing: the frame is parked on `self`, and a missing one is a
+    /// malformed program rather than a suspension.
+    pub(super) fn outcome_of(&mut self, result: Result<Value, RunError>) -> ExecutionOutcome {
+        match result {
             Err(RunError::Suspended) => self
                 .suspended
                 .take()
@@ -1291,6 +1299,31 @@ impl Interp<'_> {
         // A native that re-enters a managed callee passes no link; the real
         // caller is the activation published for that native call.
         let parent = self.caller_link(parent);
+        if let Some(result) = self.dispatch_native(method_rid, &mut args, parent) {
+            return result;
+        }
+        self.call(method_rid, args, parent)
+    }
+
+    /// Offer the call to the JIT hook, with the arguments rooted where they
+    /// already are. `None` means Tier 0 must run the callee: there is no hook,
+    /// the receiver is foreign to it, or it declined.
+    ///
+    /// Separate from [`Self::dispatch`] so an interpreter arm can offer the
+    /// arguments **in place on its operand stack** instead of moving them into a
+    /// `Vec` first. It must be attempted at most once per call: a decline is
+    /// not free, it advances the method's tiering counter
+    /// (`zun_vm::JitHook::try_call`), so a second attempt would compile the
+    /// method a call earlier than Tier 0 alone would.
+    ///
+    /// `parent` is already resolved by the caller; this does not call
+    /// `caller_link` again.
+    pub(super) fn dispatch_native(
+        &mut self,
+        method_rid: u32,
+        args: &mut [Value],
+        parent: Option<&super::RootLink>,
+    ) -> Option<Result<Value, RunError>> {
         let foreign = self.hook.is_some() && self.receiver_is_foreign(method_rid, args.first());
         if let Some(hook) = self.hook.filter(|_| !foreign) {
             // A JIT allocation may collect while the interpreter caller is
@@ -1298,7 +1331,7 @@ impl Interp<'_> {
             // for that interval; the active Cranelift stack map covers the JIT
             // frame itself. A collection there may evacuate, and rewrites them in
             // place.
-            let arguments = std::ptr::from_mut(args.as_mut_slice());
+            let arguments = std::ptr::from_mut(args);
             let link = super::RootLink {
                 stack: arguments,
                 locals: &mut [],
@@ -1344,15 +1377,15 @@ impl Interp<'_> {
                 // A hooked (JIT) method may have unwound a throw out of a bridged
                 // call; route it as a thrown value rather than the result.
                 if let Some(fault) = hook.take_pending_fault() {
-                    return Err(fault);
+                    return Some(Err(fault));
                 }
                 if let Some(exception) = hook.take_pending_exception() {
-                    return Err(RunError::Thrown(exception));
+                    return Some(Err(RunError::Thrown(exception)));
                 }
-                return Ok(result);
+                return Some(Ok(result));
             }
         }
-        self.call(method_rid, args, parent)
+        None
     }
 }
 
