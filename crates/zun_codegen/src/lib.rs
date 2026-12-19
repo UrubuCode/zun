@@ -1961,9 +1961,19 @@ impl Jit {
             .iter()
             .any(|&kind| any_abi::is_gc_reference(kind) || kind == JitKind::Other)
         {
-            let native_roots =
-                any_abi::collect_native_roots(&entry.param_kinds, words, carrier_any)?;
-            (!native_roots.is_empty()).then(|| zun_gc::RootArray::from_objects(native_roots))
+            // The walk fills storage the registry owns and recycles, so a hot
+            // call roots its arguments without allocating: the census of
+            // 2026-12-18 put one allocation per interpreter-to-JIT call here.
+            let mut invalid = None;
+            let roots = zun_gc::RootArray::from_addresses(|out| {
+                invalid =
+                    any_abi::push_native_root_addresses(&entry.param_kinds, words, carrier_any, out)
+                        .err();
+            });
+            if let Some(error) = invalid {
+                return Err(error);
+            }
+            roots
         } else {
             None
         };

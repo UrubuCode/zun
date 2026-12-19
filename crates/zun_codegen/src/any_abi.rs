@@ -126,6 +126,33 @@ pub(crate) fn collect_native_roots(
     carrier_any: bool,
 ) -> Result<Vec<zun_gc::Obj>, crate::JitError> {
     let mut roots = Vec::new();
+    walk_native_roots(kinds, words, carrier_any, &mut |object| roots.push(object))?;
+    Ok(roots)
+}
+
+/// The same walk, writing managed **addresses** into storage the caller owns.
+///
+/// This is what a per-call entry point uses: `RootArray::from_addresses` hands
+/// it recycled storage and the walk fills it, so rooting the arguments of a hot
+/// call allocates nothing. Addresses are what the registry stores anyway.
+pub(crate) fn push_native_root_addresses(
+    kinds: &[JitKind],
+    words: &[u64],
+    carrier_any: bool,
+    out: &mut Vec<usize>,
+) -> Result<(), crate::JitError> {
+    walk_native_roots(kinds, words, carrier_any, &mut |object| {
+        out.push(object.addr() as usize)
+    })
+}
+
+/// Report every managed reference the packed words carry, in order.
+fn walk_native_roots(
+    kinds: &[JitKind],
+    words: &[u64],
+    carrier_any: bool,
+    report: &mut impl FnMut(zun_gc::Obj),
+) -> Result<(), crate::JitError> {
     let mut cursor = 0usize;
     for &kind in kinds {
         let Some(&word) = words.get(cursor) else {
@@ -133,7 +160,7 @@ pub(crate) fn collect_native_roots(
         };
         if is_gc_reference(kind) {
             if word != 0 {
-                roots.push(unsafe { zun_gc::Obj::from_addr(word as *mut u64) });
+                report(unsafe { zun_gc::Obj::from_addr(word as *mut u64) });
             }
         } else if carrier_any && matches!(kind, JitKind::Other) {
             let payload = words.get(cursor + 1).copied().unwrap_or(0);
@@ -141,11 +168,13 @@ pub(crate) fn collect_native_roots(
             if carrier.into_any().is_none() {
                 return Err(crate::JitError::InvalidAnyTag(word));
             }
-            carrier.append_managed_root(&mut roots);
+            if let Some(object) = carrier.managed_root() {
+                report(object);
+            }
         }
         cursor += if carrier_any { abi_word_count(kind) } else { 1 };
     }
-    Ok(roots)
+    Ok(())
 }
 
 /// C-ABI representation of [`zun_core::Any`].
@@ -202,9 +231,14 @@ impl JitAnyAbi {
     /// The tag must be inspected before the payload is interpreted as an
     /// address; integers, strings, and null are not managed object pointers.
     pub fn append_managed_root(self, roots: &mut Vec<zun_gc::Obj>) {
-        if self.is_managed_reference() && self.payload != 0 {
-            roots.push(unsafe { zun_gc::Obj::from_addr(self.payload as *mut u64) });
-        }
+        roots.extend(self.managed_root());
+    }
+
+    /// The managed reference this carrier holds, if it holds one. The form a
+    /// caller that is not collecting into a `Vec` uses.
+    pub fn managed_root(self) -> Option<zun_gc::Obj> {
+        (self.is_managed_reference() && self.payload != 0)
+            .then(|| unsafe { zun_gc::Obj::from_addr(self.payload as *mut u64) })
     }
 
     /// Rewrite an object payload after a moving collection.

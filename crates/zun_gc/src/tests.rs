@@ -1810,6 +1810,46 @@ fn root_arrays_can_unwind_out_of_order() {
 }
 
 #[test]
+fn recycled_root_array_storage_still_roots_and_relocates() {
+    // A dropped `RootArray` hands its storage back to a thread-local spare list
+    // so a hot JIT entry point roots its arguments without allocating. The
+    // hazard is a stale address surviving in recycled storage, which would root
+    // a dead object or hand the collector a freed one, so a recycled array must
+    // report exactly its own objects and nothing else.
+    let mut heap = Heap::new();
+    let first = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+    let second = heap.alloc(1, crate::RuntimeKind::TypedInstance, 0);
+
+    // Fill and drop, out of order, so storage reaches the spare list.
+    let outer = RootArray::from_objects([first, second]);
+    let inner = RootArray::from_objects([first]);
+    drop(outer);
+    drop(inner);
+
+    // The next array takes recycled storage and must report only `second`.
+    let reused = RootArray::from_objects([second]);
+    let mut roots = Vec::new();
+    append_native_roots(&mut roots);
+    assert_eq!(roots, [second], "recycled storage reported a stale address");
+
+    // The address form fills recycled storage the same way.
+    let by_address =
+        RootArray::from_addresses(|out| out.push(second.addr() as usize)).expect("non-empty");
+    roots.clear();
+    append_native_roots(&mut roots);
+    assert_eq!(roots, [second, second], "both arrays hold the same object");
+
+    // An empty fill registers nothing at all.
+    assert!(RootArray::from_addresses(|_| {}).is_none());
+
+    drop(by_address);
+    drop(reused);
+    roots.clear();
+    append_native_roots(&mut roots);
+    assert!(roots.is_empty());
+}
+
+#[test]
 fn stack_map_lookup_matches_the_registered_span() {
     let mut registry = StackMapRegistry::new();
     registry.replace([

@@ -35,6 +35,23 @@ thread_local! {
     /// Owners registered by live [`ExternalRootScope`]s.
     static EXTERNAL_ROOTS: RefCell<Vec<(usize, *mut (), ExternalRootAppend, ExternalRootRewrite)>> =
         const { RefCell::new(Vec::new()) };
+    /// Storage recycled from dropped [`RootArray`]s, so a JIT entry point that
+    /// roots its arguments on every call does not allocate on every call. The
+    /// allocation census of 2026-12-18 put one allocation per call here, at
+    /// `Jit::call_fast`. Always empty: a stashed vector is cleared first, so it
+    /// is never a root.
+    static SPARE_SLOTS: RefCell<Vec<Vec<usize>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Spare storage kept at most. A deep native nesting returns more than this at
+/// once; the excess is freed rather than held for a peak that has passed.
+const MAX_SPARE: usize = 32;
+
+/// Empty storage to register, recycled if any is spare.
+fn take_storage() -> Vec<usize> {
+    SPARE_SLOTS
+        .with(|spare| spare.borrow_mut().pop())
+        .unwrap_or_default()
 }
 
 fn next_root_id() -> usize {
@@ -65,7 +82,26 @@ pub struct RootArray {
 impl RootArray {
     /// Register `len` empty slots.
     pub fn new(len: usize) -> Self {
-        Self::register(vec![0; len])
+        let mut storage = take_storage();
+        storage.resize(len, 0);
+        Self::register(storage)
+    }
+
+    /// Register the addresses `fill` pushes, answering `None` when it pushes
+    /// none — a call with no managed argument registers nothing.
+    ///
+    /// This is [`RootArray::from_objects`] without the intermediate `Vec`: the
+    /// filler writes straight into storage the registry owns, recycled from a
+    /// dropped array when one is spare. `fill` must push managed addresses, not
+    /// arbitrary words; 0 is the empty slot.
+    pub fn from_addresses(fill: impl FnOnce(&mut Vec<usize>)) -> Option<Self> {
+        let mut storage = take_storage();
+        fill(&mut storage);
+        if storage.is_empty() {
+            recycle(storage);
+            return None;
+        }
+        Some(Self::register(storage))
     }
 
     /// Register the given objects, in order.
@@ -76,12 +112,9 @@ impl RootArray {
     /// collection would have to rewrite afterwards is those words and the JIT
     /// frame's own slots, which Cranelift stack maps describe, not this array.
     pub fn from_objects(objects: impl IntoIterator<Item = Obj>) -> Self {
-        Self::register(
-            objects
-                .into_iter()
-                .map(|object| object.addr() as usize)
-                .collect(),
-        )
+        let mut storage = take_storage();
+        storage.extend(objects.into_iter().map(|object| object.addr() as usize));
+        Self::register(storage)
     }
 
     fn register(addresses: Vec<usize>) -> Self {
@@ -132,14 +165,36 @@ impl RootArray {
     }
 }
 
+/// Keep a dropped array's storage for the next one, cleared so it roots
+/// nothing. Bounded, and an over-large block is freed rather than held.
+fn recycle(mut storage: Vec<usize>) {
+    storage.clear();
+    if storage.capacity() == 0 {
+        return;
+    }
+    SPARE_SLOTS.with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if spare.len() < MAX_SPARE {
+            spare.push(storage);
+        }
+    });
+}
+
 impl Drop for RootArray {
     fn drop(&mut self) {
-        ROOT_ARRAYS.with(|arrays| {
+        let storage = ROOT_ARRAYS.with(|arrays| {
             let mut arrays = arrays.borrow_mut();
-            if let Some(index) = arrays.iter().rposition(|(id, _)| *id == self.id) {
-                arrays.remove(index);
-            }
+            arrays
+                .iter()
+                .rposition(|(id, _)| *id == self.id)
+                .map(|index| arrays.remove(index).1)
         });
+        // Outside the `ROOT_ARRAYS` borrow: `recycle` borrows `SPARE_SLOTS`,
+        // and keeping the two borrows disjoint leaves no path where a drop
+        // during a collection's walk of the registry re-enters it.
+        if let Some(storage) = storage {
+            recycle(storage);
+        }
     }
 }
 
