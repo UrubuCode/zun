@@ -29,6 +29,22 @@ zun_codegen = { workspace = true }
 target-lexicon = { workspace = true }
 sha2.workspace = true
 zstd = "0.13"
+# The global allocator for the `zun` binary. This serves the Rust-side `malloc`
+# traffic — front-end `Vec`/`HashMap`, Cranelift, `DynamicObject` maps, strings,
+# frames — not the object heap, which `zun_gc` bump-allocates in its own chunks.
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+# On by default: measured 17-25% off compile time and ~17% off execution of the
+# allocation-heavy benchmarks, at ~10% more peak RSS (see bench/README.md).
+# `--no-default-features` falls back to the system allocator, which is the
+# comparison the numbers in that file were taken against.
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]
+# Counts the Rust-side allocations and prints a census at exit, over the system
+# allocator (it replaces mimalloc when both are on). A measurement switch: the
+# counters are on every allocation, so timings under it mean nothing.
+allocstats = []
 
 [lints]
 workspace = true

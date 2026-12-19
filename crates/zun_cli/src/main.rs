@@ -31,6 +31,115 @@ fn parse_aot_target(value: Option<String>) -> Result<target_lexicon::Triple, Str
     }
 }
 
+/// The global allocator, on by default and removable with
+/// `--no-default-features`. Only the binary installs one, so embedding
+/// `zun_cli` as a library leaves the host's choice alone.
+///
+/// This serves the Rust-side allocation — front-end `Vec`/`HashMap`, Cranelift,
+/// `DynamicObject` maps, strings, frames — and *not* the object heap, which
+/// `zun_gc` bump-allocates in chunks of its own. That is why the purely numeric
+/// benchmarks barely move while the allocation-heavy ones gain ~17%.
+#[cfg(all(feature = "mimalloc", not(feature = "allocstats")))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// Allocation census (`--features allocstats`), to answer one question with
+/// data instead of architecture: how much of the Rust-side `malloc` traffic is
+/// small, short-lived blocks that an arena would remove outright?
+///
+/// It counts rather than times — the counters themselves cost — so a run under
+/// this feature says *where the allocations are*, never how fast anything is.
+#[cfg(feature = "allocstats")]
+mod allocstats {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    /// Upper bound of each size bucket, in bytes; the last bucket is the rest.
+    pub const BUCKETS: [usize; 7] = [32, 64, 128, 256, 1024, 4096, usize::MAX];
+    pub const LABELS: [&str; 7] = [
+        "<=32", "<=64", "<=128", "<=256", "<=1K", "<=4K", ">4K",
+    ];
+
+    pub static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+    pub static FREES: AtomicUsize = AtomicUsize::new(0);
+    pub static REALLOCS: AtomicUsize = AtomicUsize::new(0);
+    pub static BYTES: AtomicUsize = AtomicUsize::new(0);
+    pub static LIVE: AtomicUsize = AtomicUsize::new(0);
+    pub static PEAK: AtomicUsize = AtomicUsize::new(0);
+    pub static HIST: [AtomicUsize; 7] = [
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    ];
+
+    fn record(size: usize) {
+        ALLOCS.fetch_add(1, Relaxed);
+        BYTES.fetch_add(size, Relaxed);
+        let live = LIVE.fetch_add(size, Relaxed) + size;
+        PEAK.fetch_max(live, Relaxed);
+        let bucket = BUCKETS.iter().position(|&b| size <= b).unwrap_or(6);
+        HIST[bucket].fetch_add(1, Relaxed);
+    }
+
+    /// Counts every allocation, then delegates. `System` and not mimalloc, so
+    /// the census describes the program's own behaviour and not an allocator's.
+    #[derive(Debug)]
+    pub struct Counting;
+
+    // SAFETY: every method forwards to `System` with the layout it was given,
+    // unchanged; the counters are plain atomics and allocate nothing.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record(layout.size());
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            FREES.fetch_add(1, Relaxed);
+            LIVE.fetch_sub(layout.size(), Relaxed);
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            REALLOCS.fetch_add(1, Relaxed);
+            record(new_size);
+            LIVE.fetch_sub(layout.size(), Relaxed);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    pub fn report() {
+        let allocs = ALLOCS.load(Relaxed);
+        let bytes = BYTES.load(Relaxed);
+        eprintln!(
+            "[alloc] {allocs} allocs ({} reallocs), {} frees, {:.1} MiB total, {:.1} MiB peak live",
+            REALLOCS.load(Relaxed),
+            FREES.load(Relaxed),
+            bytes as f64 / (1024.0 * 1024.0),
+            PEAK.load(Relaxed) as f64 / (1024.0 * 1024.0),
+        );
+        let mut line = String::from("[alloc] by size:");
+        for (label, count) in LABELS.iter().zip(HIST.iter()) {
+            let count = count.load(Relaxed);
+            let share = if allocs == 0 {
+                0.0
+            } else {
+                count as f64 * 100.0 / allocs as f64
+            };
+            line.push_str(&format!(" {label}={count} ({share:.0}%)"));
+        }
+        eprintln!("{line}");
+    }
+}
+
+#[cfg(feature = "allocstats")]
+#[global_allocator]
+static GLOBAL: allocstats::Counting = allocstats::Counting;
+
 fn main() -> ExitCode {
     // The compiler runs recursive passes (parse/sema/codegen walk nested
     // expressions and the growing prelude), and the OS default main-thread stack
@@ -38,12 +147,15 @@ fn main() -> ExitCode {
     // nucleus prelude grows. Run the real work on a worker thread with a generous
     // stack, the same pattern rustc uses. The size is reserved address space, not
     // committed memory, so a large reserve is cheap.
-    std::thread::Builder::new()
+    let code = std::thread::Builder::new()
         .stack_size(256 * 1024 * 1024)
         .spawn(run)
         .expect("spawn zun worker thread")
         .join()
-        .unwrap_or(ExitCode::FAILURE)
+        .unwrap_or(ExitCode::FAILURE);
+    #[cfg(feature = "allocstats")]
+    allocstats::report();
+    code
 }
 
 fn run() -> ExitCode {

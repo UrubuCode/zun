@@ -226,3 +226,163 @@ Committed numbers, 20,000,000 calls, release, best of 3:
 | `call_t0_floor.ts`, 2026-12-13 | 4,645 ms | 232 ns |
 
 so 317 ns for the call itself.
+
+## mimalloc as the default global allocator (2026-12-18)
+
+`zun_cli` installs `mimalloc` as the `#[global_allocator]` of the `zun` binary,
+through a default-on `mimalloc` feature; `--no-default-features` restores the
+system allocator, which is the baseline every number below is measured against.
+Only the binary installs it, so embedding `zun_cli` as a library leaves the
+host's choice alone.
+
+It serves the **Rust-side** allocation -- front-end `Vec`/`HashMap`, Cranelift,
+`DynamicObject` maps, strings, frames -- and **not** the object heap, which
+`zun_gc` bump-allocates in chunks of its own. That split predicts the shape of
+the table and the table confirms it: the purely numeric loops barely move, the
+allocation-heavy workloads gain ~17%.
+
+Method: two release binaries kept side by side and measured interleaved, best
+of 3, **in both orders**, because this machine drifts and whichever build runs
+second gets a warm file cache. Deltas are mimalloc against the system
+allocator; negative is faster.
+
+| workload | compile A->B | compile B->A | exec A->B | exec B->A |
+|---|---|---|---|---|
+| `compute` | -41.0% | -21.6% | -24.5% | -8.0% |
+| `compute_fn` | -32.1% | -25.6% | -5.3% | -2.8% |
+| `methods` | -33.0% | -17.1% | -23.7% | -17.7% |
+| `dynprops` | -22.6% | -23.8% | -12.6% | -12.7% |
+| `instanceofb` | -26.2% | -22.3% | -7.6% | -7.7% |
+| `gcchurn` | -31.9% | -22.2% | **+9.6%** | -16.9% |
+| `errors` | -14.7% | -17.1% | -15.8% | -17.3% |
+
+Compile time is ~17-25% lower on every workload, in both orders.
+
+**`gcchurn` disagreed with itself across the two passes (+9.6% / -16.9%)**, and
+it is the heaviest row in the file, so it was re-measured alone: 6 alternating
+pairs, swapping which binary goes first each time.
+
+```
+min   sys  9,064.7   mi  7,679.0   -15.3%
+mean  sys 10,331.7   mi  8,859.2   -14.3%
+```
+
+So mimalloc wins there too, and the `+9.6%` was noise: the system-allocator
+runs alone spanned 9,064 - 13,083 ms in that series. **One interleaved pair is
+not enough for `gcchurn`** -- its spread is wider than most wins worth chasing,
+which is the caution in the 2026-12-01 section, met in practice.
+
+### The cost: peak working set
+
+| workload | sys | mi | delta |
+|---|---|---|---|
+| `methods` | 16.0 MB | 17.6 MB | +10.0% |
+| `dynprops` | 16.7 MB | 18.7 MB | +12.0% |
+| `gcchurn` | 44.6 MB | 55.5 MB | **+24.4%** |
+| `errors` | 18.9 MB | 20.6 MB | +9.0% |
+| `zun build methods.ts` | 21.9 MB | 20.5 MB | -6.4% |
+
+mimalloc holds memory in thread-local heaps, so the runtime now retains in two
+layers: its own GC heap and the allocator under it. ~10% on most workloads,
++24% on allocation churn. Compile-time RSS is slightly *lower*.
+
+Equivalence: 60 fixtures from `tests/*/` produce byte-identical output under
+both binaries.
+
+> **Taken under load.** A separate `cargo`/`rustc` build was running on the
+> machine throughout this series. That is the likely source of the wide spread
+> (`gcchurn` under the system allocator alone ranged 9,064 - 13,083 ms) and of
+> the two passes disagreeing on its sign. Interleaving and both-orders keep the
+> *direction* trustworthy -- every workload moves the same way in both orders,
+> and the re-measured `gcchurn` agrees -- but treat the magnitudes as a floor on
+> noise, not as settled figures. Re-measure on an idle machine before quoting
+> any single percentage.
+
+## Allocation census (2026-12-18): where the Rust-side `malloc` traffic is
+
+`cargo build -p zun_cli --release --features allocstats` swaps in a counting
+allocator over the system one and prints a census at exit. It counts, so a run
+under it says *where* allocations are and never how fast anything is. Measured
+on an idle 8-vCPU/50 GB Linux box, because the local machine was loaded.
+
+| workload | allocs | total | peak live | `<=32B` share |
+|---|---|---|---|---|
+| `methods` | 12,191,790 | 541 MiB | 6.3 MiB | 66% |
+| `dynprops` | 8,137,614 | 509 MiB | 6.3 MiB | 50% |
+| `gcchurn` | 36,090,332 | 2,149 MiB | 33.6 MiB | 56% |
+| `errors` | 2,189,935 | 193 MiB | 34.8 MiB | 49% |
+| `zun build methods.ts` | 305,087 | 30 MiB | 11.8 MiB | 70% |
+
+Total against peak live is ~100:1 and two thirds of the blocks are 32 bytes or
+less: this is churn, not working set.
+
+### Which operation pays, by difference
+
+Four probes, 2,000,000 iterations each, differing by one construct:
+
+| probe | allocs | per iteration |
+|---|---|---|
+| empty numeric loop | 69,806 | baseline |
+| + 2M calls to `add3(i)` | 69,840 | **+0.00** |
+| + 2M `new Point(i, i+1)` | 8,190,844 | **+4.06** |
+| + 2M `p.dist()` on top | 12,191,787 | **+2.00** |
+
+**A plain function call costs no allocation at all** -- 34 allocations for two
+million calls -- which is the direct native call of `c4e4df0e` working. What
+costs is `new` (4 per object) and a method call (2 per call), and both numbers
+are flat per operation rather than amortised, so they are per-crossing costs,
+not container growth.
+
+The GC's own object path is not the source: `alloc_with_payload` bump-allocates
+into a nursery chunk and `AddrIndex::insert_bump` writes into a dense slot
+array; neither allocates.
+
+**An earlier revision of this section blamed the JIT-to-interpreter bridge
+(`bridge_call` building a `Vec<Value>` per crossing). That was wrong, and it
+was written here as fact without being traced.** `bridge_call` is never reached
+in `methods.ts`. The real chain, verified by reading the code:
+
+- `new Point(...)` lowers to `NewObj; Dup; args...; CallVirt ctor`
+  (`zun_ilgen/src/expr/data.rs:70`).
+- OSR refuses any loop whose IL range contains `NewObj`/`NewArray`:
+  `region_allocates` (`zun_vm/src/jit_hook.rs:336`) gates `OsrLoop::Rejected`
+  (`jit_hook.rs:542`). The gate was added in `0765a7b2` because OSR made
+  `methods.ts` ~2x *slower*: the native evacuating collection cost more than it
+  saved.
+- So **the `methods.ts` loop never leaves Tier 0**, and the allocations are in
+  the interpreter's own opcode arms plus the interpreter-to-JIT fast entry:
+  the `kinds` `Vec` and `pop_n` of the `NewObj` arm (`zun_interp/src/lib.rs:1953`
+  and `:1979`), the `pop_n` of the `CallVirt` arm (`:2255`), and the roots
+  `Vec<Obj>` in `Jit::call_fast` (`zun_codegen/src/lib.rs:1964`).
+
+That also explains the probe table: `add3`'s loop has no `NewObj`, so it *is*
+compiled, and a `Call` inside compiled code has always been a direct native
+call. The zero was never about the callee being a plain function; it was about
+the *caller's loop* being eligible.
+
+> Still owed: the `ZUN_JIT_TRACE=1` run that would show the decline line
+> directly. The machine could not complete a traced run while this was written.
+
+### What this rules out
+
+An interpreter frame arena, on the `FrameDataAllocator` model, was prototyped
+first -- a thread-local pool handing `ExecutionFrame` its `locals` and `stack`
+buffers and taking them back on drop. It changed the census by **3 allocations
+out of 12,191,399**, because the calls in these workloads do not go through an
+interpreted frame at all. The prototype was reverted. The lesson is the order:
+the census should have come before the design.
+
+The fix these numbers point at is not a faster allocator and not an arena.
+Constructors and methods do not fall off the native path *inside* compiled
+code: `NewObj` lowers to `zun_rt_alloc` whose fast path allocates nothing
+Rust-side, and `CallVirt` is a vtable load plus `call_indirect`, with the
+bridge only on the cold null-slot path. What is left is three things, in this
+order:
+
+1. Make the Tier 0 `NewObj` and `CallVirt` arms stop allocating (drop the
+   `kinds` `Vec`, read the operands in place instead of `pop_n`). Needed
+   whatever happens to tiering, since Tier 0 is the always-correct fallback.
+2. Let `Jit::call_fast` root without building a `Vec<Obj>` per call.
+3. Reconsider the allocating-loop OSR gate. It is a *measured* trade-off from
+   November and the GC has changed since (bump nursery), so lifting it needs
+   its own interleaved A/B, not an argument.
