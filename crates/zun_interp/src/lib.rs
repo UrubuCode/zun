@@ -1950,9 +1950,6 @@ impl Interp<'_> {
                     self.poll_gc(stack, locals, parent);
                     let token = operand_token(&instr.operand);
                     let (field_start, field_count) = self.type_field_range(token)?;
-                    let kinds: Vec<u8> = (0..field_count as u32)
-                        .map(|i| self.field_kind_at(field_start + i))
-                        .collect::<Result<_, _>>()?;
                     // Validate by *peeking*, before `pop_n`. Throwing after the
                     // pop left the operand stack shorter than the handler's
                     // recorded depth, so a `catch` resumed on a short stack and
@@ -1963,28 +1960,39 @@ impl Interp<'_> {
                     let base = stack.len().checked_sub(field_count).ok_or(RunError::BadToken)?;
                     // The message names the value the slot would see, so the
                     // refusal is judged on the unboxed value, not the carrier.
+                    // The field kinds are read one at a time from the metadata
+                    // rather than collected into a `Vec`: this arm runs once per
+                    // `new`, and the census of 2026-12-18 put two of this
+                    // object's four allocations here and at the `pop_n` below.
                     let misfit = zun_gc::with_current_heap(|h| {
-                        stack[base..]
-                            .iter()
-                            .enumerate()
-                            .find(|(i, value)| {
-                                value::slot_fit(kinds[*i], value, h) != value::SlotFit::Fits
-                            })
-                            .map(|(i, value)| (i as u32, value::unboxed_slot_value(value, h)))
-                    });
+                        for i in 0..field_count {
+                            let kind = self.field_kind_at(field_start + i as u32)?;
+                            let value = &stack[base + i];
+                            if value::slot_fit(kind, value, h) != value::SlotFit::Fits {
+                                return Ok(Some((i as u32, value::unboxed_slot_value(value, h))));
+                            }
+                        }
+                        Ok::<_, RunError>(None)
+                    })?;
                     if let Some((offset, value)) = misfit {
                         let message = self.field_slot_message(field_start + offset, &value);
                         throw_native!(self, body, stack, pc, next - size, message);
                     }
-                    let args = pop_n(stack, field_count)?;
+                    // The arguments stay on the operand stack across the
+                    // allocation instead of moving into a `Vec`, so they are
+                    // still reachable from the frame if `alloc` has to take a
+                    // chunk. `stack.truncate` below is the pop, and it must
+                    // happen before the push, not before the allocation.
                     let obj = zun_gc::with_current_heap_mut(|h| {
                         let obj = h.alloc(token.rid(), zun_gc::RuntimeKind::TypedInstance, field_count);
-                        for (i, arg) in args.iter().enumerate() {
-                            let stored = value::store_field(kinds[i], obj, i, arg, h);
+                        for i in 0..field_count {
+                            let kind = self.field_kind_at(field_start + i as u32)?;
+                            let stored = value::store_field(kind, obj, i, &stack[base + i], h);
                             debug_assert!(stored, "every argument fit its slot above");
                         }
-                        obj
-                    });
+                        Ok::<_, RunError>(obj)
+                    })?;
+                    stack.truncate(base);
                     push(stack, Value::Object(obj));
                 }
                 Opcode::LoadField => {

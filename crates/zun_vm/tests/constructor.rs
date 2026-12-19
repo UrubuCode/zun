@@ -130,3 +130,37 @@ fn constructor_runs_hot_in_a_loop() {
     );
     assert_eq!(out, ["2001000"]);
 }
+
+#[test]
+fn a_refused_field_value_leaves_the_operand_stack_at_the_handler_depth() {
+    // The `NewObj` arm validates the field values by *peeking* and pops them
+    // only once the allocation has succeeded. Popping first left the operand
+    // stack shorter than the handler's recorded depth, so a `catch` resumed on
+    // a short stack and the next construction read a stale slot: two refusals
+    // in one program aborted where either alone threw cleanly. Three in a row
+    // followed by a construction that must succeed is the shape that catches
+    // it. An `i32` slot is used because it is the family that refuses rather
+    // than coercing -- a float slot would take `1.5` as `NaN` and test nothing.
+    let out = run_source(
+        r#"class Pair {
+            n: i32;
+            m: number;
+        }
+        function build(v: any): number {
+            let p = new Pair(v, 2);
+            return p.n;
+        }
+        function main() {
+            for (let i = 0; i < 3; i = i + 1) {
+                try {
+                    print(build(1.5));
+                } catch (e) {
+                    print("refused");
+                }
+            }
+            let good = new Pair(10, 20);
+            print(good.n + good.m);
+        }"#,
+    );
+    assert_eq!(out, ["refused", "refused", "refused", "30"]);
+}
