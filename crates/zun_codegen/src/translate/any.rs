@@ -1175,16 +1175,55 @@ impl Translator<'_> {
     pub(crate) fn emit_number_coerce_strict(
         &mut self,
         stack: &mut Vec<Slot>,
+        pc: usize,
     ) -> Result<(), String> {
         let slot = stack.pop().ok_or("numberCoerceStrict operand")?;
-        match self.any_boxed.get(&slot.0).copied() {
-            Some(inner) if inner.1 == JitKind::Num(NumKind::F64) => {
+        if let Some(inner) = self.any_boxed.get(&slot.0).copied() {
+            if inner.1 == JitKind::Num(NumKind::F64) {
                 stack.push(inner);
-                Ok(())
+                return Ok(());
             }
-            _ => Err(
-                "numberCoerceStrict of an operand this region did not box from an f64".into(),
-            ),
         }
+        // The carrier came from somewhere this region cannot see into — a
+        // dynamic property load, most often. Its tag is not known statically,
+        // so the identity above is not available; but a **guard** is, and the
+        // same deopt exit the `unbox.any` string guard uses answers the rest.
+        //
+        // Tag `Float` and the payload is the number, exactly as above. Any
+        // other tag leaves: Tier 0 re-executes this `numberCoerceStrict` and
+        // runs the native, which is what makes the string parse, the `valueOf`
+        // call and the BigInt/Symbol `TypeError` keep working without a
+        // throwing thunk here. The guard is what buys the loop its native
+        // code; before it, one `o.s` read kept a whole loop on Tier 0 (the
+        // `obj_literal` row of `bench/dotnet`, 1,005 ms against .NET's 220 ms).
+        //
+        // The conditions mirror the string guard, and for its reasons: an OSR
+        // exit must exist to deopt into, and no other `any` may sit below on
+        // the operand stack, because the deopt site has to be reconstructible
+        // and an opaque carrier below is not.
+        let guardable = self.osr_exit.is_some() && !stack.iter().any(|s| s.1 == JitKind::Other);
+        if guardable {
+            if let Ok(any) = self.any_of(slot) {
+                let not_float = self.builder.ins().icmp_imm(
+                    IntCC::NotEqual,
+                    any.tag,
+                    zun_core::AnyTag::Float as i64,
+                );
+                // The site is the state BEFORE the pop, so the operand goes
+                // back on top: Tier 0 pops it itself.
+                let mut site = stack.clone();
+                site.push(slot);
+                if self.emit_deopt_exit(not_float, pc, &site).is_ok() {
+                    let value = self
+                        .builder
+                        .ins()
+                        .bitcast(types::F64, MemFlags::new(), any.bits);
+                    stack.push((value, JitKind::Num(NumKind::F64)));
+                    return Ok(());
+                }
+            }
+        }
+        stack.push(slot);
+        Err("numberCoerceStrict of an operand this region did not box from an f64".into())
     }
 }

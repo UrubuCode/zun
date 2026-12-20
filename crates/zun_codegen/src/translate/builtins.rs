@@ -61,7 +61,8 @@ impl Translator<'_> {
             Some(HandLowering::TypedArrayGetAny) => return self.emit_typed_array_get_any(stack),
             Some(HandLowering::NumberToIndex) => return self.emit_number_to_index(stack),
             Some(HandLowering::NumberCoerceStrict) => {
-                return self.emit_number_coerce_strict(stack)
+                let pc = offset_of_index.get(i).copied().unwrap_or_default();
+                return self.emit_number_coerce_strict(stack, pc);
             }
             _ => {}
         }

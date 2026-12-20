@@ -9,10 +9,24 @@
 //! Tier 1 lowers the call as the identity **only** when the operand is a carrier
 //! the region itself produced by `box.any` from a slot of kind exactly
 //! `Num(F64)` — see `zun_codegen::translate::any::emit_number_coerce_strict`.
-//! Every other shape keeps the region on Tier 0, where the native runs, and that
-//! refusal is the soundness argument rather than a missing optimisation: it is
-//! asserted here (`osr_transfers == 0`) and not only inferred from the answer
-//! being right.
+//!
+//! For every other shape the answer is still Tier 0's, and that is the
+//! soundness argument. **How it is reached changed on 2026-12-20**, and the
+//! fixtures below record both halves:
+//!
+//! - In a whole-method translation there is nowhere to deopt to, so the shape
+//!   has no lowering and the method stays interpreted. That is still a refusal.
+//! - In a **loop region** there is an OSR exit, so the lowering guards on
+//!   `AnyTag::Float` and leaves for Tier 0 on any other tag. The loop therefore
+//!   enters native code, the guard fires, and the ping-pong policy
+//!   (`DEOPT_DEMOTION_MIN_DEOPTS`) demotes it after a bounded number of wasted
+//!   round trips. The answer is unchanged; what used to be asserted as
+//!   `osr_transfers == 0` is now asserted as "the guard fired and the waste was
+//!   bounded".
+//!
+//! The guard is what let the `obj_literal` row of `bench/dotnet` reach native
+//! code at all: a dynamic property read produces a carrier whose tag no region
+//! can know statically, and refusing it kept a whole loop on Tier 0.
 //!
 //! Each fixture puts the `+` inside a loop whose bound is a **typed** `number`,
 //! so the back-edge is reached and OSR engages even when the coerced value is the
@@ -86,6 +100,25 @@ fn fast_path(name: &str, src: &str, want: &[&str]) {
     assert_eq!(lines, want, "{name}: unexpected output");
     assert!(transfers > 0, "{name}: the loop never reached native code");
     assert_eq!(deopts, 0, "{name}: the elided coercion must not deopt");
+}
+
+/// The tag guard has no fast path for this operand, so the loop enters native
+/// code, the guard fires, and the ping-pong policy demotes it. The answer is
+/// Tier 0's — `run_both` has already asserted that — and what this pins is that
+/// the waste is bounded rather than a per-iteration round trip.
+fn guarded_then_demoted(name: &str, src: &str, want: &[&str]) {
+    let (lines, transfers, deopts) = run_both(name, src);
+    assert_eq!(lines, want, "{name}: unexpected output");
+    assert!(deopts > 0, "{name}: the tag guard was expected to fire");
+    // The policy demotes at `DEOPT_DEMOTION_MIN_DEOPTS` deopts when they are at
+    // least half the transfers, which is this shape exactly: every entry
+    // deopts. Twice the minimum is slack for the ratio test, not a target.
+    let bound = 2 * zun_vm::DEOPT_DEMOTION_MIN_DEOPTS;
+    assert!(
+        transfers <= bound,
+        "{name}: {transfers} transfers is past the {bound} the ping-pong policy should allow, \
+         so the loop is re-entering instead of being demoted"
+    );
 }
 
 /// The shape has no lowering: the loop stays interpreted, with the same result.
@@ -236,23 +269,23 @@ fn the_loop_counter_shape_coerces_natively() {
 
 #[test]
 fn an_integer_slot_is_refused_rather_than_widened() {
-    refused("i64 local", I64_LOCAL, &["280"]);
+    guarded_then_demoted("i64 local", I64_LOCAL, &["280"]);
 }
 
 #[test]
 fn undefined_is_nan_in_both_tiers() {
-    refused("undefined", UNDEFINED, &["NaN"]);
+    guarded_then_demoted("undefined", UNDEFINED, &["NaN"]);
 }
 
 #[test]
 fn null_is_zero_in_both_tiers() {
-    refused("null", NULL, &["0"]);
+    guarded_then_demoted("null", NULL, &["0"]);
 }
 
 #[test]
 fn booleans_coerce_to_one_and_zero_in_both_tiers() {
-    refused("true", TRUE, &["40"]);
-    refused("false", FALSE, &["0"]);
+    guarded_then_demoted("true", TRUE, &["40"]);
+    guarded_then_demoted("false", FALSE, &["0"]);
 }
 
 #[test]

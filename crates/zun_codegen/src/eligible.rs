@@ -2006,6 +2006,16 @@ fn any_operand_forms_rejections(
                 // `f64` slot is a float register in Tier 1 and need not be in
                 // Tier 0.
                 if shape == Some(HandLowering::NumberCoerceStrict) {
+                    // Where a deopt exit exists — a loop region — the tag does
+                    // not have to be known statically: `emit_number_coerce_strict`
+                    // guards on `AnyTag::Float` and leaves for Tier 0 otherwise,
+                    // which is where the string parse, the `valueOf` call and the
+                    // BigInt/Symbol TypeError live. Whole-method translation has
+                    // nowhere to deopt to, so there the boxed-f64 shape is still
+                    // the only one with a lowering.
+                    if relational_deopt {
+                        continue;
+                    }
                     let boxed_f64 = producer_of(module, instrs, i, 0).is_some_and(|p| {
                         instrs[p].opcode == Opcode::BoxAny
                             && producer_of(module, instrs, p, 0)
