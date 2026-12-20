@@ -2781,3 +2781,34 @@ fn the_nursery_index_answers_across_chunks_and_promotion() {
     let again = heap.alloc(1, crate::RuntimeKind::TypedInstance, 4);
     assert_eq!(heap.field_count(again), Some(4));
 }
+
+#[test]
+fn a_recycled_any_field_map_carries_nothing_from_its_dead_owner() {
+    // The sweep keeps a dead owner's inner `any_fields` map instead of freeing
+    // it, because allocating one per object is the whole `any`-field surcharge
+    // on `new`. The hazard that buys is a stale entry: if the map were reused
+    // without being cleared, the next object at a fresh address would be born
+    // holding the dead one's `Any` in the same slot.
+    let mut heap = Heap::new();
+    let dead = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
+    heap.store_any_field(dead, 0, zun_core::Any::int(111));
+    heap.store_any_field(dead, 1, zun_core::Any::int(222));
+    assert!(heap.load_any_field(dead, 0).is_some());
+
+    // Nothing roots it, so the collection sweeps it and its map is recycled.
+    let no_refs = |_: u32| std::rc::Rc::<[usize]>::from(Vec::new());
+    unsafe { heap.collect(&[], &no_refs) };
+
+    // A new owner takes that storage and must see only what it stores itself.
+    let live = heap.alloc(1, crate::RuntimeKind::TypedInstance, 2);
+    heap.store_any_field(live, 1, zun_core::Any::int(333));
+    assert_eq!(
+        heap.load_any_field(live, 0),
+        None,
+        "slot 0 came back holding the dead owner's value"
+    );
+    assert_eq!(
+        heap.load_any_field(live, 1).and_then(|any| any.as_int()),
+        Some(333)
+    );
+}

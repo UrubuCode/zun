@@ -374,6 +374,18 @@ pub struct Heap {
     /// by `(owner address, field slot)` — the exact analogue of `arrays` — and
     /// is traced, relocated, swept, and write-barriered like array elements.
     any_fields: HashMap<usize, HashMap<usize, zun_core::Any>>,
+    /// Inner maps of dead owners, kept for the next owner that needs one.
+    ///
+    /// Every object with an `any` field gets an entry in `any_fields`, and the
+    /// inner `HashMap` was allocated per object: measured at exactly **one Rust
+    /// allocation per `new`** for a class holding one `any` field (1.06 against
+    /// 0.06 for the same class without it), which is most of what `bench/gcchurn`
+    /// spends. An allocation-churn workload creates and drops these at the same
+    /// rate, so the sweep hands them back here instead of freeing them.
+    ///
+    /// Always empty: a recycled map is cleared before it is stored, so it can
+    /// never carry a dead owner's `Any` into a live one.
+    spare_any_fields: Vec<HashMap<usize, zun_core::Any>>,
     /// Byte storage for the ArrayBuffers whose bytes are NOT inline: resizable
     /// ones (an inline payload cannot grow in place) and fixed ones above
     /// `ARRAY_BUFFER_INLINE_MAX_BYTES`. A small fixed-length buffer is in no table.
@@ -1730,9 +1742,13 @@ impl Heap {
     /// slot); the slot itself is left as a sentinel. An object-tagged payload is
     /// write-barriered like any other old-to-young reference.
     pub fn store_any_field(&mut self, owner: Obj, slot: usize, value: zun_core::Any) {
+        // `or_insert_with` and not `or_default`: a recycled map from a dead
+        // owner costs nothing, and allocating one per object was the whole
+        // `any`-field surcharge on `new`.
+        let spare = &mut self.spare_any_fields;
         self.any_fields
             .entry(owner.addr() as usize)
-            .or_default()
+            .or_insert_with(|| spare.pop().unwrap_or_default())
             .insert(slot, value);
         if let Some(child) = value.as_object() {
             self.write_barrier(owner, child as u64);

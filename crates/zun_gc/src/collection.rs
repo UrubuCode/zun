@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Inner `any_fields` maps kept for reuse. A churning workload needs only a
+/// few live at once; past this the sweep frees them, so a program whose peak
+/// has passed does not hold the memory of it.
+const SPARE_ANY_FIELD_MAPS: usize = 256;
+
 /// Whether `address` falls inside one of the `[start, end)` byte ranges. The
 /// collector uses it to tell nursery storage from tenured storage, which a
 /// record's generation alone does not answer: a non-moving full collection
@@ -564,7 +569,19 @@ impl Heap {
         // `dynamic_objects` and `any_fields` are not kind-specific: an expando
         // bag or a boxed `any` field sits on any receiver, a class instance
         // included, so every dead object must be unhooked from these two.
-        forget!(dynamic_objects, any_fields);
+        forget!(dynamic_objects);
+        // `any_fields` the same, except the dead owner's inner map is kept for
+        // the next owner rather than freed: allocating one per object is the
+        // `any`-field surcharge on `new`, and a churning workload drops them at
+        // the rate it makes them. Cleared here, so it carries nothing live.
+        if !self.any_fields.is_empty() {
+            if let Some(mut fields) = self.any_fields.remove(&address) {
+                if self.spare_any_fields.len() < SPARE_ANY_FIELD_MAPS {
+                    fields.clear();
+                    self.spare_any_fields.push(fields);
+                }
+            }
+        }
         // The other 21 tables are kind-specific, and
         // `verify_runtime_kinds` asserts over the whole conformance corpus that
         // a user class instance and a `PlainObject` are members of none of

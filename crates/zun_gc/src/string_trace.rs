@@ -60,6 +60,9 @@ impl Heap {
             dynamic_objects,
             arrays,
             any_fields,
+            // Recycled storage, cleared before it is stored, so it holds no
+            // `Any` and therefore no string handle. The sweep is what fills it.
+            spare_any_fields: _,
             generator_frames,
             generator_states,
             maps,
