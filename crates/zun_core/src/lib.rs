@@ -19,6 +19,7 @@ mod module_bound_function;
 mod ordered_map;
 mod promise_value;
 mod regexp;
+pub mod float_rem;
 pub mod serde;
 pub mod string_ops;
 mod string_number;

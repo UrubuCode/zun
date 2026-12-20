@@ -197,11 +197,13 @@ pub extern "C" fn zun_jit_math_random() -> f64 {
     zun_natives::js_random()
 }
 pub extern "C" fn zun_jit_math_fmod(left: f64, right: f64) -> f64 {
-    // JS `%` remainder (truncated), matching the Tier 0 `a % b`: C `fmod`
-    // semantics, including `fmod(finite, ±inf) == finite` and NaN for a zero or
-    // infinite divisor. A Cranelift inline (`a - b*trunc(a/b)`) would diverge on
-    // an infinite divisor, so the remainder goes through this libcall.
-    left % right
+    // The same `js_rem` the Tier 0 `RemF64` arm calls, so the tiers cannot
+    // drift: `fmod` semantics, including `fmod(finite, ±inf) == finite` and NaN
+    // for a zero divisor, with an exact fast path for a power-of-two divisor.
+    // A Cranelift inline (`a - b*trunc(a/b)`) is wrong in general, which is why
+    // the lowering still calls out to here; see `zun_core::float_rem` for why
+    // the fast path is exact and for what it measured.
+    zun_core::float_rem::js_rem(left, right)
 }
 pub extern "C" fn zun_jit_number_is_finite(value: f64) -> i32 {
     value.is_finite() as i32

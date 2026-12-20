@@ -1118,7 +1118,11 @@ impl Interp<'_> {
                 Opcode::SubF64 => bin_float(stack, |a, b| a - b)?,
                 Opcode::MulF64 => bin_float(stack, |a, b| a * b)?,
                 Opcode::DivF64 => bin_float(stack, |a, b| a / b)?,
-                Opcode::RemF64 => bin_float(stack, |a, b| a % b)?,
+                // `js_rem` and not `a % b`: the same `zun_core` helper the Tier 1
+                // thunk calls, so the tiers share one semantic. `%` resolves to
+                // `compiler_builtins`' portable software `fmod` in a Rust
+                // binary, which is ~4x the platform's; see that module.
+                Opcode::RemF64 => bin_float(stack, zun_core::float_rem::js_rem)?,
                 // Float math machine ops. Tier 1 lowers each of these to the
                 // matching Cranelift instruction; these are the reference
                 // results that equivalence testing holds it to.
