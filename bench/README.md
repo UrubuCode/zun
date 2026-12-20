@@ -437,3 +437,43 @@ change and this series, and only the A/B above separates the two causes.
 `gcchurn` is now far and away the slowest row, and the census says most of its
 remaining allocations are on the `any` field paths (`n.next = head`, `p.v`),
 which have not been traced.
+
+## The series end to end (2026-12-20), and what `gcchurn` says about it
+
+Seven commits, from the allocation census through the `any`-field side table.
+A/B against the tree as it stood before any of them (`7aa28d85`), both
+binaries built from the same toolchain on an **idle 8-vCPU Linux box**,
+interleaved in both orders, best of four:
+
+| workload | before | after | delta |
+|---|---|---|---|
+| `methods` | 2,080 ms | 167 ms | **-92.0%** |
+| `errors` | 523 ms | 444 ms | -15.1% |
+| `instanceofb` | 151 ms | 132 ms | -12.6% |
+| `dynprops` | 2,021 ms | 1,875 ms | -7.2% |
+| `gcchurn` | 10,690 ms | 10,437 ms | **-2.4%** |
+| `alloc_obj` | 692 ms | 688 ms | -0.6% |
+| `compute_fn` | 227 ms | 225 ms | -0.9% |
+
+Nearly all of `methods` is the OSR gate; the rest of the table is the
+allocation work.
+
+**`gcchurn` is the result worth reading.** Its allocation count fell 22%
+(36,090,332 -> 28,038,464) and its time fell **2.4%**. So the allocations were
+not what it was spending its time on: it is dominated by GC marking and
+collection of 4,000,000 live-then-dead objects, which no amount of `malloc`
+removal touches. Two things follow:
+
+- Removing an allocation is worth doing where allocation is the cost, and the
+  census is how you tell. It was the cost on `methods`; it is not on `gcchurn`.
+- `gcchurn` stays the slowest row in this file by a factor of 60, and the next
+  change for it is in the collector, not the allocator. Its remaining
+  per-iteration allocations (~2.9 on the stores, ~4 per node on the traversal,
+  both on the dynamic-access path through an `any` local) are worth removing
+  for their own sake, but this table says not to expect them to show up here.
+
+Equivalence for the whole series, run on the same box where the full suite fits
+in memory: `cargo test -p zun_vm --no-fail-fast` gives **1,105 passed / 30
+failed**, against **1,098 / 30** on the pre-series tree, and `diff` of the two
+failure lists is empty. The +7 are this series' new tests; the 30 are
+pre-existing on Linux.
