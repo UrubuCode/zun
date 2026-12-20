@@ -477,3 +477,67 @@ in memory: `cargo test -p zun_vm --no-fail-fast` gives **1,105 passed / 30
 failed**, against **1,098 / 30** on the pre-series tree, and `diff` of the two
 failure lists is empty. The +7 are this series' new tests; the 30 are
 pre-existing on Linux.
+
+## Against .NET 10, case by case (2026-12-20)
+
+`bench/dotnet/` holds a matched pair: `suite.ts` and `Program.cs`, twelve
+shapes, same constants, same iteration counts. Both were run on **one idle
+8-vCPU Linux box** with .NET 10.0.405, so the comparison is same-machine.
+
+| case | .NET | Zun before | Zun after | note |
+|---|---|---|---|---|
+| `local` | 79.2 ms | 282 ms | **50 ms** | |
+| `mod_static` | 84.2 | 297 | **50** | |
+| `class_static` | 84.8 | 294 | **50** | |
+| `field` | 85.9 | 287 | **53** | |
+| `two_hops` | 86.6 | 295 | **53** | |
+| `call` | 82.7 | 279 | **49** | |
+| `virtual` | 5.5 | 15 | 16 | .NET likely folds the loop |
+| `array` | 6.1 | 37 | 42 | .NET likely hoists the load |
+| `alloc` | 36.3 | 212 | 195 | |
+| `obj_literal` | 220.5 | 1,268 | 1,005 | Zun's loop stays on Tier 0 |
+| `string` | 7,786.7 | 35 | 35 | not a Zun win; see below |
+| `fib30` | 7.3 | 11 | 11 | |
+
+Three of these rows should not be read as scores:
+
+- **`string` is a .NET artefact, not a Zun win.** It is `s = s + "x"` 200,000
+  times, which is quadratic against immutable strings. A `StringBuilder` would
+  erase the row. Do not quote the 222x.
+- **`virtual` at 5.5 ms and `array` at 6.1 ms are too fast for 3,000,000
+  iterations.** RyuJIT is very likely devirtualising and hoisting the whole
+  loop body. Before treating either as a target, confirm what .NET actually
+  executes; a benchmark the other compiler deletes is not a comparison.
+- **`obj_literal` is the one honest large gap left.** `ZUN_JIT_TRACE=1` says
+  `loop b_literal@0x0019 stays interpreted: numberCoerceStrict of an operand
+  that is not a boxed f64`. It is the only loop in the suite that never reaches
+  Tier 1, and it is the dynamic-property path.
+
+The six rows that moved are one cause, diagnosed by difference and fixed in
+`zun_core::float_rem`: see that module, which records the measurement in full.
+The lesson it carries is the generalisable part -- **six shapes at an identical
+factor were one cost, not six problems**, and the uniformity is what said so.
+
+## Correction: "its cost is GC, not malloc" was allocator-dependent
+
+The section above on the end-to-end series says `gcchurn`'s allocation count
+fell 22% while its time fell 2.4%, and concludes that its cost is GC marking
+rather than `malloc`. **That conclusion holds only under mimalloc**, which is
+the default and which makes an allocation cheap. Measured against the system
+allocator on the same machine, the same 28M allocations cost on the order of
+1.5 s, and mimalloc is 9-22% ahead on every row of this file at HEAD.
+
+So the honest statement is narrower: *with mimalloc installed*, removing an
+allocation from `gcchurn` buys little, because what is left is collection. The
+allocations are not free in general; they are cheap because of a dependency
+this project would like to drop. Any plan to drop it has to re-measure these
+rows against the system allocator, not against the current default.
+
+Two further caveats on every "idle Linux box" number in this file:
+
+- `Arena::reserve` (`crates/zun_gc/src/nursery.rs`) returns `None` off Windows,
+  so `address_barrier_sound` is never true on Linux and those runs used the
+  record-based write barrier, not the dense address index. Windows and Linux
+  figures are therefore not measuring the same barrier.
+- mimalloc costs 10-24% more peak RSS. For a throughput target that is a trade;
+  for a bounded-memory target it is the wrong direction.
