@@ -2955,3 +2955,31 @@ fn the_header_word_round_trips_both_sizes_to_the_limit() {
         assert_eq!(zun_core::header_payload_slots(header), payload);
     }
 }
+
+#[test]
+#[ignore = "timing probe"]
+fn alloc_entry_point_probe() {
+    // Same workload as `alloc_cost_probe_steady`, but through the entry point
+    // compiled code actually calls, so the thread-local lookup, the collection
+    // cadence check and the second (non-inlined) call are included.
+    let batch = 20_000;
+    let batches = 40;
+    let mut best = u128::MAX;
+    for _ in 0..5 {
+        let mut heap = Heap::new();
+        let mut roots: Vec<Obj> = Vec::new();
+        let mut spent = 0u128;
+        let scope = unsafe { crate::HeapScope::enter(&mut heap as *mut _) };
+        for _ in 0..batches {
+            let start = std::time::Instant::now();
+            for _ in 0..batch {
+                std::hint::black_box(unsafe { crate::zun_rt_alloc(1, 2, 0, 0) });
+            }
+            spent += start.elapsed().as_nanos();
+            unsafe { heap.collect_and_compact(&mut roots, &|_| std::rc::Rc::from(vec![])) };
+        }
+        drop(scope);
+        best = best.min(spent);
+    }
+    println!("ENTRY {:.2} ns/object", best as f64 / (batch * batches) as f64);
+}

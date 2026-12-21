@@ -997,3 +997,78 @@ earlier table named, but their sizes have changed:
   Removing them needs the nursery to be walkable so the lists can be rebuilt at
   collection time rather than written per object — which the self-describing
   header now permits.
+
+## `alloc`: the documented cause is wrong, measured (2026-12-21)
+
+`docs/analysis/allocation-and-arenas.md` §6 says: "What costs is the per-object
+bookkeeping itself: every `new` writes an identity hash, builds a `Record`,
+pushes it, inserts into `AddrIndex`, pushes to `nursery_records`, and updates
+the nursery byte count." The header slice above was the first step of removing
+it, and it bought nothing. So the bookkeeping was priced directly.
+
+### Pricing it without breaking the collector
+
+The obvious experiment — delete the writes and measure — is worthless here, and
+spectacularly so: a binary with `nursery_records.push`, the `AddrIndex` insert
+and the identity hash removed from the bump path runs `alloc_probe.ts` in
+**1,532 ms against 663**, 2.3x *slower*. Those structures are what lets the
+collector find young objects, so without them the nursery is never recycled and
+every allocation goes to fresh memory. The same trap caught an earlier probe of
+the free-list check. **An ablation that changes the collector's behaviour prices
+nothing.**
+
+What does work is the opposite: do the writes **twice**, the second copy into
+shadow structures that nothing reads. The collector sees exactly what it saw
+before, and the difference is the marginal cost of one set of writes.
+
+| | min of 13, alternating |
+|---|---|
+| baseline | 663 ms |
+| every bookkeeping write done twice | 712 ms |
+| **marginal cost of one set** | **+7.4%** |
+
+### What this means
+
+**7.4% is the ceiling on the entire documented plan**, and the gap is 7.1x.
+Removing every per-object side-structure write — the walkable nursery, the
+record index in the header, a lazy identity hash, all of it — cannot close it,
+and would buy less than 7.4% in practice because the walk has its own cost.
+
+Where the time actually goes, per object (`alloc_probe.ts` against its matched
+control `alloc_ctl.ts`, 15,000,000 objects):
+
+| | ns/iteration |
+|---|---|
+| `alloc_probe` | 45.0 |
+| `alloc_ctl` (same loop, no object) | 6.3 |
+| **one object** | **38.7** |
+
+.NET allocates the same object in about 4.5 ns (its row is 5.9 ns/iteration
+including the loop). Of Zun's 38.7:
+
+- **~3.3 ns** is the bookkeeping (the 7.4% above).
+- **~14 ns** is the rest of `Heap::alloc` — the bump, the header store, the
+  free-list probe, the counters (`alloc_cost_probe_steady`).
+- **~7 ns** is the entry point around it: the thread-local heap lookup, the
+  collection-cadence check and the second, non-inlined call
+  (`alloc_entry_point_probe` measures 28.7 ns against `Heap::alloc`'s 21.6 on
+  the same box, a 33% surcharge).
+- **the remainder, ~15 ns**, is the `extern "C"` call barrier in the compiled
+  loop and the amortised collection.
+
+No single item dominates. It is four layers of 3–15 ns against .NET's one
+inlined pointer bump.
+
+### What to do instead
+
+The same move that took the element read from 8.5 ns to 1.2: **inline the
+allocation fast path in compiled code.** CoreCLR does exactly this — load the
+allocation pointer, add the size, compare against the limit, store it back,
+write the header, and call the helper only when the bump overflows or a
+collection is due. That removes the call barrier, the thread-local lookup, the
+cadence check and the nested call in one change: the three layers that together
+are most of the 38.7 ns, and the ones no amount of side-structure work touches.
+
+The bookkeeping removal then becomes what it is — a further ~7% on top, worth
+doing after, not before. `docs/analysis/allocation-and-arenas.md` §6 should be
+read with this section beside it.
