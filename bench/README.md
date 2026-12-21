@@ -960,3 +960,40 @@ would have been caught by one more check:
 The rule this adds to the two already in this file: **alternate the binaries
 within every repetition, scale the workload until a timer tick is noise, and
 reproduce on a second machine before writing a percentage down.**
+
+## Current state of the pair (2026-12-21, after the inline element read)
+
+.NET 10 and Zun measured on the **same** 8-vCPU box in the same session, .NET
+best of 3, Zun min of 7. Compare within this table only.
+
+| case | .NET 10 | Zun | reading |
+|---|---|---|---|
+| `local` | 43.1 ms | 44 | parity |
+| `mod_static` | 51.2 | 45 | Zun ahead |
+| `class_static` | 51.1 | 45 | Zun ahead |
+| `field` | 51.3 | 43 | Zun ahead |
+| `two_hops` | 50.3 | 43 | Zun ahead |
+| `obj_literal` | 105.2 | 53 | Zun 2x ahead |
+| `call` | 43.1 | 44 | parity |
+| `fib30` | 6.7 | 8 | parity |
+| `virtual` | 4.2 | 12 | artefact: .NET folds the loop; its real dispatch is 12.1 (measured), so parity |
+| `string` | 3,272.8 | 18 | artefact: quadratic concatenation in C# |
+| **`array`** | **4.3** | **11** | **2.6x — was 6.1x before the inline element read** |
+| **`alloc`** | **17.7** | **126** | **7.1x — the gap** |
+
+Ten of twelve are at parity or ahead. Two remain, and they are the two the
+earlier table named, but their sizes have changed:
+
+- **`array`, 2.6x.** The element read is 1.19 ns and the loop body is 3.7 ns
+  against .NET's 1.4. What is left is not a call or a lookup any more: it is
+  that `number[]` is a `Vec<Any>`, so every read is a 16-byte carrier load, a
+  tag test and an unbox where .NET loads 8 raw bytes, plus the three guards the
+  inline path needs. Closing it means a typed array whose storage is `f64`,
+  which is the structural-storage item, not another lowering.
+- **`alloc`, 7.1x.** Unchanged by the header slice. The remaining per-object
+  work beside the bump is `nursery_records.push`, the `AddrIndex` insert, the
+  identity-hash counter and store, and the `Record` push itself. Each is small;
+  together they are ~10 ns against .NET's pointer bump and one header store.
+  Removing them needs the nursery to be walkable so the lists can be rebuilt at
+  collection time rather than written per object — which the self-describing
+  header now permits.
