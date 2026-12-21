@@ -268,3 +268,67 @@ So this row is backlog item 3 and 4 — a reserved address range, an
 address-indexed mark bitmap, and bookkeeping that lives in the object's own
 header instead of a `Record` beside it — and not a contained fix. It is the
 largest remaining item in this file and the one with a real benchmark attached.
+
+---
+
+## 7. The `any`-field store lowering: written, compiles, and wrong
+
+Attempted 2026-12-21 and **not landed**. The work is in
+`git stash` (`wip: any-field store lowering, compiles but computes the wrong
+answer`); this section is why it is there rather than in a commit.
+
+**What it is.** A field of kind `FIELD_ANY` does not live in the object's slot;
+it lives in the heap's `any_fields` side table. Tier 1 had a lowering for the
+read (`zun_jit_load_any_field`) and none for the write, so one `any` field kept
+every allocating loop of that class on Tier 0 — which is what `bench/gcchurn`
+is. The change adds `zun_jit_store_any_field(owner, slot, tag, payload)`,
+calling the same `Heap::store_any_field` Tier 0's `value::store_field` calls,
+and wires it into both `stfld` and `newobj` (a class with an `any` field was not
+constructible in compiled code at all).
+
+**Four refusals had to be lifted together**, which is worth recording because
+each one hid the next and only the last was visible at the start:
+
+1. `instr_fields_ok` (`eligible.rs:484`, `:504`): `StoreField` and `NewObj`
+   admitted only JIT-representable field kinds.
+2. `any_operand_forms_rejections` (`eligible.rs:~2178`): `StoreField` and
+   `NewObj` are not in `any_aware`, so an `any` *value* reaching them was
+   refused. Lifted per field rather than per opcode — an `any` into a typed
+   field must still be refused.
+3. `refuse_any_operands` (`translate/any.rs:1117`): the translator's mirror of
+   the same rule. It took an `Opcode` and now takes the whole instruction,
+   because the decision needs the field token.
+4. `op_new_obj` (`translate/objects.rs:26`): "newobj with an any field
+   initializer has no lowered form".
+
+**What happens.** All three `bench/gcchurn` loops report `osr-enter`, and the
+answer is wrong: `gcchurn=3999800` against the correct `gcchurn=39998000000`.
+Reduced to five nodes, the list walk sees **one** node instead of five, and the
+value it sees is the head's. So the store appears to succeed and the read finds
+nothing: `next` is never linked.
+
+The same probe on a binary built from these files at `HEAD` answers `seen=5`,
+so this is the change's own bug and not a pre-existing one.
+
+**Where to look next**, in the order I would try:
+
+- The **foreign-layout branch** in the `stfld` arm. When `class_is_known` is
+  false the store takes `emit_foreign_access(FOREIGN_STORE, …)`, which stores
+  *by name*, while `zun_jit_load_any_field` reads the side table by slot. If
+  those are different places for the same field, the symptom is exactly this:
+  a store that writes nowhere the read looks. The first version of the change
+  refused that branch outright (`join.is_some()`), and the trace then said
+  "stfld of an any field on a receiver of unproven layout" for both `gcchurn`
+  loops — so in that benchmark the class is **not** statically known and this
+  branch is the one being taken.
+- The slot index in `op_new_obj`: it uses the initializer's position, matching
+  the typed path's `zun_core::field_offset(i)` and Tier 0's own `store_field`.
+  Verified by reading, not by test.
+- Whether `build` is whole-method compiled in the probe (it is small and called
+  once), which decides whether the bug is in the OSR path or the method path.
+
+**Method note.** The bisect that would have split `newobj` from `stfld` was run
+by copying one file back and building; the build failed (the signature of
+`refuse_any_operands` had changed in another file) and an older binary answered,
+so that result is void. Any retry has to confirm the build succeeded before
+reading the number.
