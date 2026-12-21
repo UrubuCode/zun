@@ -1072,9 +1072,23 @@ pub(crate) fn packs_into(value: &Value, kind: JitKind) -> bool {
         }
         (Value::Int(_, n), JitKind::Num(m)) => *n == m && !matches!(m, NumKind::F64 | NumKind::F32),
         // An `any` packs as its (tag, payload) words. A callable has no `Any`
-        // representation and a string would be interned on every call (the table
-        // is append-only), so neither is marshalled: the call stays on Tier 0.
-        (Value::Function(_) | Value::Str(_), JitKind::Other) => false,
+        // representation, so it is not marshalled and the call stays on Tier 0.
+        //
+        // A string was refused here too, for a reason that expired: "the table
+        // is append-only", from before `d29335e8` (2026-11-29) made the string
+        // handle table collected. `pack_any` interns through the sweep-aware
+        // `Heap::intern_string_for_compiled`, as the compiled string helpers
+        // and `pack_builtin_result` already did, so a string in an `any` slot
+        // marshals like any other value.
+        //
+        // Admitting it the first time broke `scoping-functions-and-calls`:
+        // a method taking a string in an `any` parameter began running
+        // compiled, and a bridged path then built a **bare** interpreter with
+        // no eval host, so `new Function` threw "code generation from strings
+        // disallowed" where Tier 0 evaluated. That was a tier-visible answer
+        // and a bug of its own; `dyn_entry::EvalHostScope` fixes it, and this
+        // relaxation rides on that fix.
+        (Value::Function(_), JitKind::Other) => false,
         (_, JitKind::Other) => true,
         // A `Function` slot is one word: the method rid. That carries exactly an
         // environment-free plain handle. A closure (environment), a bound
@@ -1241,6 +1255,14 @@ pub(crate) fn pack_value(v: &Value, k: JitKind, heap: &mut zun_gc::Heap) -> u64 
 
 /// Pack `value` as the two words of an `any` carrier: its tag and payload.
 pub(crate) fn pack_any(value: &Value, heap: &mut zun_gc::Heap) -> (u64, u64) {
+    // A string goes through the sweep-aware intern, as `pack_builtin_result`
+    // does: a loop handing strings to compiled code must not grow the handle
+    // table without bound. This is what lets `packs_into` admit a string in an
+    // `any` slot at all.
+    if let Value::Str(text) = value {
+        let handle = heap.intern_string_for_compiled(text.clone());
+        return JitAnyAbi::from_any(zun_core::Any::string(handle)).raw_words();
+    }
     let any = value.box_any(heap).unwrap_or_else(zun_core::Any::void);
     JitAnyAbi::from_any(any).raw_words()
 }

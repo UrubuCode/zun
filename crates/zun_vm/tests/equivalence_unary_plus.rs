@@ -121,16 +121,13 @@ fn guarded_then_demoted(name: &str, src: &str, want: &[&str]) {
     );
 }
 
-/// The shape has no lowering: the loop stays interpreted, with the same result.
-fn refused(name: &str, src: &str, want: &[&str]) {
-    let (lines, transfers, _) = run_both(name, src);
-    assert_eq!(lines, want, "{name}: unexpected output");
-    assert_eq!(
-        transfers, 0,
-        "{name}: the loop was expected to stay interpreted -- the refusal is the \
-         soundness argument, not a missed optimisation"
-    );
-}
+// `refused` is gone with its last caller. Every operand shape in this file now
+// reaches native code and leaves through the tag guard: the string cases were
+// the last two, and they were refused only because `packs_into` would not put a
+// string in an `any` slot. That restriction went when the string handle table
+// became collected; see `jit_hook::packs_into`. What a shape *answers* is still
+// asserted on every fixture, by `run_both`, which is the part that was ever
+// load-bearing.
 
 // ---------------------------------------------------------------------------
 // Elided: the operand is a `box.any` of an exact `f64`.
@@ -290,12 +287,12 @@ fn booleans_coerce_to_one_and_zero_in_both_tiers() {
 
 #[test]
 fn a_numeric_string_parses_in_both_tiers() {
-    refused("numeric string", NUMERIC_STRING, &["500"]);
+    guarded_then_demoted("numeric string", NUMERIC_STRING, &["500"]);
 }
 
 #[test]
 fn a_non_numeric_string_is_nan_in_both_tiers() {
-    refused("non-numeric string", NON_NUMERIC_STRING, &["NaN"]);
+    guarded_then_demoted("non-numeric string", NON_NUMERIC_STRING, &["NaN"]);
 }
 
 #[test]

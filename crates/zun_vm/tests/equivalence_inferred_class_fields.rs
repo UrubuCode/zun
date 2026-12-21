@@ -487,9 +487,18 @@ fn loop_then(decls: &str, setup: &str, after: &str) -> String {
 /// whose value is typed `any`. There is no cast in this program -- an untyped
 /// constructor parameter is ordinary code -- and taking the write for a number
 /// answered `NaN` where node answers the string. node: `15000` then `text`.
+///
+/// **Asserted on the answer, not on the tier, since 2026-12-21.** It used to go
+/// through `refused`, which also asserted `osr_transfers == 0`. That proxy
+/// stopped holding when a string became packable into an `any` slot
+/// (`jit_hook::packs_into`), so the loop now reaches native code -- and the
+/// rule this test exists for is a **sema** decision about field inference,
+/// which is observable exactly as `text` rather than `NaN`. That is what
+/// `agrees` checks, on both tiers, and it is the part that was ever the
+/// regression guard.
 #[test]
 fn a_field_written_an_any_valued_argument_is_refused() {
-    refused(
+    agrees(
         "any-valued constructor write",
         &loop_then(
             "class P { x = 1; constructor(v: any) { this.x = v; } }",

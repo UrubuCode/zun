@@ -48,6 +48,49 @@ thread_local! {
     /// parked side tables are reported by that collection itself, so the copy the
     /// parking scope registers for other collectors must stay silent meanwhile.
     static COLLECTING: Cell<usize> = const { Cell::new(0) };
+    /// The [`EvalHost`](super::EvalHost) the run was started with, so a **bare**
+    /// interpreter built mid-run inherits it.
+    ///
+    /// Without this, `bare_interp_with` set `eval_host: None`, and every path
+    /// that reaches a bare interpreter — a bridged builtin, a callee the running
+    /// interpreter cannot answer for — made `eval` and `new Function` throw
+    /// "code generation from strings disallowed" where the same program on Tier
+    /// 0 evaluated. That is a tier-visible difference, which the interp/JIT
+    /// equivalence rule forbids: what a program answers must not depend on which
+    /// tier ran it.
+    static EVAL_HOST: Cell<Option<&'static dyn super::EvalHost>> = const { Cell::new(None) };
+}
+
+/// Publishes the run's eval host for as long as the scope lives, so a bare
+/// interpreter built underneath can answer `new Function` the way the run can.
+/// The previous host is restored on drop.
+pub(crate) struct EvalHostScope {
+    previous: Option<&'static dyn super::EvalHost>,
+}
+
+impl EvalHostScope {
+    /// # Safety
+    /// `host` must outlive the scope. Every caller passes the host of the run
+    /// this scope brackets, and the guard clears it on drop, so no bare
+    /// interpreter can read it after the run's borrow ends.
+    pub(crate) unsafe fn enter(host: Option<&dyn super::EvalHost>) -> Self {
+        let host: Option<&'static dyn super::EvalHost> =
+            host.map(|host| unsafe { std::mem::transmute::<&dyn super::EvalHost, &'static dyn super::EvalHost>(host) });
+        Self {
+            previous: EVAL_HOST.with(|cell| cell.replace(host)),
+        }
+    }
+}
+
+impl Drop for EvalHostScope {
+    fn drop(&mut self) {
+        EVAL_HOST.with(|cell| cell.set(self.previous));
+    }
+}
+
+/// The published eval host, if a run published one.
+pub(crate) fn published_eval_host() -> Option<&'static dyn super::EvalHost> {
+    EVAL_HOST.with(Cell::get)
 }
 
 /// Publishes an interpreter as the one compiled code runs under, for as long as

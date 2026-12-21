@@ -560,6 +560,9 @@ pub(super) fn run_method_with(
 ) -> Result<Value, RunError> {
     let mut heap = zun_gc::Heap::new();
     let _scope = unsafe { zun_gc::HeapScope::enter(&mut heap as *mut _) };
+    // SAFETY: the scope lives for this whole run, which is what `eval_host`
+    // borrows against, and its `Drop` clears the publication.
+    let _eval_scope = unsafe { super::dyn_entry::EvalHostScope::enter(eval_host) };
     let types = zun_types::TypeSystem::from_module(module).map_err(|_| RunError::BadToken)?;
     let mut interp = Interp {
         module,
@@ -748,7 +751,10 @@ pub(crate) fn bare_interp_with<'a>(
         output,
         hook: None,
         loader,
-        eval_host: None,
+        // Inherited from the run rather than `None`: a bare interpreter that
+        // could not answer `new Function` made the result depend on which tier
+        // reached it. See `dyn_entry::EvalHostScope`.
+        eval_host: super::dyn_entry::published_eval_host(),
         eval_cache: std::collections::HashMap::new(),
         global_code: Default::default(),
         types,

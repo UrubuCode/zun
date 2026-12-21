@@ -118,15 +118,22 @@ fn a_set_held_across_an_osr_loop_is_still_a_set_afterwards() {
 
 #[test]
 fn a_repeated_local_kind_refusal_stops_being_re_tested() {
-    // `x` is an `any` slot holding a string, which `packs_into` refuses on
-    // purpose (a string would be interned on every entry). The loop runs far
-    // more back-edges than the skip limit, so if the refusal were still
-    // re-tested the counter would keep climbing; a cached rejection pins it at
-    // exactly the limit. This counts attempts, not time.
-    let src = "function main() { \
-        let x: any = \"s\"; let acc: number = 0; let i: number = 0; \
+    // `x` is an `any` slot holding a **function value**, which `packs_into`
+    // refuses: a callable has no `Any` representation. The loop runs far more
+    // back-edges than the skip limit, so if the refusal were still re-tested
+    // the counter would keep climbing; a cached rejection pins it at exactly
+    // the limit. This counts attempts, not time.
+    //
+    // It used to hold a string, refused because "a string would be interned on
+    // every entry (the table is append-only)". That stopped being a refusal on
+    // 2026-12-21: the handle table is collected and `pack_any` interns through
+    // the sweep-aware entry point, so a string in an `any` slot packs. A
+    // callable is the shape still refused, and this test needs one.
+    let src = "function other() { return 1; } \
+        function main() { \
+        let x: any = other; let acc: number = 0; let i: number = 0; \
         while (i < 100000) { acc = acc + i; i = i + 1; } \
-        print(acc); print(x); }";
+        print(acc); }";
     let module = load(src);
     let jit = zun_codegen::Jit::new(&module).unwrap();
     let hook = zun_vm::JitHook::with_threshold(jit, &module, 2);
