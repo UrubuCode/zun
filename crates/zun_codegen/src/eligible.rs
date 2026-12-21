@@ -1139,6 +1139,48 @@ fn osr_closure_environment_rejection(
     }
 }
 
+/// Whether `handlers` permit an OSR loop region `[start, end)`. The header sits
+/// at `start` (`loop_region` returns the region headed at its `target_pc`), so
+/// the header pc needs no separate argument.
+///
+/// Three conditions, each for its own reason:
+///
+/// - The try range must be **disjoint from** or **wholly enclose** the region.
+///   The exceptional exit needs every pc in the region to have the same
+///   enclosing handlers as the header, because Tier 0 rethrows at the pc of the
+///   back-edge branch that entered native code (`route_exception(…, next - size,
+///   …)` in `zun_interp`), not at the faulting pc. Disjoint gives that
+///   vacuously; enclosing gives it exactly. A handler *contained* in the region
+///   breaks it, which is why `for (…) { try … catch }` stays refused.
+/// - No handler may **start inside** the region: region mode creates blocks only
+///   for in-region leaders and passes no handlers, so a handler entry reached
+///   there would run with an empty operand stack.
+/// - The header may not sit **inside a handler body**: routing does not require
+///   it, but a region in a `finally` copy would carry the in-flight exception on
+///   the operand stack, which the region entry does not model.
+///
+/// This is one function because it has two callers that must agree — the
+/// eligibility gate in `zun_vm::jit_hook` and the translator's
+/// `osr_region_info`. They were separate copies, and had drifted apart in both
+/// directions: the gate alone refused a header inside a handler body, and the
+/// translator alone refused a handler starting inside the region. Neither
+/// mismatch could miscompile, because the gate runs first and translation
+/// failure is a soft refusal, but the comment on each claimed the two were
+/// identical.
+pub fn osr_region_handlers_ok(
+    handlers: &[zun_module::ExceptionHandler],
+    start: usize,
+    end: usize,
+) -> bool {
+    handlers.iter().all(|h| {
+        let (ts, te) = (h.try_start as usize, h.try_end as usize);
+        let (hs, he) = (h.handler_start as usize, h.handler_end as usize);
+        let disjoint = te <= start || ts >= end;
+        let encloses = ts <= start && end <= te;
+        (disjoint || encloses) && !(start..end).contains(&hs) && !(hs..he).contains(&start)
+    })
+}
+
 /// Whether every instruction in the loop region at `target_pc` is JIT-lowerable,
 /// independent of any ineligible dynamic op in the method's head or tail. This
 /// is the gate an OSR entry compiler consumes: a method whose `<main>`-style

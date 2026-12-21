@@ -519,26 +519,11 @@ fn osr_region_info(
     if start_idx >= end_idx {
         return Err("empty OSR region".into());
     }
-    for h in &body.handlers {
-        let (ts, te, hs) = (
-            h.try_start as usize,
-            h.try_end as usize,
-            h.handler_start as usize,
-        );
-        // A handler that **wholly encloses** the region is fine, and that is
-        // the `try { for (…) … } catch` shape. What the exceptional exit needs
-        // is that every pc in the region has the same enclosing handlers as
-        // the header, so the pc the interpreter rethrows at routes the way the
-        // faulting pc would. A handler disjoint from the region satisfies it
-        // vacuously and one containing all of it satisfies it exactly; only a
-        // handler that *overlaps* the region breaks it, and so does a region
-        // sitting inside a handler body, whose `finally`/rethrow state is not
-        // examined here.
-        let encloses = ts <= start && end <= te;
-        let overlaps = ts < end && te > start;
-        if (overlaps && !encloses) || (hs >= start && hs < end) {
-            return Err("OSR loop exit does not support exception handlers in the loop".into());
-        }
+    // The same predicate the eligibility gate in `zun_vm::jit_hook` applies, so
+    // the two cannot drift; see `osr_region_handlers_ok` for why each of its
+    // three conditions is needed.
+    if !crate::osr_region_handlers_ok(&body.handlers, start, end) {
+        return Err("OSR loop exit does not support exception handlers in the loop".into());
     }
     let mut exits: BTreeSet<usize> = BTreeSet::new();
     for i in start_idx..end_idx {

@@ -224,21 +224,29 @@ impl Translator<'_> {
     /// only needs to hand back the block to branch to.
     pub(crate) fn exc_exit_block(&mut self) -> Block {
         // In an OSR region this is the same exit a null dereference takes: the locals are
-        // stored and `OSR_THROW` returned, so the interpreter throws at the loop header.
-        // Throwing at the loop header instead of at the call is unobservable because no
-        // handler of this frame can touch an OSR region. `osr_region_info` (translate/mod.rs)
-        // fails the translation when a handler's try range overlaps the region or its
-        // handler entry lies inside it, which covers a `try`/`finally` inside the body
-        // (calls included: a region whose try holds a call is refused too). A loop inside
-        // a `try`, or inside a handler, is refused earlier: `is_osr_patchpoint_allowed`
-        // (zun_vm jit_hook.rs) rejects a header in a protected range. So the exception
-        // unwinds past this frame's handlers whichever pc it left from.
+        // stored and `OSR_THROW` returned, so the interpreter throws the pending
+        // exception. It throws at the pc of the **back-edge branch that entered native
+        // code** -- `route_exception(…, next - size, …)` in `zun_interp` -- not at the
+        // loop header and not at the faulting pc.
+        //
+        // That imprecision is unobservable only because every pc in the region has the
+        // same enclosing handlers as the header, which is exactly what
+        // `osr_region_handlers_ok` (eligible.rs) guarantees: a handler must be disjoint
+        // from the region or wholly enclose it. So routing at any pc of the region picks
+        // the same handler the faulting pc would.
+        //
+        // A loop wholly inside a `try` therefore *is* admitted (it enclosed the region),
+        // and Tier 0 routes to that handler correctly; region mode passes no handlers of
+        // its own so every throw takes this exit. A handler *contained* in the region
+        // would break the invariant and stays refused -- lifting that needs an exit that
+        // carries the exact throw pc.
         self.null_exit_block()
     }
 
     /// The exceptional exit as reached from a null dereference. In an OSR region it
     /// stores the locals and returns [`crate::OSR_THROW`] so the interpreter, which owns
-    /// the frame, throws the pending exception at the loop header.
+    /// the frame, throws the pending exception at the pc of the back-edge branch that
+    /// entered native code (see [`Self::exc_exit_block`] for why that is sound).
     pub(crate) fn null_exit_block(&mut self) -> Block {
         if let Some(block) = self.exc_exit {
             return block;
@@ -258,8 +266,8 @@ impl Translator<'_> {
         self.builder.switch_to_block(block);
         if let Some(out_ptr) = osr_out_ptr {
             // An OSR region: hand the locals back and return the throw sentinel; the
-            // interpreter picks the pending exception up and throws it from the
-            // loop header (see `JitHook::try_loop_osr`).
+            // interpreter picks the pending exception up and throws it from the pc of
+            // the back-edge branch that entered native code (`JitHook::try_loop_osr`).
             self.store_osr_locals(out_ptr);
             let sentinel = self.builder.ins().iconst(types::I64, crate::OSR_THROW as i64);
             self.builder.ins().return_(&[sentinel]);

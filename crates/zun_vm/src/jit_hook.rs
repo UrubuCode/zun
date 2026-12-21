@@ -581,11 +581,13 @@ impl<'a> JitHook<'a> {
     /// handlers as the header**, so that the pc the interpreter rethrows at
     /// routes the way the faulting pc would. A handler disjoint from the
     /// region gives that vacuously, and one enclosing the whole region gives
-    /// it exactly. The translator checks the identical condition in
-    /// `osr_region_info`, so eligibility and translation agree.
+    /// it exactly.
     ///
-    /// A header inside a handler *body* stays refused: routing does not need
-    /// that rule, but `finally` and rethrow state are not examined here.
+    /// The condition itself lives in [`zun_codegen::osr_region_handlers_ok`],
+    /// which the translator's `osr_region_info` also calls, so eligibility and
+    /// translation cannot disagree. They were two copies and had drifted in
+    /// both directions; the predicate's own comment records what each of its
+    /// three conditions is for.
     fn is_osr_loop_region_allowed(&self, method_rid: u32, header_pc: usize) -> bool {
         if method_rid == 0 {
             return false;
@@ -600,14 +602,7 @@ impl<'a> JitHook<'a> {
         let Ok(body) = zun_module::read_body(&self.module.code, method.body_offset) else {
             return false;
         };
-        body.handlers.iter().all(|handler| {
-            let (ts, te) = (handler.try_start as usize, handler.try_end as usize);
-            let disjoint = te <= start || ts >= end;
-            let encloses = ts <= start && end <= te;
-            (disjoint || encloses)
-                && !(handler.handler_start as usize..handler.handler_end as usize)
-                    .contains(&header_pc)
-        })
+        zun_codegen::osr_region_handlers_ok(&body.handlers, start, end)
     }
 }
 
