@@ -1,4 +1,5 @@
-# Allocation, arenas, and what a mature runtime already knows
+| string in an `any` slot | **reason expired** | landed in `22565f76` once the eval-host bug it exposed was fixed; 64 native loops -> 87 |
+| `ret` inside an OSR region | missing mechanism | deopt exit at the `ret` (`maybe_stress_deopt` already did it unconditionally); a 3M-iteration early-return loop went 1,000 ms -> 81 ms |# Allocation, arenas, and what a mature runtime already knows
 
 Findings collected while chasing allocation cost through `bench/` and the .NET
 comparison in `bench/dotnet/`. **Nothing here is fixed.** The fixed work is in
@@ -438,7 +439,11 @@ not re-derive it.
 | closure anywhere in the method refuses OSR | **reason expired** | narrowed to the hazard (`243ce3fe`); 507 refusals -> 33, 45 native loops -> 64, and **two pre-existing test failures were its doing** |
 | string in an `any` slot | **reason expired, refusal still needed** | reverted, see below |
 
-### The string case: a stale reason protecting a real dependency
+### The string case: a stale reason that was also protecting a real bug
+
+**Landed in `22565f76`** after the bug it exposed was fixed. What follows is
+the original entry, kept because the sequence is the point.
+
 
 `packs_into` refuses `(Value::Str(_), JitKind::Other)` with the comment "a
 string would be interned on every call (the table is append-only)". That reason

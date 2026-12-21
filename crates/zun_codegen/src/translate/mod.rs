@@ -508,8 +508,14 @@ fn osr_region_info(
         let instr = &instrs[i];
         let next = offset_of_index[i] + instr.encoded_len();
         match instr.opcode {
-            Opcode::Ret | Opcode::Throw => {
-                return Err("OSR loop exit does not support ret/throw in the loop".into());
+            // A `ret` leaves the region through its deopt exit (see the `Ret`
+            // arm in `build`), so it contributes no fall-through exit target
+            // and no longer refuses the region. A `throw` still does: it has no
+            // deopt form here, and routing it would have to agree with the
+            // handler search Tier 0 performs.
+            Opcode::Ret => {}
+            Opcode::Throw => {
+                return Err("OSR loop exit does not support throw in the loop".into());
             }
             Opcode::Branch | Opcode::BranchTrue | Opcode::BranchFalse => {
                 if let Operand::Branch(disp) = instr.operand {
@@ -1014,6 +1020,33 @@ impl Translator<'_> {
                     self.builder.ins().brif(cond, ft, &ft_args, target, &args);
                 }
                 Opcode::Ret => {
+                    // Inside an OSR region a `ret` leaves through the deopt
+                    // exit rather than returning natively: the entry was
+                    // reached mid-method, so the native frame's return contract
+                    // is the *loop's*, not the method's, and Tier 0 owns the
+                    // method's return. The exit hands back the interpreter
+                    // state at this pc and Tier 0 re-executes the `ret`, which
+                    // is the same mechanism `maybe_stress_deopt` uses and the
+                    // reason the region analysis no longer refuses `ret`.
+                    if self.osr_exit.is_some() {
+                        let here = offset_of_index[i];
+                        let cond = self.builder.ins().iconst(types::I32, 1);
+                        // The site is the state before the `ret` pops, so the
+                        // operand stays on the reconstructed stack: Tier 0 pops
+                        // it itself, exactly as the arm below would have.
+                        self.emit_deopt_exit(cond, here, &stack)?;
+                        // The condition is the constant 1, so the block
+                        // `emit_deopt_exit` leaves current is unreachable. It is
+                        // still a block and Cranelift requires it terminated, so
+                        // trap: without this the verifier rejected the function
+                        // with "invalid block reference", because the next
+                        // instruction's block bookkeeping found an unterminated
+                        // predecessor it had not created.
+                        self.builder
+                            .ins()
+                            .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+                        continue;
+                    }
                     if let Some((v, kind)) = stack.pop() {
                         if self.method_returns_value && self.method_return_kind != JitKind::Other {
                             require_reference_agreement(kind, self.method_return_kind, "ret")?;
