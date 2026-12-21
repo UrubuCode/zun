@@ -332,3 +332,65 @@ by copying one file back and building; the build failed (the signature of
 `refuse_any_operands` had changed in another file) and an older binary answered,
 so that result is void. Any retry has to confirm the build succeeded before
 reading the number.
+
+---
+
+## 8. `any`-field store: landed, with one regression nobody has explained
+
+Section 7 above described this change as written-and-wrong. It is now landed
+(`1af90cc8`) and correct; what follows replaces that section's open questions.
+
+**The bug was the payload word, not the foreign path.** `AnyVal` splits a
+carrier into `bits | obj`, and for a managed reference the address is in `obj`;
+`join_payload` rebuilds the single word a boundary wants. The first version
+passed `any.bits`, so every object stored into an `any` field became an
+object-tagged carrier with a null payload: `gcchurn` answered 3,999,800 against
+39,998,000,000, and a five-node list walked one node. The foreign-layout branch
+— the leading hypothesis in section 7 — was never the problem; `pack_bridge_args`
+already carries an `any` as its two words.
+
+Two further mistakes, both caught by the suites rather than by reading:
+
+- `require_reference_agreement` rejected a typed value into an `any` field
+  before the lowering was reached. The store has to box what it is given, since
+  `o.f = 1` and `o.f = other` push a number or a reference, not a carrier.
+- `refuse_any_operands` returned early for the whole `newobj`, dispensing with
+  the check for every initializer, so an `any` for a *typed* field passed the
+  gate and failed later inside the translator.
+
+**Why the relaxation is gated on `in_loop_region`.** A method that reaches an
+`any` field can still meet a different unlowered shape further on — a numeric
+array store of an `any` is the one `equivalence_builtin_bridge` exposed — and
+in a whole-method translation eligibility saying yes while the translator says
+no is a hard compile failure. In a loop region the same disagreement only keeps
+the loop interpreted. **That asymmetry is a general fact about this codebase
+and worth reusing**: a relaxation is cheap to try in a loop region and
+expensive to try for a method.
+
+### The open item: `bench/alloc_obj` is 11% slower
+
+1,026 ms before, 1,138 ms after, reproducible in both measurement orders on an
+idle box. What is known:
+
+- Its class `P { x: number; y: number }` has **no** `any` field, so none of the
+  new code paths should be reached for it.
+- `ZUN_JIT_TRACE=1` output is identical to the baseline's: the same loop
+  `osr-enter`s and nothing is declined in either build.
+- `bench/alloc_none` — the same arithmetic without the allocation — is 3 ms in
+  both, and `compute_fn` is 217 ms in both, so it is not the loop or the
+  arithmetic.
+- A hello-world run is 47 ms in both, so it is not process start-up and not
+  extra JIT compilation at load.
+- The output is byte-identical, as are all 324 conformance fixtures.
+
+So the cost is in the allocating path of a class the change should not touch,
+and it is not translation time. Unexamined leads, in order: whether
+`op_new_obj`'s per-field `field_is_any` lookup changed the emitted store
+sequence for a typed field after all (read as identical, not verified against
+the disassembly); whether the extra imported symbol perturbs the JIT module's
+layout; and whether the measurement is sensitive to the heap's state in a way
+`alloc_none` is not.
+
+It landed because the same series is -2.3 s on `gcchurn` against +0.11 s here,
+but an unexplained regression in the allocation path is exactly the kind of
+thing that is cheap to find now and expensive later.
