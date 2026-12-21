@@ -1997,6 +1997,36 @@ fn any_operand_forms_rejections(
                 ) {
                     continue;
                 }
+                // `looseEquals` has an inline form for exactly one shape: an
+                // operand compared against a literal `null` or `undefined`,
+                // which `emit_loose_equals_nullish` answers with two tag tests.
+                // Every other operand pair needs the interpreter bridge, and
+                // this builtin has no bridged lowering, so admitting it
+                // unconditionally made whole-method translation fail with "a
+                // builtin without a specialised lowering needs the interpreter
+                // bridge" (caught by `equivalence_optional_chain`). The shape
+                // is checked here, as the `numberCoerceStrict` arm checks its
+                // own, so eligibility and the translator agree.
+                if shape == Some(HandLowering::LooseEquals) {
+                    let literal_nullish = |operand: usize| {
+                        producer_of(module, instrs, i, operand).is_some_and(|p| {
+                            let producer = &instrs[p];
+                            matches!(producer.opcode, Opcode::ConstUndef)
+                                || (producer.opcode == Opcode::ConstNull
+                                    && zun_il::NullKind::from_imm(match producer.operand {
+                                        Operand::Imm32(imm) => imm,
+                                        _ => -1,
+                                    }) == Some(zun_il::NullKind::Any))
+                        })
+                    };
+                    if literal_nullish(0) || literal_nullish(1) {
+                        continue;
+                    }
+                    out.push(format!(
+                        "looseEquals of two operands, neither a literal null or undefined at {here:#06x}"
+                    ));
+                    continue;
+                }
                 // `numberCoerceStrict` is lowered as the identity it is on one
                 // shape only: a `box.any` of a value this region produces as an
                 // exact `f64`, which is what `translate::any::op_box_any` records
@@ -2067,6 +2097,20 @@ fn any_operand_forms_rejections(
                                 | Opcode::CmpEq
                                 | Opcode::CmpNe
                                 | Opcode::BoxAny
+                        ) || (
+                            // `x != y` desugars to `call.builtin looseEquals;
+                            // const.false; cmp.eq`, so the instruction right
+                            // after the call pushes the constant and the real
+                            // consumer is the compare behind it. Admitted only
+                            // in exactly that sequence: allowing `ConstFalse`
+                            // and `ConstTrue` as consumers in general let
+                            // through results whose true consumer is not fine,
+                            // and `equivalence_builtin_bridge` caught it as
+                            // "ret: an any value meets a typed return".
+                            matches!(next.opcode, Opcode::ConstFalse | Opcode::ConstTrue)
+                                && instrs.get(i + 2).is_some_and(|after| {
+                                    matches!(after.opcode, Opcode::CmpEq | Opcode::CmpNe)
+                                })
                         )
                     });
                     if !consumer_ok && !assigned_then_dropped {

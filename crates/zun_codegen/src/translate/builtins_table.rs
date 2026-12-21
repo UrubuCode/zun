@@ -1024,6 +1024,7 @@ declare_hand_lowerings! {
     "arrayIteratorDone" => ArrayIteratorDone,
     "arrayIteratorNext" => ArrayIteratorNext,
     "numberCoerceStrict" => NumberCoerceStrict,
+    "looseEquals" => LooseEquals,
 }
 
 /// The lowering shape of the builtin a `CallBuiltin` names, or `None` when it has

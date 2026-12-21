@@ -64,6 +64,20 @@ impl Translator<'_> {
                 let pc = offset_of_index.get(i).copied().unwrap_or_default();
                 return self.emit_number_coerce_strict(stack, pc);
             }
+            Some(HandLowering::LooseEquals) => {
+                // Only the comparison against a literal `null` / `undefined`
+                // has an inline form; every other `looseEquals` keeps the
+                // bridged call, so the operands go back on failure.
+                if stack.len() >= 2 {
+                    let b = stack[stack.len() - 1];
+                    let a = stack[stack.len() - 2];
+                    if let Some(result) = self.emit_loose_equals_nullish(a, b) {
+                        stack.truncate(stack.len() - 2);
+                        stack.push((result, JitKind::Bool));
+                        return Ok(());
+                    }
+                }
+            }
             _ => {}
         }
         if shape == Some(HandLowering::MapGet) {

@@ -777,6 +777,53 @@ impl Translator<'_> {
         Ok(self.builder.ins().uextend(types::I32, result))
     }
 
+    /// `x == null` and `x != null`, the one loose comparison with a closed form.
+    ///
+    /// Sema turns `==`/`!=` into a `looseEquals` builtin call whenever the two
+    /// static types are not the same primitive, which includes every comparison
+    /// against the `null` literal — so `while (p != null)` on a list walk became
+    /// a host call per iteration, or, because `!=` wraps the call in
+    /// `const.false; cmp.eq`, kept the whole loop on Tier 0.
+    ///
+    /// Against a literal `null` or `undefined` the answer does not need the
+    /// general algorithm: ECMAScript's loose equality says `x == null` is true
+    /// exactly when `x` is `null` or `undefined`, for every other operand type.
+    /// That is two tag compares. `compare_any` already emits one of them for the
+    /// strict form; the loose one differs only in accepting both tags.
+    ///
+    /// `None` when the shape is not this one, so the caller falls through to the
+    /// ordinary bridged call.
+    pub(crate) fn emit_loose_equals_nullish(&mut self, a: Slot, b: Slot) -> Option<Value> {
+        // One side must be a literal nullish constant this region pushed, the
+        // other an `any` carrier whose tag can be read.
+        let nullish = |this: &Self, slot: Slot| {
+            matches!(
+                this.any_consts.get(&slot.0),
+                Some(AnyConst::Null | AnyConst::Undef)
+            )
+        };
+        let any_slot = match (a.1 == JitKind::Other, b.1 == JitKind::Other) {
+            (true, _) if nullish(self, b) => a,
+            (_, true) if nullish(self, a) => b,
+            _ => return None,
+        };
+        // Both constants mean the same test, so which literal was written does
+        // not matter: `x == null` and `x == undefined` are the same predicate.
+        let any = self.any_of(any_slot).ok()?;
+        let is_null =
+            self.builder
+                .ins()
+                .icmp_imm(IntCC::Equal, any.tag, zun_core::AnyTag::Null as i64);
+        let is_void =
+            self.builder
+                .ins()
+                .icmp_imm(IntCC::Equal, any.tag, zun_core::AnyTag::Void as i64);
+        let nullish = self.builder.ins().bor(is_null, is_void);
+        // `icmp` answers `I8`; a boolean slot is wider, so extend before it is
+        // stored or compared (the project's Cranelift rule 4).
+        Some(self.builder.ins().uextend(types::I32, nullish))
+    }
+
     /// `ldelem` into an `any`: the helper writes a carrier, which is read back
     /// right after the call (the helper does not allocate or collect).
     pub(crate) fn emit_array_load_any(
