@@ -164,7 +164,7 @@ session's history is the argument for that.
    Windows.** `Arena::reserve` returns `None` outside Windows
    (`zun_gc/src/nursery.rs:73-76`), so `address_barrier_sound` is never true on
    Linux and **every Linux measurement in `bench/README.md` used the
-   record-based barrier, not the dense index**. A reserved range gives the
+   record-based barrier, not the dense index**. CORRECTED 2026-12-21: the second half of that sentence is false -- `register_chunk` and `insert_bump` are called for boxed chunks too and are gated only on `ZUN_GC_NO_DENSE_INDEX`, so the dense index is active on Linux. What a missing reserved range really costs there is the address barrier: `address_barrier_sound` is never true, so every reference store goes through `write_barrier_by_record` (measured at ~6 ns more per store, which hits `gcchurn` and linked structures, not the `alloc` row). A reserved range gives the
    dense index everywhere, an address-indexed mark bitmap instead of a hash
    probe per tenured edge, and in-place forwarding instead of `RelocationMap`.
 4. **Variable-size payloads into the GC heap**: `any` as an inline 16-byte
