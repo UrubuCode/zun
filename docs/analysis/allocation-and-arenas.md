@@ -394,3 +394,31 @@ layout; and whether the measurement is sensitive to the heap's state in a way
 It landed because the same series is -2.3 s on `gcchurn` against +0.11 s here,
 but an unexplained regression in the allocation path is exactly the kind of
 thing that is cheap to find now and expensive later.
+
+### Correction: the `alloc_obj` regression is ~3%, not 11%
+
+Re-measured on a healthy machine, eight alternating pairs, minimum of eight:
+
+    alloc_obj   base 660 ms   new 679 ms   +2.9%
+    gcchurn     base 8,424    new 7,051    -16.3%
+
+The 11% above came from a box whose baseline for the same benchmark was
+1,026 ms against this one's 660 — about 55% slower overall, where a ratio is
+not trustworthy. **Both figures were taken with interleaving and in both
+orders, which is why this took a second machine to catch: interleaving removes
+ordering bias, not a machine that is uniformly degraded.** Any ratio from a run
+whose absolute numbers are far off the usual should be re-taken before it is
+written down, and this file had it written down twice.
+
+A per-hunk bisect on the healthy machine puts the residual where it should be —
+spread across the eligibility and translator changes, which only cost
+translation time:
+
+    all four hunks reverted (baseline)   667 ms
+    plus eligible.rs                     678
+    plus any.rs and mod.rs               690
+    minus the newobj hunk                691
+
+So the remaining ~3% is the cost of eligibility and the translator doing more
+work per instruction, paid once per compile. It is not in the generated code,
+which is what the original 11% implied and what made it alarming.
