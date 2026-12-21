@@ -2876,3 +2876,15 @@ fn the_dense_cache_survives_a_moving_collection() {
     assert_eq!(heap.array_get(moved, 7).and_then(|v| v.as_float()), Some(7.0));
     assert_eq!(heap.array_len(moved), Some(32));
 }
+
+#[test]
+fn a_null_receiver_reads_as_no_element_rather_than_crashing() {
+    // `array_get` is reachable from a JIT thunk whose receiver is a null array
+    // reference. Before the dense-prefix cache the address was only a key that
+    // missed in `arrays`; the cache reads the object header, so the null test in
+    // `dense_prefix` is what keeps that call a miss instead of a crash.
+    let heap = Heap::new();
+    let null = unsafe { Obj::from_addr(std::ptr::null_mut()) };
+    assert_eq!(heap.array_get(null, 0), None);
+    assert_eq!(heap.array_get(null, 7), None);
+}

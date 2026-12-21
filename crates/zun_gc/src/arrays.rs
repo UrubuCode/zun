@@ -30,9 +30,15 @@ impl Heap {
 
     /// The cached dense prefix of `object`, or `None` when it is not an array.
     /// `(length, first element)`; the pointer is null when the length is 0.
+    ///
+    /// The null test is load-bearing, not defensive: `array_get` is reachable
+    /// from a JIT thunk with a null receiver (a nullable array reference that
+    /// holds nothing), and before this cache existed that address was only ever
+    /// a key looked up in `arrays`, which simply missed. Reading the header of
+    /// address 0 instead would be a crash.
     #[inline]
     fn dense_prefix(object: Obj) -> Option<(usize, *const zun_core::Any)> {
-        if object.type_rid() != ARRAY_ID {
+        if object.addr().is_null() || object.type_rid() != ARRAY_ID {
             return None;
         }
         let addr = object.addr();
