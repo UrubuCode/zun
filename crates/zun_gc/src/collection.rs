@@ -392,9 +392,9 @@ impl Heap {
                 let new = self.alloc_old_slots(slots);
                 unsafe { std::ptr::copy_nonoverlapping(old, new, slots) };
                 relocation.insert_addresses(old as usize, new as usize);
+                self.promote_record(idx);
                 let record = &mut self.records[idx];
                 record.addr = new;
-                record.generation = records::Generation::Old;
                 record.marked = false;
                 self.addr_index.remove(old as usize);
                 self.addr_index.insert(new as usize, idx);
@@ -443,9 +443,8 @@ impl Heap {
                     continue;
                 }
                 if r.marked {
-                    let r = &mut self.records[idx];
-                    r.marked = false;
-                    r.generation = records::Generation::Old;
+                    self.promote_record(idx);
+                    self.records[idx].marked = false;
                     kept.push(idx);
                 } else {
                     freed += 1;
@@ -471,9 +470,7 @@ impl Heap {
                     // here a young collection skips these records and relies on
                     // the remembered set for old-to-young writes.
                     r.marked = false;
-                    if r.generation == records::Generation::Young {
-                        r.generation = records::Generation::Old;
-                    }
+                    self.promote_record(idx);
                 }
             }
             let records = &self.records;
@@ -543,8 +540,11 @@ impl Heap {
         released_dead: &mut Vec<usize>,
     ) {
         let r = &mut self.records[idx];
+        let was = r.generation;
         r.alive = false;
         r.marked = false;
+        self.note_record_died(was);
+        let r = &mut self.records[idx];
         let addr = r.addr;
         let address = addr as usize;
         // Read the header before the payload branch below can zero it: the

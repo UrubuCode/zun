@@ -2983,3 +2983,49 @@ fn alloc_entry_point_probe() {
     }
     println!("ENTRY {:.2} ns/object", best as f64 / (batch * batches) as f64);
 }
+
+#[test]
+fn the_generation_counters_track_every_birth_promotion_and_death() {
+    // Exercises all five sites that change `alive` or `generation`: allocation,
+    // the reuse of a dead record's slot, the sweep, and promotion by both the
+    // evacuating and the non-moving collection.
+    let mut heap = Heap::new();
+    let check = |heap: &Heap, what: &str| {
+        assert_eq!(heap.verify_generation_counts(), None, "{what}");
+    };
+    check(&heap, "an empty heap");
+
+    let mut kept: Vec<Obj> = (0..8)
+        .map(|i| heap.alloc(1, zun_core::RuntimeKind::TypedInstance, i))
+        .collect();
+    for _ in 0..24 {
+        heap.alloc(2, zun_core::RuntimeKind::TypedInstance, 1);
+    }
+    assert_eq!(heap.generation_counts(), (32, 0));
+    check(&heap, "after allocating");
+
+    // A non-moving collection: the survivors are promoted in place, the rest
+    // swept.
+    unsafe { heap.collect(&kept, &|_| std::rc::Rc::from(Vec::new())) };
+    assert_eq!(heap.generation_counts(), (0, 8));
+    check(&heap, "after a non-moving collection");
+
+    // Fresh young objects over the swept slots, which takes the record-reuse
+    // path rather than a fresh record.
+    for _ in 0..16 {
+        heap.alloc(3, zun_core::RuntimeKind::TypedInstance, 1);
+    }
+    check(&heap, "after reusing swept records");
+
+    // A moving collection: survivors are promoted as they are copied.
+    unsafe { heap.collect_and_compact(&mut kept, &|_| std::rc::Rc::from(vec![])) };
+    check(&heap, "after a moving collection");
+    let (young, old) = heap.generation_counts();
+    assert_eq!(young + old, 8, "only the eight rooted objects survive");
+
+    // And once more, so a promoted record that is promoted again is not
+    // double-counted.
+    unsafe { heap.collect_and_compact(&mut kept, &|_| std::rc::Rc::from(vec![])) };
+    check(&heap, "after promoting an already-old record");
+    assert_eq!(heap.generation_counts(), (0, 8));
+}

@@ -40,6 +40,9 @@ impl Heap {
             remembered_set: _,
             last_remembered: _,
             nursery_records: _,
+            // Generation counters: plain numbers, no handles.
+            young_live: _,
+            old_live: _,
             nursery_pinned: _,
             young_outside_nursery: _,
             verify_barriers: _,

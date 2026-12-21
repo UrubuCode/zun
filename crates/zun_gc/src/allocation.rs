@@ -160,6 +160,7 @@ impl Heap {
                 self.records.len() - 1
             }
         };
+        self.note_record_born();
         self.addr_index
             .insert_bump(self.nursery_active, slot, base as usize, idx);
         self.nursery_records.push(idx);
@@ -198,6 +199,8 @@ impl Heap {
         record.alive = true;
         record.marked = false;
         record.generation = Generation::Young;
+        // The record was dead, so it counted in neither generation.
+        self.note_record_born();
         self.addr_index.insert(addr as usize, idx);
         self.nursery_records.push(idx);
         self.nursery_bytes = self.nursery_bytes.saturating_add(

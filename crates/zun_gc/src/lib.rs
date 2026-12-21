@@ -483,6 +483,19 @@ pub struct Heap {
     /// storage: every young record, plus old ones a non-moving collection
     /// promoted in place. A young collection visits these and nothing else.
     nursery_records: Vec<usize>,
+    /// Live records by generation, maintained at the few sites that change
+    /// `Record::alive` or `Record::generation`.
+    ///
+    /// [`Heap::generation_counts`] used to fold over the whole of `records`,
+    /// and it runs **twice per collection** -- once in
+    /// [`Heap::next_collection`] and once in `note_collection_outcome` -- so
+    /// the cadence that decides when to collect was itself O(records) per
+    /// collection. With a collection every few hundred allocations that is
+    /// several record visits per object allocated, and it grows with the heap.
+    /// [`Heap::verify_generation_counts`] is the backstop: it compares these
+    /// against the fold they replaced.
+    young_live: usize,
+    old_live: usize,
     /// A non-moving collection ran since the nursery was last released, so old
     /// objects or free-list slots may sit in nursery storage and an evacuation
     /// cannot assume only young objects move.
@@ -1721,6 +1734,12 @@ impl Heap {
 
     /// Return the number of live objects in each generation.
     pub fn generation_counts(&self) -> (usize, usize) {
+        (self.young_live, self.old_live)
+    }
+
+    /// The fold [`Heap::generation_counts`] replaced: the authoritative answer,
+    /// at O(records). Only the backstop and its tests call it.
+    fn generation_counts_scan(&self) -> (usize, usize) {
         self.records
             .iter()
             .filter(|record| record.alive)
@@ -1728,6 +1747,41 @@ impl Heap {
                 records::Generation::Young => (young + 1, old),
                 records::Generation::Old => (young, old + 1),
             })
+    }
+
+    /// `(maintained, scanned)` when the two disagree, so a site that forgets to
+    /// adjust a counter fails a test instead of skewing the collection cadence
+    /// quietly. Cheap enough for every GC test to call; not for production.
+    pub fn verify_generation_counts(&self) -> Option<((usize, usize), (usize, usize))> {
+        let scanned = self.generation_counts_scan();
+        (scanned != self.generation_counts()).then_some((self.generation_counts(), scanned))
+    }
+
+    /// A record just became live and young: at allocation, or when a dead
+    /// record's storage is handed to a new object.
+    pub(crate) fn note_record_born(&mut self) {
+        self.young_live += 1;
+    }
+
+    /// A live record just died. Takes the generation it was in, because the
+    /// caller has already read the record.
+    pub(crate) fn note_record_died(&mut self, generation: records::Generation) {
+        let counter = match generation {
+            records::Generation::Young => &mut self.young_live,
+            records::Generation::Old => &mut self.old_live,
+        };
+        *counter = counter.saturating_sub(1);
+    }
+
+    /// Move a live record to the old generation. A no-op on a record that is
+    /// already old, which is why this is a method and not two `+= 1`s: two of
+    /// the three promotion sites can see a record that is already old.
+    pub(crate) fn promote_record(&mut self, idx: usize) {
+        if self.records[idx].generation == records::Generation::Young {
+            self.records[idx].generation = records::Generation::Old;
+            self.young_live = self.young_live.saturating_sub(1);
+            self.old_live += 1;
+        }
     }
 
     /// Store a raw field and record an old-to-young reference when applicable.
