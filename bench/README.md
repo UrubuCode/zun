@@ -688,3 +688,45 @@ a degraded machine.
 What this pass did **not** touch is the two real gaps against .NET, `array` and
 `alloc`. Both are the storage representation, both are in the backlog, and no
 amount of refusal-narrowing reaches them.
+
+## OSR region shape: three refusals removed (2026-12-21)
+
+The region analysis refused three shapes that are ordinary code. All three are
+gone, and the measurements are on probes whose method is **not** whole-method
+eligible, so OSR is the only route in; each is paired with the same loop in the
+shape the analysis already accepted (83 ms).
+
+| shape | before | after |
+|---|---|---|
+| `return` inside the loop | (see below) | |
+| loop wholly inside a `try` | 847 ms | **85** |
+| `break` to an outer loop (two exit targets) | 2,007 ms | **131** |
+| a function with an early `return`, called 14 times | 5,239 ms | **569** |
+
+The last row is the one worth reading twice. `702109c4` made a `ret` in a
+region leave through the deopt exit, which is right, and measured 12x on a
+**single** call. It also made every such exit count as a ping-pong deopt, so
+the loop was demoted on its eighth call: 37 ms per call for calls 0-7 and
+810 ms from call 8 on. A single-call probe cannot see that, and mine did not.
+`650d7c97` marks the exit as leaving the loop, and
+`a_loop_that_returns_is_not_demoted_as_a_ping_pong` pins the counting.
+
+Over the 324 fixtures, loops reaching native code: **45 -> 99** across the
+whole pass.
+
+The ordinary benchmarks barely move, because none of them has these shapes:
+`methods` 192 -> 185, `dynprops` 2,071 -> 1,951, `errors` 445 -> 427,
+`alloc_obj` 704 -> 689, `gcchurn` 7,961 -> 8,155 (+2.4%, the translation-time
+cost documented in `docs/analysis/allocation-and-arenas.md`, measured over six
+alternating pairs because this row varies by 20% between runs).
+
+### What is still refused, and why
+
+- **A handler inside the loop body** — 40 trace lines over the fixtures, the
+  largest remaining bucket. A pc inside the region would then have a different
+  enclosing-handler set from the header, so the pc the interpreter rethrows at
+  would route differently. Lifting it needs in-region handler blocks.
+- **A `throw` in the region**, which has no deopt form: routing one would have
+  to agree with the handler search Tier 0 performs.
+- **A loop header inside a handler body**, where `finally` and rethrow state
+  were not examined.
