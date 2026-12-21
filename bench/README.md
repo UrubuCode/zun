@@ -585,3 +585,39 @@ instruction is `unbox.any`** — but an `unbox.any` immediately after is evidenc
 that the consumer wants an `f64`, which is the argument for the *typed* read,
 not against it. The condition is sound (storage really is `Vec<Any>`, so a
 typed read needs the tag) but it is written as though it were about intent.
+
+## Current state of the pair (2026-12-21), on the fastest box yet
+
+Taken after the remainder, coercion-guard, nullish and `any`-field commits, on
+an idle 8-vCPU box noticeably faster than the ones above (.NET's `local` reads
+43.4 ms here against 79.2 ms earlier), so **compare within this table, not
+across the tables in this file**:
+
+| case | .NET 10 | Zun | reading |
+|---|---|---|---|
+| `local` | 43.4 ms | 44 | parity |
+| `mod_static` | 51.1 | 46 | Zun ahead |
+| `class_static` | 51.2 | 45 | Zun ahead |
+| `field` | 51.4 | 44 | Zun ahead |
+| `two_hops` | 50.6 | 44 | Zun ahead |
+| `obj_literal` | 104.9 | **52** | Zun 2x ahead |
+| `call` | 43.2 | 44 | parity |
+| `fib30` | 7.3 | 8 | parity |
+| `virtual` | 4.2 | 13 | artefact: .NET folds the loop (measured) |
+| `string` | 3,236.4 | 19 | artefact: quadratic concatenation in C# |
+| **`array`** | **4.4** | **27** | **real, 6.1x** |
+| **`alloc`** | **18.6** | **129** | **real, 6.9x** |
+
+Eight of the twelve are at parity or ahead. The faster the machine, the closer
+the arithmetic rows sit to parity rather than ahead, which is worth knowing
+before quoting any single ratio: on the slower box the same rows read 50 ms
+against .NET's 80.
+
+**The two real gaps have one cause between them**, and it is not a missing
+lowering: variable-size data lives outside the GC heap in `Any`-keyed side
+tables. `number[]` is a `Vec<Any>`, so an element read is a carrier load plus a
+tag test plus an unbox against .NET's raw 8-byte load; and an object's
+allocation carries a `Record`, an `AddrIndex` insert and a nursery-list push
+beside it against .NET's pointer bump. Both are the structural item in
+`docs/analysis/allocation-and-arenas.md`, and neither can be closed with the
+kind of guard or thunk that closed `obj_literal` and `gcchurn`.
