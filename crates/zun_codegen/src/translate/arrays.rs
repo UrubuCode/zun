@@ -333,3 +333,269 @@ impl Translator<'_> {
         )
     }
 }
+
+/// Element shape an inline array read produces. The slow path of each shape is
+/// the very thunk the whole read used to go through, so a value this lowering
+/// does not reach inline is decoded exactly as before.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElementForm {
+    /// The two-word `Any` carrier (tag word, payload word).
+    Carrier,
+    /// `as_float().or(as_int() as f64)`, else NaN.
+    F64,
+    /// `as_int()`, else 0, as a full word.
+    Int64,
+    /// `as_int() as i32`, else 0.
+    Int32,
+    /// `as_bool()`, else false, in the narrow I32 boolean ABI.
+    Bool,
+    /// `as_object()`, else 0.
+    Object,
+}
+
+impl Translator<'_> {
+    /// Read one array element without leaving compiled code when it sits in the
+    /// array's dense prefix.
+    ///
+    /// Measured on 150,000,000 reads (`bench/elem_read.ts`): the whole read cost
+    /// 8.51 ns, of which the `extern "C"` call was 5.14 ns and the element load
+    /// itself about 0.06 ns. The call is not expensive because of the `call`
+    /// instruction: it ends the loop body for the register allocator, spilling
+    /// every live value around it, and it bars Cranelift from scheduling across
+    /// it. Deleting it is worth far more than shrinking it.
+    ///
+    /// The fast path is reachable because `zun_gc` keeps the dense prefix's
+    /// length and base address in two payload slots of the array object itself
+    /// (`ARRAY_ELEMENTS_LEN_SLOT`, `ARRAY_ELEMENTS_PTR_SLOT`), kept in step by
+    /// `Heap::sync_array_cache` and checked by `Heap::verify_array_caches`.
+    ///
+    /// Three guards stand before the element load, in this order, because each
+    /// makes the next one's memory access legal:
+    /// 1. **non-null** — a null receiver reaches Tier 0's helper today and reads
+    ///    as `undefined`/NaN; inline it would dereference address 0.
+    /// 2. **the object is an array** — the receiver's static kind may be
+    ///    `Object`, and only an array has those two payload slots.
+    /// 3. **the index is inside the dense prefix** — an unsigned compare, so a
+    ///    negative index (sign-extended to a huge word) fails it and takes the
+    ///    slow path, where the helper applies its own negative-index rule.
+    ///
+    /// A hole inside the prefix is stored as `Any::hole()`, so reading it raw is
+    /// what `ArrayStorage::get` returns for it as well.
+    ///
+    /// No collection can happen between loading the base address and loading the
+    /// element: there is no call between them. The array itself is still
+    /// declared stack-map live by the caller.
+    pub(crate) fn emit_array_load_inline(
+        &mut self,
+        array: Value,
+        index: Value,
+        form: ElementForm,
+    ) -> (Value, Option<Value>) {
+        const ARRAY_ID: i64 = match zun_core::RuntimeKind::Array.builtin_id() {
+            Some(id) => id as i64,
+            None => unreachable!(),
+        };
+
+        let merge = self.builder.create_block();
+        match form {
+            ElementForm::Carrier => {
+                self.builder.append_block_param(merge, types::I64);
+                self.builder.append_block_param(merge, types::I64);
+            }
+            ElementForm::F64 => {
+                self.builder.append_block_param(merge, types::F64);
+            }
+            ElementForm::Int64 | ElementForm::Object => {
+                self.builder.append_block_param(merge, types::I64);
+            }
+            ElementForm::Int32 | ElementForm::Bool => {
+                self.builder.append_block_param(merge, types::I32);
+            }
+        }
+        let typed = self.builder.create_block();
+        let in_prefix = self.builder.create_block();
+        let fast = self.builder.create_block();
+        let slow = self.builder.create_block();
+        self.builder.set_cold_block(slow);
+
+        // Guard 1: a null receiver has no header to read.
+        let non_null = self.builder.ins().icmp_imm(IntCC::NotEqual, array, 0);
+        self.builder.ins().brif(non_null, typed, &[], slow, &[]);
+
+        // Guard 2: only an array object carries the two dense-prefix slots.
+        self.builder.switch_to_block(typed);
+        self.builder.seal_block(typed);
+        let header = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), array, 0);
+        // `Obj::type_rid` is the low 32 bits of the header word.
+        let rid = self.builder.ins().band_imm(header, 0xffff_ffffi64);
+        let is_array = self.builder.ins().icmp_imm(IntCC::Equal, rid, ARRAY_ID);
+        self.builder.ins().brif(is_array, in_prefix, &[], slow, &[]);
+
+        // Guard 3: the index is inside the dense prefix (unsigned, so a negative
+        // index takes the slow path).
+        self.builder.switch_to_block(in_prefix);
+        self.builder.seal_block(in_prefix);
+        let len = self.builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            array,
+            (zun_core::ARRAY_ELEMENTS_LEN_SLOT * 8) as i32,
+        );
+        let within = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, index, len);
+        self.builder.ins().brif(within, fast, &[], slow, &[]);
+
+        self.builder.switch_to_block(fast);
+        self.builder.seal_block(fast);
+        let base = self.builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            array,
+            (zun_core::ARRAY_ELEMENTS_PTR_SLOT * 8) as i32,
+        );
+        let offset = self
+            .builder
+            .ins()
+            .imul_imm(index, zun_core::ANY_SIZE as i64);
+        let element = self.builder.ins().iadd(base, offset);
+        // `Any`'s tag is one byte followed by padding; only that byte is defined.
+        let tag = self.builder.ins().uload8(
+            types::I64,
+            MemFlags::trusted(),
+            element,
+            zun_core::ANY_TAG_OFFSET as i32,
+        );
+        let payload = self.builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            element,
+            zun_core::ANY_PAYLOAD_OFFSET as i32,
+        );
+        let fast_result = self.decode_element(tag, payload, form);
+        let args: Vec<BlockArg> = fast_result.iter().map(|&v| BlockArg::from(v)).collect();
+        self.builder.ins().jump(merge, &args);
+
+        self.builder.switch_to_block(slow);
+        self.builder.seal_block(slow);
+        let slow_result = self.emit_array_load_helper(array, index, form);
+        let args: Vec<BlockArg> = slow_result.iter().map(|&v| BlockArg::from(v)).collect();
+        self.builder.ins().jump(merge, &args);
+
+        self.builder.switch_to_block(merge);
+        self.builder.seal_block(merge);
+        let params = self.builder.block_params(merge).to_vec();
+        (params[0], params.get(1).copied())
+    }
+
+    /// Turn a raw `(tag, payload)` pair into the value `form` names, with the
+    /// same rule the matching thunk applies to `Any`.
+    fn decode_element(&mut self, tag: Value, payload: Value, form: ElementForm) -> Vec<Value> {
+        let is = |me: &mut Self, want: zun_core::AnyTag| {
+            me.builder.ins().icmp_imm(IntCC::Equal, tag, want as i64)
+        };
+        match form {
+            ElementForm::Carrier => vec![tag, payload],
+            ElementForm::F64 => {
+                // `as_float().or_else(|| as_int() as f64).unwrap_or(NAN)`.
+                let is_float = is(self, zun_core::AnyTag::Float);
+                let is_int = is(self, zun_core::AnyTag::Int);
+                let as_float = self
+                    .builder
+                    .ins()
+                    .bitcast(types::F64, MemFlags::new(), payload);
+                let as_int = self.builder.ins().fcvt_from_sint(types::F64, payload);
+                let nan = self.builder.ins().f64const(f64::NAN);
+                let from_int = self.builder.ins().select(is_int, as_int, nan);
+                vec![self.builder.ins().select(is_float, as_float, from_int)]
+            }
+            ElementForm::Int64 => {
+                let is_int = is(self, zun_core::AnyTag::Int);
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                vec![self.builder.ins().select(is_int, payload, zero)]
+            }
+            ElementForm::Int32 => {
+                let is_int = is(self, zun_core::AnyTag::Int);
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let wide = self.builder.ins().select(is_int, payload, zero);
+                vec![self.builder.ins().ireduce(types::I32, wide)]
+            }
+            ElementForm::Bool => {
+                let is_bool = is(self, zun_core::AnyTag::Bool);
+                let set = self.builder.ins().icmp_imm(IntCC::NotEqual, payload, 0);
+                let set = self.builder.ins().uextend(types::I32, set);
+                let zero = self.builder.ins().iconst(types::I32, 0);
+                vec![self.builder.ins().select(is_bool, set, zero)]
+            }
+            ElementForm::Object => {
+                let is_object = is(self, zun_core::AnyTag::Object);
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                vec![self.builder.ins().select(is_object, payload, zero)]
+            }
+        }
+    }
+
+    /// The out-of-prefix path: the helper this read used before it was inlined.
+    fn emit_array_load_helper(
+        &mut self,
+        array: Value,
+        index: Value,
+        form: ElementForm,
+    ) -> Vec<Value> {
+        if form == ElementForm::Carrier {
+            let carrier = self.carrier_area();
+            // The helper leaves the area untouched for a read it cannot serve;
+            // seed it as `undefined`.
+            let void_tag = self
+                .builder
+                .ins()
+                .iconst(types::I64, zun_core::AnyTag::Void as i64);
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            self.builder.ins().store(
+                MemFlags::trusted(),
+                void_tag,
+                carrier,
+                crate::any_abi::TAG_OFFSET,
+            );
+            self.builder.ins().store(
+                MemFlags::trusted(),
+                zero,
+                carrier,
+                crate::any_abi::PAYLOAD_OFFSET,
+            );
+            let load = self.import(
+                "zun_jit_array_load_any",
+                &[types::I64, types::I64, types::I64],
+                &[types::I32],
+            );
+            self.builder.ins().call(load, &[array, index, carrier]);
+            let tag = self.builder.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                carrier,
+                crate::any_abi::TAG_OFFSET,
+            );
+            let payload = self.builder.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                carrier,
+                crate::any_abi::PAYLOAD_OFFSET,
+            );
+            return vec![tag, payload];
+        }
+        let helper = match form {
+            ElementForm::Carrier => unreachable!("handled above"),
+            ElementForm::F64 => self.array_load_f64_fref(),
+            ElementForm::Int64 => self.array_load_u64_fref(),
+            ElementForm::Int32 => self.array_load_i32_fref(),
+            ElementForm::Bool => self.array_load_bool_fref(),
+            ElementForm::Object => self.array_load_object_fref(),
+        };
+        let inst = self.builder.ins().call(helper, &[array, index]);
+        vec![self.builder.inst_results(inst)[0]]
+    }
+}

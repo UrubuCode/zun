@@ -832,32 +832,11 @@ impl Translator<'_> {
         array: Value,
         index: Value,
     ) {
-        let carrier = self.carrier_area();
-        // An out-of-bounds read leaves the area untouched; seed it as `undefined`.
-        let void_tag = self
-            .builder
-            .ins()
-            .iconst(types::I64, zun_core::AnyTag::Void as i64);
-        let zero = self.builder.ins().iconst(types::I64, 0);
-        self.builder.ins().store(
-            MemFlags::trusted(),
-            void_tag,
-            carrier,
-            crate::any_abi::TAG_OFFSET,
-        );
-        self.builder.ins().store(
-            MemFlags::trusted(),
-            zero,
-            carrier,
-            crate::any_abi::PAYLOAD_OFFSET,
-        );
-        let load = self.import(
-            "zun_jit_array_load_any",
-            &[types::I64, types::I64, types::I64],
-            &[types::I32],
-        );
-        self.builder.ins().call(load, &[array, index, carrier]);
-        let any = self.load_carrier(carrier);
+        // Inline for an element of the dense prefix; the carrier call survives as
+        // the cold path. See `emit_array_load_inline`.
+        let (tag, payload) =
+            self.emit_array_load_inline(array, index, super::arrays::ElementForm::Carrier);
+        let any = self.any_from_words(tag, payload.expect("the carrier form yields two words"));
         self.push_any(stack, any);
     }
 

@@ -1182,19 +1182,18 @@ impl Translator<'_> {
                         self.emit_array_load_any(&mut stack, array, index);
                         continue;
                     }
-                    let load = if load_object {
-                        self.array_load_object_fref()
+                    let form = if load_object {
+                        arrays::ElementForm::Object
                     } else if load_bool {
-                        self.array_load_bool_fref()
+                        arrays::ElementForm::Bool
                     } else if load_i32 || load_narrow {
-                        self.array_load_i32_fref()
+                        arrays::ElementForm::Int32
                     } else if load_u64 || load_i64 {
-                        self.array_load_u64_fref()
+                        arrays::ElementForm::Int64
                     } else {
-                        self.array_load_f64_fref()
+                        arrays::ElementForm::F64
                     };
-                    let result = self.builder.ins().call(load, &[array, index]);
-                    let raw_result = self.builder.inst_results(result)[0];
+                    let (raw_result, _) = self.emit_array_load_inline(array, index, form);
                     let kind = if load_object {
                         JitKind::Object
                     } else if load_u64 {

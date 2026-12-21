@@ -655,13 +655,57 @@ at their documented baselines.
 **The remaining 5.11 ns is the `extern "C"` call**, which is what the cache was
 the prerequisite for: the JIT can now reach the elements from the object, so
 `ldelem` can be lowered inline instead of calling a thunk. That is the next
-step and the other 60%.
+step and the other 60%. (Done — see the section below.)
 
 Caveat on probe 2: it measures a call whose callee is trivial, so it understates
 nothing on the call side but also cannot separate the raw call from the
 optimisation barrier it imposes on the loop (no unrolling, GC-live values spilled
 around the safepoint). Both are removed by inlining, so the split between them
 does not change what to do next.
+
+#### Result: the call removed too (2026-12-21)
+
+`LoadArray` is now lowered inline (`Translator::emit_array_load_inline`). Three
+guards — the receiver is non-null, its header says it is an array, the index is
+inside the cached dense prefix — and then the element is two loads at
+`ptr + i * 16`. The helper call survives as the cold path, one per element
+shape, so anything the guards reject is decoded exactly as before.
+
+Interleaved A/B against the pre-change binary on the same box, best of 8 each,
+alternating every repetition (a second run of 5 gave the same figures within
+0.4 points):
+
+| workload | before | after | |
+|---|---|---|---|
+| `elem_read` | 1,437 ms | **744 ms** | **−48.2%** |
+| `elem_noread` (control) | 561 | 562 | +0.2% |
+| `compute` | 222 | 220 | −0.9% |
+| `alloc_none` | 102 | 103 | +1.0% |
+| `dynprops` | 2,437 | 2,407 | −1.2% |
+| `gcchurn` | 9,489 | 9,654 | +1.7% |
+| `methods` | 262 | 242 | −7.6% |
+| `alloc_obj` | 1,148 | 1,009 | −12.1% |
+
+Per element: **5.84 ns → 1.19 ns** on this box (its baseline differs from the
+run above; only the within-run pair is comparable). Against the original 8.51 ns
+attribution the read is now about one seventh of what it cost, and what is left
+is roughly the bounds check plus the two loads.
+
+The last two rows reproduce across both runs and are **not** claimed as a
+result: neither `methods` nor `alloc_obj` indexes an array, and `gcchurn`, which
+allocates just as hard, moved the other way. Three flat controls rule out a
+general "the new binary is faster" effect, so the likely cause is code layout in
+the allocation path. It is recorded here so the next measurement is not
+surprised by it.
+
+Verified: 324 fixtures byte-identical between the two binaries; `zun_vm`
+1,109/28, `zun_codegen` 556/11 (549 + the 7 new ones, the same 11 failures),
+`zun_interp` 387/0, `zun_gc` 241/0 — all at their documented baselines.
+
+The guards found a live bug in the cache that shipped above: `Heap::array_get`
+read the object header before checking for a null address, where the side-table
+lookup it replaced simply missed. A null array reference reaching the JIT
+helper crashed. Fixed in `dense_prefix`, with a test in each crate.
 
 There is also a smaller, self-inflicted one worth recording:
 `eligible::array_load_is_any` reads the element as an `any` when **the next
