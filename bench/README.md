@@ -541,3 +541,47 @@ Two further caveats on every "idle Linux box" number in this file:
   figures are therefore not measuring the same barrier.
 - mimalloc costs 10-24% more peak RSS. For a throughput target that is a trade;
   for a bounded-memory target it is the wrong direction.
+
+## Correction (2026-12-21): `virtual` is an artefact, `array` is not
+
+The .NET section above guessed that RyuJIT folds both the `virtual` and the
+`array` loops and said each "should not be read as a score". Half of that was
+right. Measured on the same idle box, each loop paired with a version written
+to defeat the optimisation:
+
+| | as written | optimisation defeated |
+|---|---|---|
+| `virtual` | 4.1 ms | **31.5 ms** (varying receiver) |
+| `array` | 4.8 ms | **4.0 ms** (element rewritten each pass) |
+
+- **`virtual` is an artefact, confirmed.** RyuJIT devirtualises the final
+  override and hoists the loop-invariant call. With a receiver it cannot
+  predict, .NET pays ~10.5 ns per call; Zun pays ~5 ns (15 ms for 3,000,000).
+  **Zun's virtual dispatch is already faster than .NET's unfolded dispatch**,
+  and the row only looks bad because the other compiler deletes the work. Not a
+  target.
+- **`array` is real.** Defeating the hoist changes nothing, so .NET genuinely
+  reads 3,000,000 elements in ~5 ms (1.6 ns each) where Zun takes 37 ms
+  (12 ns each). A 7.7x gap, and the largest one left after `alloc`.
+
+### Why an element read costs 12 ns
+
+Two causes, both structural, found by reading after the measurement:
+
+1. **`number[]` is stored as `Vec<Any>`** (`zun_core::arrays::ArrayStorage`).
+   Every element of a statically typed `number[]` is a 16-byte carrier, so a
+   read is a carrier load plus a tag test plus an unbox, against `List<double>`'s
+   raw 8-byte load. This is backlog item 4 in
+   `docs/analysis/allocation-and-arenas.md`, the same item the `any` fields are.
+2. **Both read paths are host calls.** `ldelem` lowers either to the `any`
+   carrier read or to `array_load_f64_fref`, and both are a call per element;
+   .NET's is an inlined bounds-checked load. In an OSR region the typed path is
+   refused outright ("array element load in an OSR loop region needs an Any
+   carrier"), and `b_array`'s inner loop is an OSR region.
+
+There is also a smaller, self-inflicted one worth recording:
+`eligible::array_load_is_any` reads the element as an `any` when **the next
+instruction is `unbox.any`** — but an `unbox.any` immediately after is evidence
+that the consumer wants an `f64`, which is the argument for the *typed* read,
+not against it. The condition is sound (storage really is `Vec<Any>`, so a
+typed read needs the tag) but it is written as though it were about intent.
