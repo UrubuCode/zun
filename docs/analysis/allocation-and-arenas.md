@@ -224,3 +224,47 @@ inside noise on every row, not an argument.
   about 4.00 allocations per node on a traversal through an `any` local, about
   11 per `throw`, about 17 per `instanceof` iteration, and 8.07 per `dynprops`
   iteration.
+
+---
+
+## 6. `alloc`: measured, and why it is the structural item and not a tweak
+
+State of `bench/dotnet` after the remainder and coercion-guard commits, same
+idle Linux box, .NET 10 alongside:
+
+| case | .NET | Zun | |
+|---|---|---|---|
+| `local` | 79.2 ms | 52 | Zun ahead |
+| `mod_static` | 84.2 | 50 | Zun ahead |
+| `class_static` | 84.8 | 51 | Zun ahead |
+| `field` | 85.9 | 53 | Zun ahead |
+| `two_hops` | 86.6 | 54 | Zun ahead |
+| `obj_literal` | 220.5 | 56 | Zun ahead |
+| `call` | 82.7 | 49 | Zun ahead |
+| `fib30` | 7.3 | 11 | 1.5x |
+| **`alloc`** | **36.3** | **226** | **6.2x — the gap** |
+| `virtual` | 5.5 | 16 | probably folded by RyuJIT |
+| `array` | 6.1 | 37 | probably folded by RyuJIT |
+| `string` | 7,786.7 | 70 | C# artefact, not a win |
+
+`alloc` compiles — `ZUN_JIT_TRACE=1` is silent for it — so this is native code
+against native code: ~75 ns per object against .NET's ~12 ns.
+
+**Measured, and it rules out the obvious reading.** Patching `collection_due`
+to return `false` (no collection at all) made the same workload *slower*, 542 ms
+against 434 ms standalone. Collection is not the cost; it is a saving, because
+it recycles the per-object `Record` and keeps the side structures from growing.
+What costs is the per-object bookkeeping itself: every `new` writes an identity
+hash, builds a `Record` (address, field count, payload slots, alive, marked,
+generation), pushes it, inserts into `AddrIndex`, pushes to `nursery_records`,
+and updates the nursery byte count. .NET's allocation is a pointer bump, a
+limit compare and one header store.
+
+*Caveat on the figures:* `alloc` measures 226 ms inside the suite and 434 ms
+standalone, because by the tenth benchmark the heap has grown and the budget
+with it. Any work here must A/B the same program, not these two numbers.
+
+So this row is backlog item 3 and 4 — a reserved address range, an
+address-indexed mark bitmap, and bookkeeping that lives in the object's own
+header instead of a `Record` beside it — and not a contained fix. It is the
+largest remaining item in this file and the one with a real benchmark attached.
