@@ -1021,27 +1021,46 @@ fn function_value_call_ok(module: &Module, instr: &zun_il::Instruction) -> bool 
 /// here. Until then a method that makes a closure keeps its loops on Tier 0,
 /// which is the always-correct fallback.
 ///
-/// The test is `MakeClosure` in the body, and **not** "`MakeClosure` and a
-/// `Function` local", which is what this guard was first written as. That
-/// version could not fire: sema types every closure `DYNAMIC_FUNCTION`, so
-/// `jitkind_byte` stamps the local that holds it `JitKind::Other`, and
-/// `local_kinds` contains no `Function` byte at all. Measured — the fixture in
-/// `tests/osr_region.rs` failed against it. A guard that only starts working on
-/// the day the hole it covers becomes reachable is not a guard, so the rule is
-/// the carrier-independent one: if the method makes a closure, no environment
-/// can arrive at its OSR entry, whatever slot the closure ends up in.
+/// **The rule narrowed on 2026-12-21, because its own justification expired.**
 ///
-/// What that over-refuses is a closure-making method with an *unrelated* hot
-/// numeric loop, which loses OSR for a closure it never calls in the region. The
-/// trade is deliberate: Tier 0 is the always-correct fallback, and the shape
-/// that matters for performance — a closure called in a hot loop — is refused
-/// either way until the environment is typed (see `docs/refactor-findings.md`).
+/// It used to test `MakeClosure` anywhere in the body, and the paragraph here
+/// explained why the narrow rule — key on a `Function`-kind local — had been
+/// tried and replaced: sema typed every closure `DYNAMIC_FUNCTION`, so such a
+/// local was stamped `JitKind::Other` and `local_kinds` held no `Function` byte
+/// at all, which was measured against the fixture in `tests/osr_region.rs`.
+///
+/// That was true at `7fb371e6` (2026-12-14) and stopped being true at
+/// `8b2999bd` (2026-12-16), which added `zun_sema`'s `concrete_closure` pass:
+/// it retypes a closure local to the closure's own index when every mention is
+/// the `let` and its calls, and `zun_ilgen` then stamps the local
+/// `JitKind::Function`. The narrow rule fires now, so it is the rule.
+///
+/// What is refused is therefore the hazard itself and not its whole
+/// neighbourhood: a `Function`-kind local the **region reads**, plus a
+/// `mkclosure` whose value is stored straight into a local the region reads
+/// (the carrier-independent half, for an `any` local the kind test misses), plus
+/// a `mkclosure` inside the region, which the translator cannot lower anyway.
+///
+/// A closure in a slot the region never names is left to the VM, which refuses
+/// it on its own terms: `packs_into` rejects a closure in an `any` slot, and
+/// `build_osr_loop_untraced` rejects an entry that has a `Function` local at
+/// all. Those gates read the actual value, so they cover the routes eligibility
+/// cannot see statically — a closure arriving in a parameter, a return value, a
+/// field or an array element.
+///
+/// Measured over the 324 fixtures in `tests/`: 507 closure refusals became 33,
+/// and 45 loops reaching native code became 64.
 ///
 /// A method with no `mkclosure` is not touched: there every `Function` slot
 /// holds a plain top-level function (`ldftn` + `stloc`) whose environment
 /// genuinely *is* 0, and that is the one function-value loop shape which
 /// re-enters correctly today.
-fn osr_closure_environment_rejection(instrs: &[zun_il::Instruction], out: &mut Vec<String>) {
+fn osr_closure_environment_rejection(
+    body: &zun_module::MethodBody<'_>,
+    instrs: &[zun_il::Instruction],
+    region: std::ops::Range<usize>,
+    out: &mut Vec<String>,
+) {
     let Some(offset) = instrs
         .iter()
         .scan(0usize, |offset, instr| {
@@ -1054,10 +1073,70 @@ fn osr_closure_environment_rejection(instrs: &[zun_il::Instruction], out: &mut V
     else {
         return;
     };
-    out.push(format!(
-        "a closure environment cannot be re-entered at an OSR entry: \
-         MakeClosure at {offset:#06x}"
-    ));
+    // A `mkclosure` inside the region is refused whatever the slots are: the
+    // translator cannot lower it there (`closures.rs`), and this says so with
+    // the offset rather than leaving a late translation failure.
+    if region.contains(&offset) {
+        out.push(format!(
+            "a closure is built inside the OSR region: MakeClosure at {offset:#06x}"
+        ));
+        return;
+    }
+    // Outside the region, the hazard is exactly a `Function`-kind local the
+    // region touches: `fn_env_vars` is `Some` only for those (`translate/mod.rs`),
+    // and the entry prologue defines the environment as the constant 0, which is
+    // right for an `ldftn` value and wrong for a closure. A local the region
+    // never names cannot be read with the wrong environment, and the VM refuses
+    // what this lets through on other grounds: `packs_into` rejects a closure in
+    // an `any` slot, and `build_osr_loop_untraced` rejects an entry that has a
+    // `Function` local at all.
+    let locals = region_local_use(body.code, region.start, region.end, body.local_kinds.len());
+    let touched_function_local = body
+        .local_kinds
+        .iter()
+        .enumerate()
+        .find(|&(slot, &kind)| {
+            JitKind::from_byte(kind) == JitKind::Function
+                && locals.referenced.get(slot).copied().unwrap_or(true)
+        })
+        .map(|(slot, _)| slot);
+    if let Some(slot) = touched_function_local {
+        out.push(format!(
+            "a closure environment cannot be re-entered at an OSR entry: \
+             MakeClosure at {offset:#06x} and the region reads local {slot}, \
+             which is of kind Function"
+        ));
+        return;
+    }
+    // The carrier-independent half of the old rule, kept for the shape it was
+    // written for: a `mkclosure` whose value is stored straight into a local the
+    // region reads. Sema types such a local `Function` when `concrete_closure`
+    // proves it (which is why the clause above now fires at all), but an `any`
+    // local reached this way is not covered by the kind test.
+    let mut offset_of = 0usize;
+    for (index, instr) in instrs.iter().enumerate() {
+        let here = offset_of;
+        offset_of += instr.encoded_len();
+        if instr.opcode != Opcode::MakeClosure {
+            continue;
+        }
+        let Some(next) = instrs.get(index + 1) else {
+            continue;
+        };
+        let Operand::Local(slot) = next.operand else {
+            continue;
+        };
+        if next.opcode != Opcode::StoreLocal {
+            continue;
+        }
+        if locals.referenced.get(slot as usize).copied().unwrap_or(true) {
+            out.push(format!(
+                "a closure environment cannot be re-entered at an OSR entry: \
+                 MakeClosure at {here:#06x} stores local {slot}, which the region reads"
+            ));
+            return;
+        }
+    }
 }
 
 /// Whether every instruction in the loop region at `target_pc` is JIT-lowerable,
@@ -1105,7 +1184,7 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
         .filter(|ty| module.strings.get(ty.name) == "String")
         .flat_map(|ty| ty.method_start..ty.method_end)
         .collect();
-    osr_closure_environment_rejection(&instrs, &mut reasons);
+    osr_closure_environment_rejection(&body, &instrs, start..end, &mut reasons);
     unbox_any_use_rejections(&instrs, start..end, true, false, &mut reasons);
     typed_element_get_rejections(&instrs, start..end, false, &mut reasons);
     any_operand_forms_rejections(module, &body, &instrs, start..end, true, false, &mut reasons);

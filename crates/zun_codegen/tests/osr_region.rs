@@ -172,13 +172,27 @@ fn a_plain_function_value_in_a_loop_region_keeps_its_osr_entry() {
     );
 }
 
-/// The deliberate over-refusal, pinned so it is a decision and not a surprise:
-/// the closure here is never called in the loop, yet the region is refused
-/// because the method makes one. Keying the guard on a `Function` local instead
-/// would be narrower and would also never fire — sema erases closures to
-/// `DYNAMIC_FUNCTION`, so that local is an `any`.
+/// The over-refusal this used to pin is gone, and the reason it was defensible
+/// has expired.
+///
+/// It asserted that a closure *anywhere* in the method refuses the region, and
+/// its comment justified the breadth by saying the narrow rule — key on a
+/// `Function`-kind local the region reads — "would also never fire", because
+/// sema erased every closure to `DYNAMIC_FUNCTION` and such a local was an
+/// `any`. That was true when it was written (`7fb371e6`, 2026-12-14) and stopped
+/// being true two days later: `8b2999bd` added `zun_sema`'s `concrete_closure`
+/// pass, which retypes a closure local to its own index when every mention is
+/// the `let` and its calls, and `zun_ilgen` then stamps that local
+/// `JitKind::Function`. So the narrow rule fires now, and the guard keys on it.
+///
+/// Measured over the 324 fixtures in `tests/`: 507 closure refusals became 33,
+/// and 45 loops reaching native code became 64.
+///
+/// What still refuses, and is pinned by the test above this one, is a closure
+/// the region actually reads — there the entry really would hand the body an
+/// environment of 0. Only the loop that never touches it is admitted.
 #[test]
-fn a_closure_a_loop_never_calls_still_refuses_the_region() {
+fn a_closure_a_loop_never_calls_no_longer_refuses_the_region() {
     let module = common::compile(
         "function run(n: number, rounds: number): number { \
            const unused = (v: number): number => v + n; \
@@ -190,10 +204,9 @@ fn a_closure_a_loop_never_calls_still_refuses_the_region() {
     );
     let rid = rid_of(&module, "run");
     let header = first_backedge_target(&module, rid);
+    let why = zun_codegen::loop_region_rejections(&module, rid, header);
     assert!(
-        zun_codegen::loop_region_rejections(&module, rid, header)
-            .iter()
-            .any(|why| why.contains("cannot be re-entered at an OSR entry")),
-        "a closure anywhere in the method refuses the region"
+        !why.iter().any(|why| why.contains("re-entered at an OSR entry")),
+        "a closure the loop never reads must not refuse the region: {why:?}"
     );
 }
