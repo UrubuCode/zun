@@ -415,11 +415,20 @@ impl Heap {
     }
 
     pub fn alloc_array(&mut self, length: usize) -> Obj {
-        let object = self.alloc(0, zun_core::RuntimeKind::Array, 0);
+        // Two payload slots hold the dense-prefix cache (length, first element)
+        // so an element read reaches the data from the object alone; see the
+        // rule beside `zun_core::ARRAY_ELEMENTS_LEN_SLOT`.
+        let object = self.alloc_with_payload(
+            0,
+            zun_core::RuntimeKind::Array,
+            0,
+            zun_core::ARRAY_ELEMENTS_PAYLOAD_SLOTS,
+        );
         self.arrays.insert(
             object.addr() as usize,
             zun_core::ArrayStorage::with_length(length),
         );
+        self.sync_array_cache(object);
         object
     }
 

@@ -87,6 +87,42 @@ pub const OBJECT_HEADER_SLOTS: usize = 2;
 // object's total slot count.
 // ---------------------------------------------------------------------------
 
+// --- Managed array: the dense prefix, reachable from the object ------------
+//
+// An array's elements live in `ArrayStorage`, which the heap keeps in a side
+// table keyed by the object's address. Reaching them therefore cost a hash
+// lookup *per element*, measured at 3.31 ns of the 8.51 ns an element read
+// took, and it made an inlined read impossible: the JIT cannot emit a hash
+// probe, so every read was an `extern "C"` call (a further 5.14 ns). See
+// "Measured attribution" in `bench/README.md`.
+//
+// So the object carries a **cache of the dense prefix** in two payload slots:
+// its length and a pointer to its first element. This follows the payload rule
+// above -- the words are bytes, never traced, never rewritten -- and it is
+// only a cache: `ArrayStorage` remains the owner, and the sparse tail, the
+// length past the prefix and every other property are unaffected.
+//
+// Two facts make the pointer safe to hold:
+//
+//   - A collection moves the *object* and re-keys the side table, which moves
+//     the `ArrayStorage` struct. It does not move the `Vec`'s heap buffer, so
+//     the cached pointer stays valid; the slots travel inside the object.
+//   - The buffer address changes only when the `Vec` reallocates, which only
+//     the mutating `Heap::array_*` operations can cause. Each re-syncs the two
+//     slots, and `Heap::verify_array_caches` checks every array against its
+//     storage so a missed path fails a test rather than corrupting memory.
+
+/// Slot holding the length of a managed array's dense prefix.
+pub const ARRAY_ELEMENTS_LEN_SLOT: usize = OBJECT_HEADER_SLOTS;
+
+/// Slot holding the address of a managed array's first dense element, or 0
+/// when the prefix is empty. Elements are [`Any`] carriers, so element `i`
+/// sits at `ptr + i * ANY_SIZE`.
+pub const ARRAY_ELEMENTS_PTR_SLOT: usize = OBJECT_HEADER_SLOTS + 1;
+
+/// Payload slots a managed array reserves for the two words above.
+pub const ARRAY_ELEMENTS_PAYLOAD_SLOTS: usize = 2;
+
 /// Slot holding an `ArrayBuffer`'s length word.
 pub const ARRAY_BUFFER_LENGTH_SLOT: usize = OBJECT_HEADER_SLOTS;
 

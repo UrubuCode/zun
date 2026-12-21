@@ -81,6 +81,26 @@ impl ArrayStorage {
         indices.extend(self.sparse.keys().copied());
         indices
     }
+    /// Length of the dense prefix. Every index below it reads straight from
+    /// [`Self::dense_ptr`]; holes inside the prefix are stored as
+    /// [`Any::hole`], so the fast path needs no extra test.
+    pub fn dense_len(&self) -> usize {
+        self.elements.len()
+    }
+
+    /// Address of the first dense element, or null when the prefix is empty.
+    ///
+    /// Valid until the prefix reallocates. The heap caches this in the array
+    /// object (see `ARRAY_ELEMENTS_PTR_SLOT`) and re-syncs after any mutation;
+    /// nothing else may hold it across one.
+    pub fn dense_ptr(&self) -> *const Any {
+        if self.elements.is_empty() {
+            std::ptr::null()
+        } else {
+            self.elements.as_ptr()
+        }
+    }
+
     pub fn get(&self, index: usize) -> Option<Any> {
         if let Some(value) = self.elements.get(index) {
             return Some(*value);

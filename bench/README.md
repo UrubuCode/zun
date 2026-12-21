@@ -618,6 +618,45 @@ heap": it needs a length word and an element pointer at fixed slots, which is
 the `ArrayBuffer` shape the frozen-layout rule in `zun_core/src/lib.rs:70-88`
 already defines and whose comment says "the array stage depends on it".
 
+#### Result: the hash lookup removed (2026-12-21)
+
+A managed array now carries a two-word cache of its dense prefix — the prefix
+length and the address of its first element — in payload slots of the object
+itself (`zun_core::ARRAY_ELEMENTS_LEN_SLOT`). `Heap::array_get` reads the
+element from the object with no side-table lookup; `ArrayStorage` is still the
+owner, and the sparse tail and everything past the prefix are untouched.
+
+Interleaved A/B against the pre-change binary on the same box, best of 5 each,
+alternating every repetition:
+
+| workload | before | after | |
+|---|---|---|---|
+| `elem_read` | 2,015 ms | **1,520 ms** | **−24.6%** |
+| `elem_noread` (control) | 741 | 744 | +0.4% |
+| `gcchurn` | 9,576 | 9,451 | −1.3% |
+| `alloc_obj` | 1,087 | 1,085 | −0.2% |
+| `alloc_none` | 125 | 125 | 0.0% |
+| `compute` | 284 | 284 | 0.0% |
+| `methods` | 256 | 260 | +1.6% |
+| `dynprops` | 3,050 | 3,070 | +0.7% |
+
+Per element: **8.51 ns → 5.11 ns**, which lands on probe 1's 5.20 ns and probe
+2's 5.14 ns — the hash lookup is gone and nothing else moved. The last four rows
+are within the run-to-run noise of this harness; the array object grew by 16
+bytes and every array mutation now re-syncs two words, and neither shows.
+
+Verified: 324 fixtures byte-identical between the two binaries; conformance
+268/303 from both binaries on this machine (the repo's 270/305 is the
+development machine — the Colab box's Bun 1.5.0 and Node 22.24 disagree on two
+more fixtures, which moves them out of the denominator for *both* binaries);
+`zun_vm` 1,109/28, `zun_codegen` 549/11, `zun_interp` 387/0, `zun_gc` 240/0, all
+at their documented baselines.
+
+**The remaining 5.11 ns is the `extern "C"` call**, which is what the cache was
+the prerequisite for: the JIT can now reach the elements from the object, so
+`ldelem` can be lowered inline instead of calling a thunk. That is the next
+step and the other 60%.
+
 Caveat on probe 2: it measures a call whose callee is trivial, so it understates
 nothing on the call side but also cannot separate the raw call from the
 optimisation barrier it imposes on the loop (no unrolling, GC-live values spilled

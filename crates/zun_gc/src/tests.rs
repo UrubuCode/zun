@@ -2812,3 +2812,67 @@ fn a_recycled_any_field_map_carries_nothing_from_its_dead_owner() {
         Some(333)
     );
 }
+
+/// Every mutation that can move or resize an array's dense prefix must leave
+/// the cache in the object agreeing with the storage. A missed `sync_array_cache`
+/// is a dangling pointer, not a wrong answer, so this walks the whole mutation
+/// surface rather than trusting one of them.
+#[test]
+fn every_array_mutation_leaves_the_dense_cache_in_step() {
+    let mut heap = Heap::new();
+    let array = heap.alloc_array(0);
+    let check = |heap: &Heap, what: &str| {
+        assert!(
+            heap.verify_array_caches().is_empty(),
+            "dense cache stale after {what}"
+        );
+    };
+    check(&heap, "alloc_array");
+
+    // Growth past the prefix is what reallocates the `Vec`, so push far enough
+    // to force several reallocations rather than just one.
+    for i in 0..64 {
+        heap.array_push(array, zun_core::Any::float(f64::from(i)));
+        check(&heap, "array_push");
+    }
+    heap.array_set(array, 3, zun_core::Any::float(99.0));
+    check(&heap, "array_set");
+    heap.array_insert(array, 2, zun_core::Any::float(7.0));
+    check(&heap, "array_insert");
+    heap.array_remove(array, 2);
+    check(&heap, "array_remove");
+    heap.array_pop(array);
+    check(&heap, "array_pop");
+    heap.array_resize(array, 500);
+    check(&heap, "array_resize grow");
+    heap.array_resize(array, 4);
+    check(&heap, "array_resize shrink");
+
+    // And the values still read back through the fast path.
+    assert_eq!(heap.array_get(array, 0).and_then(|v| v.as_float()), Some(0.0));
+    assert_eq!(heap.array_get(array, 3).and_then(|v| v.as_float()), Some(99.0));
+    assert_eq!(heap.array_len(array), Some(4));
+}
+
+/// The cached pointer must survive a moving collection: it addresses the
+/// `Vec`'s buffer, which relocation does not move, while the object carrying
+/// the cache does move.
+#[test]
+fn the_dense_cache_survives_a_moving_collection() {
+    let mut heap = Heap::new();
+    let array = heap.alloc_array(0);
+    for i in 0..32 {
+        heap.array_push(array, zun_core::Any::float(f64::from(i)));
+    }
+    let mut roots = vec![array];
+    unsafe {
+        heap.collect_and_compact(&mut roots, &|_| std::rc::Rc::from(vec![]));
+    }
+    let moved = roots[0];
+    assert!(
+        heap.verify_array_caches().is_empty(),
+        "dense cache stale after a collection"
+    );
+    assert_eq!(heap.array_get(moved, 7).and_then(|v| v.as_float()), Some(7.0));
+    assert_eq!(heap.array_len(moved), Some(32));
+}
