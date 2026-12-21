@@ -376,7 +376,17 @@ pub fn translate_body(
             JitKind::from_byte(body.return_kind)
         },
         method_returns_value: body.returns_value || region.is_some(),
-        handlers: body.handlers.clone(),
+        // A region lowers none of this frame's handlers: each is disjoint from
+        // it or encloses all of it (the check in `osr_region_info`), so every
+        // throw takes the `OSR_THROW` exit and Tier 0 routes it with its own
+        // handler search. Leaving them here made `route_pending_check` look up
+        // a handler block that region mode never created -- blocks exist only
+        // for in-region leaders -- and fail with "handler block missing".
+        handlers: if region.is_some() {
+            Vec::new()
+        } else {
+            body.handlers.clone()
+        },
         bridge_enabled,
         pending_slot_addr,
         statics_cell_addr,
@@ -499,7 +509,18 @@ fn osr_region_info(
             h.try_end as usize,
             h.handler_start as usize,
         );
-        if (ts < end && te > start) || (hs >= start && hs < end) {
+        // A handler that **wholly encloses** the region is fine, and that is
+        // the `try { for (…) … } catch` shape. What the exceptional exit needs
+        // is that every pc in the region has the same enclosing handlers as
+        // the header, so the pc the interpreter rethrows at routes the way the
+        // faulting pc would. A handler disjoint from the region satisfies it
+        // vacuously and one containing all of it satisfies it exactly; only a
+        // handler that *overlaps* the region breaks it, and so does a region
+        // sitting inside a handler body, whose `finally`/rethrow state is not
+        // examined here.
+        let encloses = ts <= start && end <= te;
+        let overlaps = ts < end && te > start;
+        if (overlaps && !encloses) || (hs >= start && hs < end) {
             return Err("OSR loop exit does not support exception handlers in the loop".into());
         }
     }

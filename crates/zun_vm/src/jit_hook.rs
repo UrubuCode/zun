@@ -388,7 +388,7 @@ impl<'a> JitHook<'a> {
             .map(|m| self.module.strings.get(m.name).to_string())
             .unwrap_or_default();
         let mut further: Vec<String> = Vec::new();
-        let reason = if !self.is_osr_patchpoint_allowed(method_rid, header_pc) {
+        let reason = if !self.is_osr_loop_region_allowed(method_rid, header_pc) {
             "patchpoint not allowed here".to_string()
         } else if let Some((first, rest)) =
             zun_codegen::loop_region_rejections(self.module, method_rid, header_pc).split_first()
@@ -499,7 +499,7 @@ impl<'a> JitHook<'a> {
             return OsrLoop::Rejected;
         }
         if method_rid == 0
-            || !self.is_osr_patchpoint_allowed(method_rid, header_pc)
+            || !self.is_osr_loop_region_allowed(method_rid, header_pc)
             || !zun_codegen::loop_region_eligible(self.module, method_rid, header_pc)
         {
             return OsrLoop::Rejected;
@@ -568,6 +568,45 @@ impl<'a> JitHook<'a> {
             (handler.try_start as usize..handler.try_end as usize).contains(&target_pc)
                 || (handler.handler_start as usize..handler.handler_end as usize)
                     .contains(&target_pc)
+        })
+    }
+
+    /// The same question for a **loop region**, which is weaker.
+    ///
+    /// [`Self::is_osr_patchpoint_allowed`] refuses any header inside a `try`,
+    /// which is the `try { for (…) … } catch` shape — common enough that it
+    /// cost about 10x on a probe (828 ms against 83 for the same loop outside
+    /// the `try`). A region does not need the header to be outside every
+    /// handler; it needs every pc in the region to have the **same enclosing
+    /// handlers as the header**, so that the pc the interpreter rethrows at
+    /// routes the way the faulting pc would. A handler disjoint from the
+    /// region gives that vacuously, and one enclosing the whole region gives
+    /// it exactly. The translator checks the identical condition in
+    /// `osr_region_info`, so eligibility and translation agree.
+    ///
+    /// A header inside a handler *body* stays refused: routing does not need
+    /// that rule, but `finally` and rethrow state are not examined here.
+    fn is_osr_loop_region_allowed(&self, method_rid: u32, header_pc: usize) -> bool {
+        if method_rid == 0 {
+            return false;
+        }
+        let Some((start, end)) = zun_codegen::loop_region(self.module, method_rid, header_pc)
+        else {
+            return false;
+        };
+        let Some(method) = self.module.tables.method_defs.get(method_rid as usize - 1) else {
+            return false;
+        };
+        let Ok(body) = zun_module::read_body(&self.module.code, method.body_offset) else {
+            return false;
+        };
+        body.handlers.iter().all(|handler| {
+            let (ts, te) = (handler.try_start as usize, handler.try_end as usize);
+            let disjoint = te <= start || ts >= end;
+            let encloses = ts <= start && end <= te;
+            (disjoint || encloses)
+                && !(handler.handler_start as usize..handler.handler_end as usize)
+                    .contains(&header_pc)
         })
     }
 }

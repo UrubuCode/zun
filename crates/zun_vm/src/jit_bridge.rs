@@ -2188,26 +2188,70 @@ let t = 0;
         assert_eq!(plain, jitted);
     }
 
-    /// A handler inside the loop body, or a loop inside a `try`, keeps the loop on the
-    /// interpreter: `osr_region_info` refuses a handler that overlaps the region and
-    /// `is_osr_patchpoint_allowed` a header inside a protected range. The throw out of
-    /// the call is still caught (or not) exactly as Tier 0 does.
+    /// A handler **inside the loop body** keeps the loop on the interpreter:
+    /// `osr_region_info` refuses a handler whose try range overlaps the region
+    /// without containing it, because then a pc inside the region has a
+    /// different enclosing-handler set from the header and the pc the
+    /// interpreter rethrows at would route differently. The throw out of the
+    /// call is still caught exactly as Tier 0 catches it.
     #[test]
-    fn a_handler_in_or_around_an_osr_loop_keeps_it_interpreted() {
-        for body in [
-            "for (let k = 0; k < n; k++) { try { a = a + 1; } finally { c.acc += 1; } a = a + c.relay(); }",
-            "try { for (let k = 0; k < n; k++) { a = a + c.relay(); } } finally { c.acc += 5000; }",
-        ] {
-            let src = format!(
-                "{LOOP_CALL_PRELUDE}\
-                function guarded(c: C, n: number): number {{ let a = 0; {body} return a; }}\n\
-                for (let r = 0; r < 4; r++) {{ const c = new C(300); \
-                    try {{ console.log('ret', guarded(c, 500)); }} catch (e) {{ console.log('caught', String(e), c.n, c.acc); }} }}"
-            );
-            let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "guarded");
-            assert!(loops.is_empty(), "{body}: no loop may have run natively, got {loops:?}");
-            assert!(plain.0.iter().any(|l| l.starts_with("caught Error: t300 300")), "{plain:?}");
-            assert_eq!(plain, jitted);
-        }
+    fn a_handler_inside_an_osr_loop_keeps_it_interpreted() {
+        let body =
+            "for (let k = 0; k < n; k++) { try { a = a + 1; } finally { c.acc += 1; } a = a + c.relay(); }";
+        let src = format!(
+            "{LOOP_CALL_PRELUDE}\
+            function guarded(c: C, n: number): number {{ let a = 0; {body} return a; }}\n\
+            for (let r = 0; r < 4; r++) {{ const c = new C(300); \
+                try {{ console.log('ret', guarded(c, 500)); }} catch (e) {{ console.log('caught', String(e), c.n, c.acc); }} }}"
+        );
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "guarded");
+        assert!(loops.is_empty(), "no loop may have run natively, got {loops:?}");
+        assert!(plain.0.iter().any(|l| l.starts_with("caught Error: t300 300")), "{plain:?}");
+        assert_eq!(plain, jitted);
+    }
+
+    /// A loop **wholly inside** a `try`, by contrast, now runs natively.
+    ///
+    /// The old rule refused any header inside a protected range, which is the
+    /// ordinary `try { for (…) … } catch` shape and cost about 10x on a probe
+    /// (828 ms against 83 for the same loop outside the `try`). The region does
+    /// not need the header to be outside every handler: it needs every pc in
+    /// the region to have the same enclosing handlers as the header, which a
+    /// handler containing the whole region satisfies.
+    ///
+    /// The throw is what this pins. It comes out of a bridged callee while
+    /// native code is running the region, takes the `OSR_THROW` exit, and Tier
+    /// 0 routes it with its own handler search — so the `catch` must see the
+    /// same error, `a` must be the value it had at the throw (the exceptional
+    /// exit's locals were unobservable in-frame before this change and are
+    /// observable now), and `finally` must run once.
+    #[test]
+    fn a_loop_wholly_inside_a_try_runs_natively_and_still_throws_to_its_handler() {
+        let src = format!(
+            "{LOOP_CALL_PRELUDE}\
+            function guarded(c: C, n: number): number {{ let a = 0; \
+              try {{ for (let k = 0; k < n; k++) {{ a = a + c.relay(); }} }} \
+              catch (e) {{ console.log('inner', String(e), a); return -a; }} \
+              finally {{ c.acc += 5000; }} \
+              return a; }}\n\
+            for (let r = 0; r < 4; r++) {{ const c = new C(300); \
+                console.log('ret', guarded(c, 500), c.n, c.acc); }}"
+        );
+        let (plain, jitted, loops) = tier0_and_jit_osr_only(&src, "guarded");
+        assert_native_loops(&loops, "a loop wholly inside a `try` must run natively");
+        assert!(
+            loops.iter().all(|report| report.stats.deopts == 0),
+            "the enclosing handler must not make the loop deopt: {loops:?}"
+        );
+        // The callee throws on the 300th call, so `a` is 299 when it does.
+        assert!(
+            plain.0.iter().any(|l| l.starts_with("inner Error: t300 299")),
+            "the handler must see the error and the local as of the throw: {plain:?}"
+        );
+        assert!(
+            plain.0.iter().any(|l| l.starts_with("ret -299 300 5000")),
+            "the handler's return and `finally` must both take effect: {plain:?}"
+        );
+        assert_eq!(plain, jitted, "the two tiers must agree");
     }
 }
