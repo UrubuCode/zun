@@ -657,3 +657,34 @@ with a known cause, not as an artefact to discount.
 The lesson, and the reason both corrections are kept: **a probe written to
 defeat an optimisation has to change one thing.** Mine changed four, and the
 figure it produced survived into this file as a claim about Zun being faster.
+
+## The refusal pass, end to end (2026-12-21)
+
+Five refusals examined, four narrowed or removed, one reverted. Cumulative
+effect against the tree before the pass, same box, interleaved:
+
+| workload | before | after |
+|---|---|---|
+| `gcchurn` | 8,776 ms | **7,404** (-15.6%) |
+| `dynprops` | 1,912 | 1,900 |
+| `instanceofb` | 130 | 129 |
+| `compute_fn` | 226 | 224 |
+| `methods` | 165 | 168 |
+| `errors` | 414 | 431 (+4%) |
+| `alloc_obj` | 660 | 696 (+5.5%) |
+
+And the metric the pass was actually aimed at, over the 324 fixtures in
+`tests/`: **loops reaching native code went 45 -> 96.** Most of that is
+coverage rather than time in this table, because fixture loops are cold; it
+shows up as time only where a loop is hot, which is `gcchurn` here and the
+early-return probe (1,000 ms -> 81) elsewhere.
+
+The two small regressions are the same cost measured twice: eligibility and the
+translator now do more work per instruction, paid once per compile, which shows
+on the short benchmarks. A per-hunk bisect put it at ~3% and
+`docs/analysis/allocation-and-arenas.md` records why the 11% first reported was
+a degraded machine.
+
+What this pass did **not** touch is the two real gaps against .NET, `array` and
+`alloc`. Both are the storage representation, both are in the backlog, and no
+amount of refusal-narrowing reaches them.
