@@ -621,3 +621,39 @@ allocation carries a `Record`, an `AddrIndex` insert and a nursery-list push
 beside it against .NET's pointer bump. Both are the structural item in
 `docs/analysis/allocation-and-arenas.md`, and neither can be closed with the
 kind of guard or thunk that closed `obj_literal` and `gcchurn`.
+
+## Correction (2026-12-21, second pass): `virtual` is a real optimisation we lack
+
+The correction above claimed `virtual` was "an artefact, confirmed" and that
+"Zun's virtual dispatch is already faster than .NET's unfolded dispatch
+(~5 ns against ~10.5 ns)". **The first half is right and the second is wrong**,
+and it is wrong because the probe that produced it was not clean: to defeat the
+optimisation it used `all[(int)(i%2)].area()`, which adds an array load, an int
+conversion and a modulo to the loop body. The 31.5 ms it measured is that
+arithmetic plus a call, not a call.
+
+Re-measured with the loop body left intact and only the receiver made opaque —
+it arrives as an argument from a `[MethodImpl(NoInlining)]` producer, so the
+JIT cannot see its type — plus a control with the call replaced by the constant
+it returns:
+
+| | ms |
+|---|---|
+| as written (receiver built in the loop's method, override final) | 4.0 |
+| **opaque receiver, same loop body** | **12.1** |
+| no call at all, `s = s + 2` | 3.9 |
+
+- **The call really is eliminated when the type is known**: "as written" equals
+  the no-call control to within noise.
+- **A real virtual call costs .NET ~2.7 ns**, not 10.5. Zun's `virtual` row is
+  13 ms against that 12.1 ms, so **the dispatch is at parity, not ahead.**
+
+So this row is not "the other compiler deletes the work". .NET devirtualises a
+final override and inlines a constant-returning body, which is an ordinary
+optimisation Zun does not do — and per CLAUDE.md, Cranelift does no inlining,
+so it would have to live in the IL/MIR layer. Treat `virtual` as a real item
+with a known cause, not as an artefact to discount.
+
+The lesson, and the reason both corrections are kept: **a probe written to
+defeat an optimisation has to change one thing.** Mine changed four, and the
+figure it produced survived into this file as a claim about Zun being faster.
