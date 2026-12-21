@@ -422,3 +422,49 @@ translation time:
 So the remaining ~3% is the cost of eligibility and the translator doing more
 work per instruction, paid once per compile. It is not in the generated code,
 which is what the original 11% implied and what made it alarming.
+
+---
+
+## 9. Refusals converted, and one that is load-bearing for a reason nobody wrote down
+
+Running record of the "a refusal is not correctness" pass, so the next one does
+not re-derive it.
+
+| refusal | verdict | outcome |
+|---|---|---|
+| `numberCoerceStrict` outside the boxed-f64 shape | conservatism, convertible | tag guard + deopt exit (`956bc36c`); `obj_literal` 999 -> 56 ms |
+| `looseEquals` against a literal null | conservatism | inline nullish test (`850792d8`); `gcchurn` -13% |
+| `any`-field store / `newobj` | missing lowering | thunk + four lifted gates (`1af90cc8`); `gcchurn` -23% |
+| closure anywhere in the method refuses OSR | **reason expired** | narrowed to the hazard (`243ce3fe`); 507 refusals -> 33, 45 native loops -> 64, and **two pre-existing test failures were its doing** |
+| string in an `any` slot | **reason expired, refusal still needed** | reverted, see below |
+
+### The string case: a stale reason protecting a real dependency
+
+`packs_into` refuses `(Value::Str(_), JitKind::Other)` with the comment "a
+string would be interned on every call (the table is append-only)". That reason
+**did** expire: `d29335e8` (2026-11-29) made the string handle table collected,
+and `pack_builtin_result` already interns through the sweep-aware
+`Heap::intern_string_for_compiled`.
+
+Admitting it works, and is worth something: 64 loops reaching native code
+became **86**, and `osr-skip` fell from 212 to 188 over the 324 fixtures.
+
+It also **breaks a fixture**. `tests/syntax/scoping-functions-and-calls.ts`
+stops with `EvalError: code generation from strings disallowed` where it used to
+run to the end. A method taking a string in an `any` parameter now runs
+compiled, and compiled code cannot generate code from a string, so it raises
+where Tier 0 would have evaluated. The refusal was keeping `eval` on the tier
+that can do it, which is not what its comment says it is for.
+
+Reverted. The prerequisite is that compiled code reaching `eval` **bails to
+Tier 0 instead of raising** — at which point the string relaxation is free and
+worth 22 loops. That bail is its own change, and it is a correctness
+improvement on its own terms: raising `EvalError` because of which tier
+happened to run is a tier-visible behaviour, which the equivalence rule forbids.
+
+The general lesson, and the reason this table exists: **a stale rationale does
+not mean a removable refusal.** Two of the five above had expired reasons; one
+of those two was still doing necessary work, and only the fixture corpus said
+so. The closure guard was safe to narrow because its hazard is covered
+elsewhere by the VM's own value-level gates; the string refusal had no such
+backstop.
