@@ -566,7 +566,8 @@ to defeat the optimisation:
 
 ### Why an element read costs 12 ns
 
-Two causes, both structural, found by reading after the measurement:
+Two causes were listed here from reading the code, and the ordering was wrong.
+They are kept below with the measurement that corrects them:
 
 1. **`number[]` is stored as `Vec<Any>`** (`zun_core::arrays::ArrayStorage`).
    Every element of a statically typed `number[]` is a 16-byte carrier, so a
@@ -578,6 +579,50 @@ Two causes, both structural, found by reading after the measurement:
    .NET's is an inlined bounds-checked load. In an OSR region the typed path is
    refused outright ("array element load in an OSR loop region needs an Any
    carrier"), and `b_array`'s inner loop is an OSR region.
+
+#### Measured attribution (2026-12-21, 8-vCPU Colab high-mem box)
+
+The list above names a third cost without noticing it: `Heap::array_get` is
+`self.arrays.get(&(object.addr() as usize))` — **a hash lookup keyed by the
+object's address, per element** (`zun_gc/src/arrays.rs:11`; `arrays` is one of
+25 address-keyed `HashMap`s on `Heap`, `zun_gc/src/lib.rs:370`).
+
+Measured in situ with `elem_read.ts` against its control `elem_noread.ts`
+(150,000,000 reads; execution time only, best of 6, both probes reverted):
+
+| build | read | control | per element |
+|---|---|---|---|
+| HEAD | 2,019 ms | 743 ms | **8.51 ns** |
+| probe 1: one-entry memo replaces the hash lookup | 1,522 | 742 | 5.20 ns |
+| probe 2: thunk returns a constant, heap untouched | 1,516 | 745 | 5.14 ns |
+
+So the 8.51 ns splits:
+
+| layer | cost | share |
+|---|---|---|
+| the `extern "C"` call itself | 5.14 ns | **60%** |
+| the address-keyed hash lookup | 3.31 ns | **39%** |
+| `Vec<Any>` load + tag test + unbox | ~0.06 ns | **~1%** |
+
+**Cause 1 above is not measurably the cost.** The 16-byte carrier and its tag
+test are what the structural backlog item targets, and they are ~1% of the
+read. Probe 2 removes the entire heap access and lands within noise of probe 1,
+which still does the carrier load: once the call is paid for, the out-of-order
+core hides the loads behind it.
+
+What this redirects the work to: the element read must be **inlined** (60%),
+and inlining is impossible while the storage is only reachable through a hash
+lookup (39%) — so the storage has to be reachable from the object at a fixed
+offset. That is a narrower change than "variable-size payloads into the GC
+heap": it needs a length word and an element pointer at fixed slots, which is
+the `ArrayBuffer` shape the frozen-layout rule in `zun_core/src/lib.rs:70-88`
+already defines and whose comment says "the array stage depends on it".
+
+Caveat on probe 2: it measures a call whose callee is trivial, so it understates
+nothing on the call side but also cannot separate the raw call from the
+optimisation barrier it imposes on the loop (no unrolling, GC-live values spilled
+around the safepoint). Both are removed by inlining, so the split between them
+does not change what to do next.
 
 There is also a smaller, self-inflicted one worth recording:
 `eligible::array_load_is_any` reads the element as an `any` when **the next
