@@ -922,3 +922,41 @@ Same suite, same box: `array` reads **15–16 ms** against the 27 ms recorded in
 the table above (a slower box: its `local` row is 51 ms against 43.4). Against
 .NET's 4.4 ms the gap is no longer 6.1x. The row was never re-measured after
 the inline load landed; this is that measurement.
+
+### Correction (same day, second box): the 3.5% does not replicate
+
+The table above is wrong, and the way it is wrong is the point.
+
+Re-measured on a second 8-vCPU box (a faster one: the suite's `local` row reads
+44 ms here against 51 there), with the `alloc` and `string` rows lifted out of
+the suite into standalone programs scaled up 5x and 20x so that a 1 ms timer
+granularity is not the measurement, and with the two binaries **strictly
+alternating** — base, new, base, new — over 13 repetitions:
+
+| workload | base (min) | new (min) | |
+|---|---|---|---|
+| `alloc`, 15,000,000 objects | 679 ms | 673 | −0.9% |
+| `string`, 4,000,000 appends | 501 | 510 | +1.8% |
+
+Both are inside the run-to-run spread (the 13 samples of each span ~12%).
+**The change is performance-neutral.** What it buys is a `Record` at half the
+size and an object that can state its own size; it does not buy 3.5%.
+
+Three methodology faults produced the number that was published, each of which
+would have been caught by one more check:
+
+1. **The suite's own rows are integers in milliseconds**, and the small ones sit
+   at 8–20 ms, so one tick is 5–12%. Running the suite with the *same binary
+   under two names* produced `array` −8.3% and `string` +11.1%. Any row under
+   ~100 ms in that suite is below this harness's resolution; the earlier
+   "`string` 32 → 42" scare was the same artefact.
+2. **The 3.5% came from the `alloc` row measured inside the suite**, where it
+   runs tenth, on a heap that nine other benchmarks have grown — the state
+   `docs/analysis/allocation-and-arenas.md` §6 explicitly warns not to compare
+   across. Standalone and alternating, the difference disappears.
+3. **A second machine was never consulted** before publishing. One box is a
+   sample of one.
+
+The rule this adds to the two already in this file: **alternate the binaries
+within every repetition, scale the workload until a timer tick is noise, and
+reproduce on a second machine before writing a percentage down.**
