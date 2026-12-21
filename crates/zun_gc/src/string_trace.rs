@@ -114,13 +114,13 @@ impl Heap {
             match string_slots.get(&object.type_rid()) {
                 Some(slots) => {
                     for &slot in slots.iter() {
-                        if slot < record.field_count {
+                        if slot < object.field_count() {
                             strings.mark_word(object.field(slot));
                         }
                     }
                 }
                 None => {
-                    for slot in 0..record.field_count {
+                    for slot in 0..object.field_count() {
                         strings.mark_word(object.field(slot));
                     }
                 }

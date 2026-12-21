@@ -67,6 +67,70 @@ pub const SLOT_SIZE: usize = 8;
 pub const OBJECT_HEADER_SLOTS: usize = 2;
 
 // ---------------------------------------------------------------------------
+// The header word: what the object is, and how big it is
+//
+// Slot 0 is one 64-bit word. Its low half is the type id (a `TypeDef` rid, or
+// `BUILTIN_BASE + kind` for a built-in), which is what `Obj::type_rid` has
+// always read. Its high half was unused, and now carries the object's body
+// size: the field count and the inline payload length.
+//
+// Why there and not in the `Record` beside the object, where they used to
+// live: an allocation is a pointer bump plus one header store, and everything
+// written *beside* the object is a second cache line touched per allocation
+// and a second structure to keep in step. The size belongs to the object for
+// the same reason CoreCLR's method table does -- it makes the object
+// self-describing, so a region of them can be walked linearly without
+// consulting a table, and it halves `Record`.
+//
+// Both halves of the high word are 16 bits. That is exactly enough and not
+// generous: an object must fit in one heap chunk (`CHUNK_SLOTS`, 64Ki slots),
+// so the header plus the body is at most 65536 slots and neither part can
+// reach 65536 on its own. `object_header` asserts it rather than truncating.
+// ---------------------------------------------------------------------------
+
+/// Largest field count or payload length the header word can hold.
+pub const MAX_HEADER_BODY_SLOTS: usize = u16::MAX as usize;
+
+/// Compose an object's header word. The one place the encoding is written;
+/// `header_type_id`, `header_field_count` and `header_payload_slots` are the
+/// only readers.
+/// The bound is a `debug_assert`: this runs on every allocation, and the
+/// allocator's own "an object fits in one chunk" assertion already refuses
+/// anything this could truncate.
+#[inline]
+pub const fn object_header(type_id: u32, field_count: usize, payload_slots: usize) -> u64 {
+    debug_assert!(
+        field_count <= MAX_HEADER_BODY_SLOTS && payload_slots <= MAX_HEADER_BODY_SLOTS,
+        "object body does not fit the header word"
+    );
+    (type_id as u64) | ((field_count as u64) << 32) | ((payload_slots as u64) << 48)
+}
+
+/// The type id in a header word: a `TypeDef` rid, or `BUILTIN_BASE + kind`.
+#[inline]
+pub const fn header_type_id(header: u64) -> u32 {
+    header as u32
+}
+
+/// The field count in a header word.
+#[inline]
+pub const fn header_field_count(header: u64) -> usize {
+    ((header >> 32) & 0xffff) as usize
+}
+
+/// The inline payload length, in slots, in a header word.
+#[inline]
+pub const fn header_payload_slots(header: u64) -> usize {
+    (header >> 48) as usize
+}
+
+/// Total slots an object with this header occupies: header, fields, payload.
+#[inline]
+pub const fn header_total_slots(header: u64) -> usize {
+    OBJECT_HEADER_SLOTS + header_field_count(header) + header_payload_slots(header)
+}
+
+// ---------------------------------------------------------------------------
 // Variable-size objects with an inline payload
 //
 // This is CoreCLR's `ArrayBase` shape (`vm/object.h:435-452`): the component

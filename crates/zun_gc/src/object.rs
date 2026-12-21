@@ -14,7 +14,32 @@ impl Obj {
     }
 
     pub fn type_rid(self) -> u32 {
-        unsafe { *self.0 as u32 }
+        zun_core::header_type_id(self.header())
+    }
+
+    /// The object's header word (slot 0): its type id and its body size.
+    #[inline]
+    pub fn header(self) -> u64 {
+        unsafe { *self.0 }
+    }
+
+    /// Field slots the object was allocated with, from its own header.
+    #[inline]
+    pub fn field_count(self) -> usize {
+        zun_core::header_field_count(self.header())
+    }
+
+    /// Inline payload slots after the fields, from its own header.
+    #[inline]
+    pub fn payload_slots(self) -> usize {
+        zun_core::header_payload_slots(self.header())
+    }
+
+    /// Total slots the object occupies: header, fields and inline payload.
+    /// This is what makes a bump-allocated region walkable without a table.
+    #[inline]
+    pub fn total_slots(self) -> usize {
+        zun_core::header_total_slots(self.header())
     }
 
     /// The built-in kind this object was allocated as, or `None` for an

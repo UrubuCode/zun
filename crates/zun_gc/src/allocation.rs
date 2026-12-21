@@ -35,16 +35,19 @@ impl Heap {
     /// How many field slots the object was allocated with, if it is a live
     /// managed object.
     ///
-    /// The object header does not record this, so a name-based field lookup
-    /// (`obj.name` on an `any`) has no other way to tell that the layout it
-    /// resolved does not belong to this object. It can resolve the wrong
-    /// layout if it assumed a built-in had a `TypeDef`. Built-ins now carry a
-    /// `BUILTIN_BASE + kind` id that no `TypeDef` rid can equal, but a user
-    /// instance can still be read with the wrong layout.
+    /// A name-based field lookup (`obj.name` on an `any`) has no other way to
+    /// tell that the layout it resolved does not belong to this object. It can
+    /// resolve the wrong layout if it assumed a built-in had a `TypeDef`.
+    /// Built-ins carry a `BUILTIN_BASE + kind` id that no `TypeDef` rid can
+    /// equal, but a user instance can still be read with the wrong layout.
+    ///
+    /// The count comes from the object's own header; the record is still
+    /// consulted, because only it knows whether the object is alive, and a
+    /// freed object's header is not cleared.
     pub fn field_count(&self, object: Obj) -> Option<usize> {
         let index = self.addr_index.get(object.addr() as usize)?;
         let record = self.records.get(index)?;
-        record.alive.then_some(record.field_count)
+        record.alive.then(|| object.field_count())
     }
 
     /// Allocate an object. `kind` is required, not defaulted: a site that does
@@ -79,16 +82,19 @@ impl Heap {
         payload_slots: usize,
     ) -> Obj {
         let body = field_count + payload_slots;
-        let header = match kind.builtin_id() {
+        let type_id = match kind.builtin_id() {
             Some(id) => {
                 debug_assert_eq!(type_rid, 0, "a built-in {kind:?} has no TypeDef rid");
-                id as u64
+                id
             }
             None => {
                 debug_assert!(type_rid < zun_core::BUILTIN_BASE, "TypeDef rid in the built-in band");
-                type_rid as u64
+                type_rid
             }
         };
+        // The header carries the size as well as the id, so the object can
+        // answer how big it is without a record beside it.
+        let header = zun_core::object_header(type_id, field_count, payload_slots);
         let identity_hash = self.allocate_identity_hash();
         self.allocations = self.allocations.saturating_add(1);
         if !self.free_nursery.is_empty() {
@@ -135,8 +141,6 @@ impl Heap {
         }
         let record = Record {
             addr: base,
-            field_count,
-            payload_slots,
             alive: true,
             marked: false,
             generation: Generation::Young,
@@ -191,8 +195,6 @@ impl Heap {
             *addr.add(1) = identity_hash;
         }
         let record = &mut self.records[idx];
-        record.field_count = field_count;
-        record.payload_slots = payload_slots;
         record.alive = true;
         record.marked = false;
         record.generation = Generation::Young;

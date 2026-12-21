@@ -858,3 +858,67 @@ alternating pairs because this row varies by 20% between runs).
   to agree with the handler search Tier 0 performs.
 - **A loop header inside a handler body**, where `finally` and rethrow state
   were not examined.
+
+## `alloc`: the object's size moves into its header (2026-12-21)
+
+`docs/analysis/allocation-and-arenas.md` §6 named this row's cause as
+per-object bookkeeping written *beside* the object, and the fix as
+"bookkeeping that lives in the object's own header instead of a `Record`
+beside it". This is the first slice of that: the header word's unused high
+half now carries the field count and the inline payload length, and `Record`
+is `{addr, alive, marked, generation}` — half of what it was.
+
+### The measurement that nearly sent this the wrong way
+
+A microprobe calling `Heap::alloc` in a loop said 15.86 ns -> 13.77 ns per
+object, −13%. End to end the same change was **+5.7% on `alloc_obj`**. Two
+separate mistakes, both worth keeping:
+
+1. **The first version of the probe did not collect.** Allocating two million
+   objects with no collection made `records` and `nursery_records` grow, so
+   the two `Vec::push`es paid for reallocation and first-touch page faults and
+   measured 10.2 ns and 5.7 ns. With the collector running — every object dead
+   immediately, as in the real workload — `records.push` is ~1.2 ns, because
+   `free_records.pop` recycles. The analysis doc had already found this from
+   the other direction (disabling collection made the workload *slower*); the
+   probe reproduced the error anyway.
+2. **`object_header` asserted its bounds with `assert!`.** That is a compare, a
+   branch and a panic landing pad on every allocation, and it was the entire
+   regression. As `debug_assert!` — the allocator's "an object fits in one
+   chunk" assertion already refuses anything that could truncate — the same
+   change becomes a win.
+
+### Result
+
+Interleaved A/B, best of 12, alternating every repetition:
+
+| workload | before | after | |
+|---|---|---|---|
+| `alloc_obj` | 1,002 ms | 989 | −1.3% |
+| `gcchurn` | 9,705 | 9,551 | −1.6% |
+| `methods` | 243 | 242 | −0.4% |
+| `bench/dotnet` `alloc` row | 194–197 | 186–192 | **≈−3.5%** |
+
+Modest, and much less than the probe promised, for a reason worth stating:
+**a size is read far more often than it is written.** Allocation writes it
+once; marking, sweeping, free-list bucketing and relocation all read it. Moving
+it from a dense `Record` array into the objects themselves trades a cheaper
+write for scattered reads, and most of the saving goes back. What survives is
+the halved `Record`.
+
+The value of the slice is therefore as much structural as it is the 3.5%: an
+object is now self-describing, which is what a linear walk over a bump-allocated
+region needs. That walk is how `nursery_records` could stop being a per-object
+push, which is the next candidate.
+
+One API changed: `CompactionPlan::reclaimable_slots` is gone. A dead record's
+storage has been swept — released, poisoned, or handed to a new object — so its
+header is no longer its own to read. Both production callers read `live_slots`
+only; a test asserted the removed field.
+
+### Side note: the `array` row, after the inline element read
+
+Same suite, same box: `array` reads **15–16 ms** against the 27 ms recorded in
+the table above (a slower box: its `local` row is 51 ms against 43.4). Against
+.NET's 4.4 ms the gap is no longer 6.1x. The row was never re-measured after
+the inline load landed; this is that measurement.

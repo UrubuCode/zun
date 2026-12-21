@@ -948,7 +948,6 @@ fn compaction_plan_reports_reclaimable_storage_without_moving_objects() {
     assert_eq!(plan.live_objects, 1);
     assert_eq!(plan.reclaimable_objects, 1);
     assert_eq!(plan.live_slots, zun_core::OBJECT_HEADER_SLOTS + 2);
-    assert_eq!(plan.reclaimable_slots, zun_core::OBJECT_HEADER_SLOTS + 3);
     assert_eq!(live.addr(), live_addr);
     assert!(!heap.addr_index.contains(dead.addr() as usize));
 }
@@ -2887,4 +2886,72 @@ fn a_null_receiver_reads_as_no_element_rather_than_crashing() {
     let null = unsafe { Obj::from_addr(std::ptr::null_mut()) };
     assert_eq!(heap.array_get(null, 0), None);
     assert_eq!(heap.array_get(null, 7), None);
+}
+#[test]
+#[ignore = "timing probe"]
+fn alloc_cost_probe_steady() {
+    // Mimics `bench/dotnet` b_alloc: every object dies immediately, and the
+    // collector runs often enough that `records`, `nursery_records` and the
+    // nursery chunks all reach steady state instead of growing. The
+    // non-collecting probe overstates both pushes, because there they pay for
+    // `Vec` growth and first-touch page faults the real workload does not.
+    let batch = 20_000;
+    let batches = 40;
+    let mut best = u128::MAX;
+    for _ in 0..5 {
+        let mut heap = Heap::new();
+        let mut roots: Vec<Obj> = Vec::new();
+        let mut spent = 0u128;
+        for _ in 0..batches {
+            let start = std::time::Instant::now();
+            for _ in 0..batch {
+                std::hint::black_box(heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 2).addr());
+            }
+            spent += start.elapsed().as_nanos();
+            unsafe { heap.collect_and_compact(&mut roots, &|_| std::rc::Rc::from(vec![])) };
+        }
+        best = best.min(spent);
+    }
+    println!("ALLOC {:.2} ns/object", best as f64 / (batch * batches) as f64);
+}
+
+#[test]
+fn an_object_reports_its_own_size_from_its_header() {
+    let mut heap = Heap::new();
+    for (fields, payload) in [(0, 0), (1, 0), (0, 3), (7, 2), (300, 5)] {
+        let object = heap.alloc_with_payload(1, zun_core::RuntimeKind::TypedInstance, fields, payload);
+        assert_eq!(object.field_count(), fields, "fields of ({fields}, {payload})");
+        assert_eq!(object.payload_slots(), payload, "payload of ({fields}, {payload})");
+        assert_eq!(
+            object.total_slots(),
+            zun_core::OBJECT_HEADER_SLOTS + fields + payload
+        );
+        assert_eq!(object.type_rid(), 1, "the size must not disturb the type id");
+        assert_eq!(heap.field_count(object), Some(fields));
+    }
+    // A built-in keeps its `BUILTIN_BASE + kind` id, whose high bit sits in the
+    // same half-word as the type id and must not leak into the size.
+    let array = heap.alloc_array(0);
+    assert_eq!(
+        array.type_rid(),
+        zun_core::RuntimeKind::Array.builtin_id().unwrap()
+    );
+    assert_eq!(array.field_count(), 0);
+    assert_eq!(array.payload_slots(), zun_core::ARRAY_ELEMENTS_PAYLOAD_SLOTS);
+}
+
+#[test]
+fn the_header_word_round_trips_both_sizes_to_the_limit() {
+    let max = zun_core::MAX_HEADER_BODY_SLOTS;
+    for (id, fields, payload) in [
+        (0u32, 0usize, 0usize),
+        (1, max, 0),
+        (u32::MAX, 0, max),
+        (zun_core::BUILTIN_BASE, max, max),
+    ] {
+        let header = zun_core::object_header(id, fields, payload);
+        assert_eq!(zun_core::header_type_id(header), id);
+        assert_eq!(zun_core::header_field_count(header), fields);
+        assert_eq!(zun_core::header_payload_slots(header), payload);
+    }
 }

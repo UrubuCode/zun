@@ -222,7 +222,7 @@ impl Heap {
                          but `buffers` disagrees"
                     ));
                 }
-                if record.payload_slots == 0 {
+                if object.payload_slots() == 0 {
                     violations.push(format!(
                         "ArrayBuffer {addr:#x} has no length word (payload_slots == 0)"
                     ));

@@ -547,10 +547,17 @@ impl Heap {
         r.marked = false;
         let addr = r.addr;
         let address = addr as usize;
-        let body = r.field_count + r.payload_slots;
-        // Read the header id before the payload branch below can zero it.
-        let header_id = (!addr.is_null()).then(|| unsafe { *addr } as u32);
-        if r.payload_slots != 0 && !addr.is_null() {
+        // Read the header before the payload branch below can zero it: the
+        // object's size and id both live in it, and this is the last moment it
+        // is still this object's own. A released record has no storage to ask,
+        // and its free-list bucket is never used (it is queued by address, and
+        // `released_dead` takes the null ones).
+        let header = (!addr.is_null()).then(|| unsafe { *addr });
+        let body = header.map_or(0, |header| {
+            zun_core::header_field_count(header) + zun_core::header_payload_slots(header)
+        });
+        let header_id = header.map(zun_core::header_type_id);
+        if header.is_some_and(|header| zun_core::header_payload_slots(header) != 0) {
             // An inline-payload object is recognised by its header, not by a
             // side-table entry, so a stale handle to a dead one would otherwise
             // keep reading its bytes until the block is reused. Dropping the

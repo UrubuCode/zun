@@ -125,7 +125,6 @@ pub struct CompactionPlan {
     pub live_objects: usize,
     pub reclaimable_objects: usize,
     pub live_slots: usize,
-    pub reclaimable_slots: usize,
 }
 
 /// What a safepoint whose allocation budget is spent should collect.
@@ -830,26 +829,30 @@ impl Heap {
         self.allocated_since_compaction = 0;
     }
 
-    /// Calculate the amount of live and reclaimable object storage.
+    /// Calculate the amount of live object storage, and how many records are
+    /// reclaimable.
     ///
     /// This is the first plan-phase primitive for future compaction. It has no
     /// side effects and deliberately does not relocate or rewrite references.
+    ///
+    /// Dead records are counted but not measured. An object's size lives in its
+    /// own header now, and a dead record's storage has been swept: it may have
+    /// been released (a null address), poisoned, or handed to a new object, so
+    /// its header is no longer its own to read. No caller needed the figure --
+    /// both production callers read `live_slots` only.
     pub fn compaction_plan(&self) -> CompactionPlan {
         self.records.iter().fold(
             CompactionPlan {
                 live_objects: 0,
                 reclaimable_objects: 0,
                 live_slots: 0,
-                reclaimable_slots: 0,
             },
             |mut plan, record| {
-                let slots = record.total_slots();
                 if record.alive {
                     plan.live_objects += 1;
-                    plan.live_slots += slots;
+                    plan.live_slots += record.total_slots();
                 } else {
                     plan.reclaimable_objects += 1;
-                    plan.reclaimable_slots += slots;
                 }
                 plan
             },
