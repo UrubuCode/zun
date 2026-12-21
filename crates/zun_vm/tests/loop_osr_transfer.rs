@@ -233,3 +233,53 @@ fn a_declined_native_attempt_advances_the_tiering_counter_once() {
          compiling it means the call arm attempted the hook more than once"
     );
 }
+
+/// A loop that ends by `return` must not be demoted as a ping-pong.
+///
+/// A `ret` inside an OSR region leaves through the deopt machinery, because
+/// the entry was reached mid-method and Tier 0 owns the method's return. The
+/// ping-pong policy counts a deopt as wasted work and demotes after eight, so
+/// without `OsrDeoptSite::leaves_loop` a function that returns from its loop
+/// was demoted on its eighth call and ran interpreted for the rest of the
+/// program. Measured on a 2,500,000-iteration loop: 37 ms per call for calls
+/// 0-7, then 810 ms. This pins the counting, not the time: a demoted loop is
+/// reported, and reporting none is the claim.
+#[test]
+fn a_loop_that_returns_is_not_demoted_as_a_ping_pong() {
+    // `trail` keeps the method itself off Tier 1 (a dynamic member access it
+    // cannot lower), so the loop can only reach native code through OSR --
+    // which is the path that registers the `ret` deopt site.
+    let src = "function find(n: number, stop: number): number { \
+                 const trail: any = { seen: 0 }; \
+                 let s: number = 0; \
+                 let i: number = 0; \
+                 while (i < n) { \
+                   if (i == stop) { return s; } \
+                   s = s + i; i = i + 1; \
+                 } \
+                 print(trail.seen); \
+                 return s; } \
+               function main() { \
+                 let total: number = 0; let r: number = 0; \
+                 while (r < 12) { total = total + find(400, 300); r = r + 1; } \
+                 print(total); }";
+    let module = load(src);
+    let jit = zun_codegen::Jit::new(&module).unwrap();
+    let hook = zun_vm::JitHook::with_threshold(jit, &module, 2);
+    let mut hooked = CaptureOutput::default();
+    run_with(&module, &mut hooked, Some(&hook)).unwrap();
+
+    let mut plain = CaptureOutput::default();
+    run_with(&module, &mut plain, None).unwrap();
+    assert_eq!(plain.lines, hooked.lines, "the answer must not change");
+
+    let demoted: Vec<_> = hook
+        .osr_loop_report()
+        .into_iter()
+        .filter(|report| report.demoted)
+        .collect();
+    assert!(
+        demoted.is_empty(),
+        "a loop whose exit is a `return` was demoted as a ping-pong: {demoted:?}"
+    );
+}

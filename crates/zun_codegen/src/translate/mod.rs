@@ -1034,7 +1034,7 @@ impl Translator<'_> {
                         // The site is the state before the `ret` pops, so the
                         // operand stays on the reconstructed stack: Tier 0 pops
                         // it itself, exactly as the arm below would have.
-                        self.emit_deopt_exit(cond, here, &stack)?;
+                        self.emit_deopt_exit_kind(cond, here, &stack, true)?;
                         // The condition is the constant 1, so the block
                         // `emit_deopt_exit` leaves current is unreachable. It is
                         // still a block and Cranelift requires it terminated, so

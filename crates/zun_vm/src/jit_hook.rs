@@ -973,8 +973,13 @@ impl CallHook for JitHook<'_> {
             }
         }
         self.osr_transfers.set(self.osr_transfers.get() + 1);
+        // A site that **leaves the loop** is not a ping-pong: a `return` inside
+        // an OSR region exits through the deopt machinery because Tier 0 owns
+        // the method's return, and it never re-enters. Counting it demoted such
+        // a loop on its eighth call and ran it interpreted thereafter --
+        // measured at 37 ms per call before and 810 ms after.
         let deopted = resume != zun_codegen::OSR_THROW
-            && zun_codegen::OsrDeoptSite::stack_at(sites, resume).is_some();
+            && zun_codegen::OsrDeoptSite::is_guard_failure_at(sites, resume);
         drop(jit);
         drop(loops);
         let stats = {

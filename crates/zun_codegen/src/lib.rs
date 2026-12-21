@@ -214,9 +214,34 @@ pub const OSR_THROW: u64 = u64::MAX;
 pub struct OsrDeoptSite {
     pub resume_pc: u32,
     pub stack: Vec<JitKind>,
+    /// Whether taking this exit means the loop is **done**, not that a guard
+    /// failed: the `ret` inside an OSR region leaves through the deopt
+    /// machinery because Tier 0 owns the method's return, and such an exit
+    /// never re-enters the loop.
+    ///
+    /// The ping-pong policy counts a deopt as wasted work and demotes a loop
+    /// after eight. A loop that ends by `return` takes this exit **every**
+    /// call, so without this flag it was demoted on the eighth call and ran
+    /// interpreted for the rest of the program: measured at 37 ms per call for
+    /// calls 0-7 and 810 ms from call 8 on, a 22x cliff introduced by
+    /// `702109c4` and caught before it reached a benchmark.
+    pub leaves_loop: bool,
 }
 
 impl OsrDeoptSite {
+    /// Whether the site at `pc` is a **guard failure** — a deopt the ping-pong
+    /// policy should count as wasted work — rather than an exit that ends the
+    /// loop. `false` when there is no site at `pc` at all, which is an ordinary
+    /// loop exit.
+    pub fn is_guard_failure_at(sites: &[OsrDeoptSite], pc: u64) -> bool {
+        let Ok(pc) = u32::try_from(pc) else {
+            return false;
+        };
+        sites
+            .binary_search_by_key(&pc, |site| site.resume_pc)
+            .is_ok_and(|index| !sites[index].leaves_loop)
+    }
+
     /// The operand-stack kinds of the site at `pc` in `sites` (sorted by pc), if any.
     pub fn stack_at(sites: &[OsrDeoptSite], pc: u64) -> Option<&[JitKind]> {
         let pc = u32::try_from(pc).ok()?;

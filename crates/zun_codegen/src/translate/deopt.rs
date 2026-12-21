@@ -65,12 +65,20 @@ impl Translator<'_> {
 
     /// Record the descriptor of the site at `resume_pc`. There is at most one per
     /// PC: a second registration must describe the same stack.
-    fn register_deopt_site(&mut self, resume_pc: u32, stack: Vec<JitKind>) -> Result<(), String> {
+    fn register_deopt_site(
+        &mut self,
+        resume_pc: u32,
+        stack: Vec<JitKind>,
+        leaves_loop: bool,
+    ) -> Result<(), String> {
         if let Some(existing) = self
             .deopt_sites
-            .iter()
+            .iter_mut()
             .find(|site| site.resume_pc == resume_pc)
         {
+            // The stress mode can register the same pc first; a site is
+            // leaving-the-loop if any registration says so.
+            existing.leaves_loop |= leaves_loop;
             // A translation failure must stay soft: the host turns an `Err` into a
             // rejected loop, which keeps running in Tier 0. A panic here would take
             // the process down for a compile-time disagreement.
@@ -81,8 +89,11 @@ impl Translator<'_> {
             }
             return Ok(());
         }
-        self.deopt_sites
-            .push(crate::OsrDeoptSite { resume_pc, stack });
+        self.deopt_sites.push(crate::OsrDeoptSite {
+            resume_pc,
+            stack,
+            leaves_loop,
+        });
         Ok(())
     }
 
@@ -101,6 +112,19 @@ impl Translator<'_> {
         cond: Value,
         resume_pc: usize,
         stack: &[Slot],
+    ) -> Result<(), String> {
+        self.emit_deopt_exit_kind(cond, resume_pc, stack, false)
+    }
+
+    /// [`Self::emit_deopt_exit`], stating whether taking the exit **ends the
+    /// loop** rather than abandoning a guard. See `OsrDeoptSite::leaves_loop`:
+    /// the ping-pong policy must not count a `return` as wasted work.
+    pub(crate) fn emit_deopt_exit_kind(
+        &mut self,
+        cond: Value,
+        resume_pc: usize,
+        stack: &[Slot],
+        leaves_loop: bool,
     ) -> Result<(), String> {
         let out_ptr = match self.osr_exit.as_ref() {
             Some(exit) => exit.out_ptr,
@@ -127,7 +151,7 @@ impl Translator<'_> {
             }
             kinds.push(slot.1);
         }
-        self.register_deopt_site(resume_pc, kinds)?;
+        self.register_deopt_site(resume_pc, kinds, leaves_loop)?;
 
         let cold = self.builder.create_block();
         let cont = self.builder.create_block();
