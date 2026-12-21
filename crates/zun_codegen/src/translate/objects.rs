@@ -23,11 +23,13 @@ impl Translator<'_> {
             return Err("stack underflow at newobj".into());
         }
         let args: Vec<Slot> = stack.split_off(stack.len() - count);
-        if args.iter().any(|&(_, kind)| kind == JitKind::Other) {
-            return Err("newobj with an any field initializer has no lowered form".into());
-        }
         // A `null` (an `Object`-kind zero) may only initialize a class-reference field.
         for (i, &(_, kind)) in args.iter().enumerate() {
+            // An `any` initializer has no object slot to agree with: it is
+            // stored through the heap's side table after the allocation, below.
+            if kind == JitKind::Other {
+                continue;
+            }
             let field = self
                 .zm
                 .tables
@@ -58,7 +60,39 @@ impl Translator<'_> {
         // Store each field as a full i64 slot (same encoding the
         // interpreter uses), at the shared core layout offset.
         for (i, (val, kind)) in args.into_iter().enumerate() {
-            if kind == JitKind::Object {
+            // Keyed on the **field**, not on the value: `class C { f: any = 5 }`
+            // pushes a number for an `any` field, and that still belongs in the
+            // side table rather than the object's slot.
+            let field_is_any = self
+                .zm
+                .tables
+                .field_defs
+                .get((field_start as usize + i).wrapping_sub(1))
+                .is_some_and(|f| f.kind == zun_il::FIELD_ANY);
+            if field_is_any {
+                // The side table, through the same thunk `stfld` uses and the
+                // same `Heap::store_any_field` Tier 0 runs. `undefined` is the
+                // absence of an entry, so a carrier that is `undefined` could
+                // be skipped; it is stored anyway, because `box_any` of an
+                // explicit `undefined` and a never-written field are the same
+                // observable state and the extra store keeps the two paths
+                // from having to agree about which one this was.
+                let any = if kind == JitKind::Other {
+                    self.any_of((val, kind))?
+                } else {
+                    self.box_to_any(val, kind)?
+                };
+                let payload = self.join_payload(any);
+                let store = self.import(
+                    "zun_jit_store_any_field",
+                    &[types::I64, types::I64, types::I64, types::I64],
+                    &[],
+                );
+                let field = self.builder.ins().iconst(types::I64, i as i64);
+                self.builder
+                    .ins()
+                    .call(store, &[ptr, field, any.tag, payload]);
+            } else if kind == JitKind::Object {
                 let store = self.store_ref_fref();
                 let field = self.builder.ins().iconst(types::I64, i as i64);
                 self.builder.ins().call(store, &[ptr, field, val]);

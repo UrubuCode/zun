@@ -471,25 +471,60 @@ fn field_jit_ok(module: &Module, field_rid: u32) -> bool {
 }
 
 /// Whether an instruction's field/type operand references only JIT types.
-fn instr_fields_ok(module: &Module, instr: &zun_il::Instruction, bridge_available: bool) -> bool {
+/// `in_loop_region` admits the `any`-field forms. They are lowered, but a method
+/// that reaches them can still meet a *different* unlowered shape further on
+/// (a numeric array store of an `any`, for one), and in a whole-method
+/// translation that is a hard compile failure where eligibility already said
+/// yes. In a loop region the same failure only keeps the loop interpreted, so
+/// the relaxation is safe there and the gain is there too: an allocating loop
+/// over a class with an `any` field is what `bench/gcchurn` is.
+fn instr_fields_ok(
+    module: &Module,
+    instr: &zun_il::Instruction,
+    bridge_available: bool,
+    in_loop_region: bool,
+) -> bool {
     match (instr.opcode, instr.operand) {
         // A read of an `any` field is lowered as a side-table lookup through a host thunk
         // (`zun_jit_load_any_field`); the write has no lowering.
+        // The read's relaxation predates this and is not gated on the region:
+        // it has shipped for whole methods.
         (Opcode::LoadField, Operand::Token(t)) => {
             field_jit_ok(module, t.rid())
                 || (bridge_available
                     && dyn_receiver_lowering_enabled()
                     && field_is_any(module, t.rid()))
         }
-        (Opcode::StoreField, Operand::Token(t)) => field_jit_ok(module, t.rid()),
+        // The write is now lowered too, through `zun_jit_store_any_field`, the
+        // counterpart of the read's thunk: both call the `Heap` function Tier 0
+        // calls. The translator still declines a receiver whose layout is not
+        // statically the field's owner, because the foreign path carries one
+        // word per operand and an `any` is two.
+        (Opcode::StoreField, Operand::Token(t)) => {
+            field_jit_ok(module, t.rid())
+                || (bridge_available
+                    && in_loop_region
+                    && dyn_receiver_lowering_enabled()
+                    && field_is_any(module, t.rid()))
+        }
         // A static field's declared type must be JIT-representable; the helpers
         // store it in the shared `Any` statics slot by that kind.
         (Opcode::LoadStatic | Opcode::StoreStatic, Operand::Token(t)) => {
             field_jit_ok(module, t.rid())
         }
+        // A class holding an `any` field is constructible now: its initializer
+        // goes to the side table through the same store thunk, after the
+        // allocation. Before this, one `any` field kept every allocating loop
+        // of that class on Tier 0 -- which is what `bench/gcchurn` is.
         (Opcode::NewObj, Operand::Token(t)) => {
             match module.tables.type_defs.get(t.rid() as usize - 1) {
-                Some(ty) => (ty.field_start..ty.field_end).all(|r| field_jit_ok(module, r)),
+                Some(ty) => (ty.field_start..ty.field_end).all(|r| {
+                    field_jit_ok(module, r)
+                        || (bridge_available
+                            && in_loop_region
+                            && dyn_receiver_lowering_enabled()
+                            && field_is_any(module, r))
+                }),
                 None => false,
             }
         }
@@ -1082,7 +1117,7 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
                 Some("needs the exception bridge")
             } else if !opcode_supported(instr.opcode, instr) {
                 Some("opcode not lowered")
-            } else if !instr_fields_ok(module, instr, true) {
+            } else if !instr_fields_ok(module, instr, true, true) {
                 Some("field kind not lowered")
             } else if !callvirt_is_non_overridden(module, instr, &string_method_rids) {
                 Some("overridden virtual call")
@@ -2149,6 +2184,54 @@ fn any_operand_forms_rejections(
                     }
                 }
             }
+            // `stfld` of an **`any` field** takes an `any` value: the lowering
+            // stores it through `zun_jit_store_any_field` rather than into the
+            // object's slot, so the carrier is what it wants. The receiver is
+            // still a reference, which `require_reference_receiver` enforces in
+            // the translator and which depth 1 checks here. A typed field keeps
+            // the generic rule below, where an `any` value has no lowering.
+            Opcode::StoreField
+                if matches!(instr.operand, Operand::Token(t) if field_is_any(module, t.rid())) =>
+            {
+                if producer_of(module, instrs, i, 1)
+                    .is_some_and(|p| pushes_any(module, body, instrs, p))
+                {
+                    out.push(format!(
+                        "StoreField of an any field on an any receiver at {here:#06x}"
+                    ));
+                }
+            }
+            // `newobj` of a class with an `any` field, for the same reason: each
+            // `any` initializer is stored to the side table after the
+            // allocation. An initializer for a typed field must still not be an
+            // `any`, so the fields are checked one by one against their own
+            // kind rather than the opcode being admitted wholesale.
+            Opcode::NewObj
+                if matches!(instr.operand, Operand::Token(t)
+                    if module.tables.type_defs.get(t.rid() as usize - 1).is_some_and(|ty| {
+                        (ty.field_start..ty.field_end).any(|r| field_is_any(module, r))
+                    })) =>
+            {
+                let Operand::Token(token) = instr.operand else {
+                    continue;
+                };
+                let Some(ty) = module.tables.type_defs.get(token.rid() as usize - 1) else {
+                    continue;
+                };
+                let count = (ty.field_end - ty.field_start) as usize;
+                for (position, field_rid) in (ty.field_start..ty.field_end).enumerate() {
+                    // The last field was pushed last, so it is at depth 0.
+                    let depth = count - 1 - position;
+                    let initializer_is_any = producer_of(module, instrs, i, depth)
+                        .is_some_and(|p| pushes_any(module, body, instrs, p));
+                    if initializer_is_any && !field_is_any(module, field_rid) {
+                        out.push(format!(
+                            "NewObj with an any initializer for a typed field at {here:#06x}"
+                        ));
+                        break;
+                    }
+                }
+            }
             op if !any_aware(op) => {
                 // Every other operator reads its operands as numbers or references.
                 if let zun_il::StackEffect::Fixed { pops, .. } = op.stack_effect() {
@@ -2626,7 +2709,7 @@ fn method_candidate(
         return Err("ArrayPop shape (array kind / return kind)".into());
     }
     // Reject methods whose field/newobj operands touch non-JIT types.
-    if let Some(i) = instrs.iter().find(|i| !instr_fields_ok(module, i, bridge_available)) {
+    if let Some(i) = instrs.iter().find(|i| !instr_fields_ok(module, i, bridge_available, false)) {
         return Err(format!(
             "field kind of {:?} {}",
             i.opcode,
@@ -2801,7 +2884,7 @@ pub fn method_blockers(module: &Module, method_rid: u32) -> Vec<String> {
             Some(format!("opcode {:?} needs the exception bridge", i.opcode))
         } else if !opcode_supported(i.opcode, i) {
             first_unsupported(std::slice::from_ref(i))
-        } else if !instr_fields_ok(module, i, true) {
+        } else if !instr_fields_ok(module, i, true, false) {
             Some(format!("field kind of {:?}", i.opcode))
         } else {
             None

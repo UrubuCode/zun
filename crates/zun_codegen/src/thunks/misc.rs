@@ -449,6 +449,31 @@ pub unsafe extern "C" fn zun_jit_load_any_field(
     1
 }
 
+/// Store `(tag, payload)` into the `any`-kind field `slot` of `owner`.
+///
+/// The counterpart of [`zun_jit_load_any_field`], and the write Tier 1 had no
+/// lowering for: `Heap::store_any_field` is the same function Tier 0's
+/// `value::store_field` calls for a `FIELD_ANY` slot, so the write barrier and
+/// the side-table placement are shared rather than reimplemented.
+///
+/// # Safety
+/// `owner` must be a live managed object of a class whose `slot`-th field is of
+/// kind `FIELD_ANY`, and the caller must keep it rooted across the call: the
+/// payload may be a managed reference and the barrier reads the owner.
+pub unsafe extern "C" fn zun_jit_store_any_field(owner: i64, slot: i64, tag: i64, payload: i64) {
+    if slot < 0 {
+        return;
+    }
+    let Some(value) = JitAnyAbi::from_raw_words(tag as u64, payload as u64).into_any() else {
+        // An unrepresentable tag cannot reach here from compiled code -- the
+        // carrier was built by `box_any` or read from another `any` -- and
+        // dropping the store is the one answer that cannot corrupt the heap.
+        return;
+    };
+    let owner = unsafe { zun_gc::Obj::from_addr(owner as *mut u64) };
+    zun_gc::with_current_heap_mut(|heap| heap.store_any_field(owner, slot as usize, value));
+}
+
 /// `<kind>ArrayGetAny`: copy one typed-array element into the dynamic carrier.
 ///
 /// The element is read by `Heap::typed_array_get_any`, the same function Tier 0's

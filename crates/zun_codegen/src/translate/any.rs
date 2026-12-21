@@ -1109,6 +1109,49 @@ impl Translator<'_> {
 }
 
 impl Translator<'_> {
+    /// Whether this instruction consumes an `any` **into an `any`-kind field**,
+    /// which both `stfld` and `newobj` lower through
+    /// `zun_jit_store_any_field`. A `newobj` qualifies when any field of the
+    /// class is `any`; `op_new_obj` then checks each initializer against its own
+    /// field, and eligibility checks the same thing, so the two cannot disagree
+    /// about which class is constructible.
+    fn any_field_consumer(&self, instr: &zun_il::Instruction, stack: &[Slot]) -> bool {
+        let Operand::Token(token) = instr.operand else {
+            return false;
+        };
+        let field_is_any = |rid: u32| {
+            self.zm
+                .tables
+                .field_defs
+                .get((rid as usize).wrapping_sub(1))
+                .is_some_and(|f| f.kind == zun_il::FIELD_ANY)
+        };
+        match instr.opcode {
+            Opcode::StoreField => field_is_any(token.rid()),
+            // Per operand, not per instruction: a class may hold an `any` field
+            // *and* typed ones, and an `any` initializer for a typed field has
+            // no lowering. Answering `true` for the whole `newobj` dispensed
+            // with the check for every initializer, which let such a method
+            // past the gate and fail later inside the translator.
+            Opcode::NewObj => self
+                .zm
+                .tables
+                .type_defs
+                .get((token.rid() as usize).wrapping_sub(1))
+                .is_some_and(|ty| {
+                    let count = (ty.field_end - ty.field_start) as usize;
+                    let top = stack.len().saturating_sub(count);
+                    (ty.field_start..ty.field_end).enumerate().all(
+                        |(position, field_rid)| match stack.get(top + position) {
+                            Some(&(_, JitKind::Other)) => field_is_any(field_rid),
+                            _ => true,
+                        },
+                    )
+                }),
+            _ => false,
+        }
+    }
+
     /// Refuse an opcode whose operands include an `any` unless the opcode has a
     /// lowered form for it. The IL is not strictly typed (an `any` can reach a
     /// number parameter, an arithmetic operand or a field store without an
@@ -1116,9 +1159,17 @@ impl Translator<'_> {
     /// number or an address.
     pub(crate) fn refuse_any_operands(
         &self,
-        opcode: Opcode,
+        instr: &zun_il::Instruction,
         stack: &[Slot],
     ) -> Result<(), String> {
+        let opcode = instr.opcode;
+        // An `any`-kind field takes an `any`: both `stfld` and `newobj` store
+        // it through `zun_jit_store_any_field` rather than into the object's
+        // slot. Decided per field, not per opcode, so an `any` reaching a
+        // *typed* field is still refused below.
+        if self.any_field_consumer(instr, stack) {
+            return Ok(());
+        }
         let handles_any = matches!(
             opcode,
             Opcode::Nop

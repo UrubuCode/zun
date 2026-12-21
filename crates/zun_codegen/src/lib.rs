@@ -509,6 +509,7 @@ impl Jit {
         }
         builder.symbol("zun_jit_array_length", zun_jit_array_length as *const u8);
         builder.symbol("zun_jit_load_any_field", zun_jit_load_any_field as *const u8);
+        builder.symbol("zun_jit_store_any_field", zun_jit_store_any_field as *const u8);
         builder.symbol("zun_jit_any_to_number", zun_jit_any_to_number as *const u8);
         builder.symbol("zun_jit_string_length", zun_jit_string_length as *const u8);
         builder.symbol(

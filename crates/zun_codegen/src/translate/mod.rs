@@ -811,7 +811,7 @@ impl Translator<'_> {
             // An `any` reaches an operator only through the forms lowered for it. Any
             // other consumer would read its tag as a number or a reference, so refuse
             // it here rather than miscompile (the method stays on Tier 0).
-            self.refuse_any_operands(instr.opcode, &stack)?;
+            self.refuse_any_operands(instr, &stack)?;
 
             // Test-only: the stress mode forces a deopt exit before this instruction.
             self.maybe_stress_deopt(instrs, i, offset_of_index[i], &stack);
@@ -1313,7 +1313,14 @@ impl Translator<'_> {
                     let (kind, slot) = self.field_info(&instr.operand)?;
                     let (val, val_kind) = stack.pop().ok_or("stack underflow")?;
                     let (ptr, ptr_kind) = stack.pop().ok_or("stack underflow")?;
-                    require_reference_agreement(val_kind, kind, "stfld value")?;
+                    // An `any` field takes any representation: the store boxes
+                    // what it is given, so the reference-agreement rule (which
+                    // reads "a null reference cannot be represented") does not
+                    // apply. Without this skip, `a.next = b` for a typed `b`
+                    // was refused before reaching the lowering below.
+                    if kind != JitKind::Other {
+                        require_reference_agreement(val_kind, kind, "stfld value")?;
+                    }
                     require_reference_receiver(ptr_kind, "stfld")?;
                     let field_rid = field_token_rid(&instr.operand)?;
                     self.emit_null_check(
@@ -1353,9 +1360,39 @@ impl Translator<'_> {
                             Some(join)
                         }
                     };
+                    // An `any` field is not in the object's slot at all: it
+                    // lives in the heap's side table, so the store is the
+                    // counterpart of the `zun_jit_load_any_field` read. The
+                    // thunk calls `Heap::store_any_field`, which is what Tier 0
+                    // runs, so the barrier and the placement are shared.
+                    if kind == JitKind::Other {
+                        // The typed half of the layout branch; a receiver whose
+                        // layout is not the owner's took the foreign path
+                        // above, which carries an `any` as its two words
+                        // already (`pack_bridge_args`).
+                        // The value is boxed when it arrives typed: `o.f = 1`
+                        // and `o.f = other` push a number or a reference, not a
+                        // carrier, and the field holds a carrier.
+                        let any = if val_kind == JitKind::Other {
+                            self.any_of((val, val_kind))?
+                        } else {
+                            self.box_to_any(val, val_kind)?
+                        };
+                        let payload = self.join_payload(any);
+                        self.builder.declare_value_needs_stack_map(ptr);
+                        let store = self.import(
+                            "zun_jit_store_any_field",
+                            &[types::I64, types::I64, types::I64, types::I64],
+                            &[],
+                        );
+                        let field = self.builder.ins().iconst(types::I64, slot as i64);
+                        self.builder
+                            .ins()
+                            .call(store, &[ptr, field, any.tag, payload]);
+                    }
                     // An array field is a managed reference like an object field: it
                     // takes the host store, which runs the generational write barrier.
-                    if matches!(kind, JitKind::Object | JitKind::Array) {
+                    else if matches!(kind, JitKind::Object | JitKind::Array) {
                         self.builder.declare_value_needs_stack_map(ptr);
                         self.builder.declare_value_needs_stack_map(val);
                         let store = self.store_ref_fref();
