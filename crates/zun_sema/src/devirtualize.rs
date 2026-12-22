@@ -53,6 +53,9 @@ pub struct DevirtReport {
     /// of that name. Not expected for a checked program; counted rather than
     /// asserted, and the call is left virtual.
     pub unresolved: usize,
+    /// Sites left virtual because the override's signature differs from the
+    /// statically resolved method's. See [`Signature`].
+    pub incompatible: usize,
 }
 
 /// Rewrite every `MethodCall` on a provably exact receiver into the
@@ -84,6 +87,51 @@ struct MethodTable {
     by_class: Vec<HashMap<String, FuncIndex>>,
     bases: Vec<Option<ClassIndex>>,
     names: Vec<String>,
+    signatures: Vec<Signature>,
+}
+
+/// What must match between the statically resolved method and the override
+/// before a `callvirt` may become a `call`.
+///
+/// `callvirt` adapts arity at run time (`zun_interp`'s `call_inner` pads or
+/// drops arguments); `call` does not, and the verifier pops exactly the
+/// callee's parameter count. So devirtualising `base.a(x)` to an override
+/// declared `a(x, y?)` leaves the site one operand short, and the method fails
+/// verification with `StackUnderflow` rather than running slower. Shipped once,
+/// in `3e4eaa8e`, and caught by `tests/classes/overrides-with-other-parameters`.
+///
+/// The receiver's own type is excluded deliberately: slot 0 is the instance,
+/// and an override legitimately narrows it to its own class.
+#[derive(PartialEq)]
+struct Signature {
+    param_count: u16,
+    params: Vec<crate::hir::Ty>,
+    rest_param: Option<u16>,
+    return_ty: crate::hir::Ty,
+    is_async: bool,
+    is_generator: bool,
+    declares_this: bool,
+}
+
+impl Signature {
+    fn of(f: &Function) -> Self {
+        Self {
+            param_count: f.param_count,
+            // Slot 0 is the receiver; compare only the declared parameters.
+            params: f
+                .locals
+                .iter()
+                .take(f.param_count as usize)
+                .skip(1)
+                .cloned()
+                .collect(),
+            rest_param: f.rest_param,
+            return_ty: f.return_ty.clone(),
+            is_async: f.is_async,
+            is_generator: f.is_generator,
+            declares_this: f.declares_this,
+        }
+    }
 }
 
 impl MethodTable {
@@ -106,6 +154,22 @@ impl MethodTable {
             by_class,
             bases: classes.iter().map(|class| class.base).collect(),
             names: functions.iter().map(|f| f.name.clone()).collect(),
+            signatures: functions.iter().map(Signature::of).collect(),
+        }
+    }
+
+    /// Whether a site resolved to `func` may be rewritten to call `target`.
+    /// See [`Signature`] for why anything but an exact match is refused.
+    fn signatures_agree(&self, func: FuncIndex, target: FuncIndex) -> bool {
+        if func == target {
+            return true;
+        }
+        match (
+            self.signatures.get(func as usize),
+            self.signatures.get(target as usize),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
         }
     }
 
@@ -311,6 +375,13 @@ fn rewrite_expr(
         report.unresolved += 1;
         return;
     };
+    // The argument list at this site was built for `func`'s signature. `call`
+    // does not adapt arity the way `callvirt` does, so an override that
+    // declares different parameters must stay virtual.
+    if !table.signatures_agree(*func, target) {
+        report.incompatible += 1;
+        return;
+    }
     let taken = std::mem::replace(&mut expr.kind, ExprKind::Null);
     let ExprKind::MethodCall { args, .. } = taken else {
         unreachable!("matched immediately above");
