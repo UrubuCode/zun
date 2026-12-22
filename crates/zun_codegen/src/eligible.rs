@@ -1234,7 +1234,22 @@ pub fn loop_region_rejections(module: &Module, method_rid: u32, target_pc: usize
     for instr in &instrs {
         let next = offset + instr.encoded_len();
         if offset >= start && offset < end {
-            let why = if requires_exception_bridge(instr.opcode, true) {
+            // The same gate `pending_channel_rejection` applies to a whole
+            // method, which the region path never had. An operation in
+            // `may_raise_unsignalled` raises a catchable error in Tier 0 that
+            // compiled code cannot signal, so a handler around it stops
+            // catching: `try { for (..) { new Array(-1) } } catch` throws and
+            // is caught interpreted, and runs to completion compiled. Harmless
+            // outside a protected region (a known gap of those lowerings), and
+            // a divergence inside one. Regions became able to contain this
+            // when a loop wholly inside a `try` started compiling.
+            let in_try = body
+                .handlers
+                .iter()
+                .any(|h| (h.try_start as usize) <= offset && offset < h.try_end as usize);
+            let why = if in_try && may_raise_unsignalled(instr) {
+                Some("raises a catchable error the channel cannot carry, inside a protected region")
+            } else if requires_exception_bridge(instr.opcode, true) {
                 Some("needs the exception bridge")
             } else if !opcode_supported(instr.opcode, instr) {
                 Some("opcode not lowered")

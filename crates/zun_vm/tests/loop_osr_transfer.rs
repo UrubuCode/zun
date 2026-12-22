@@ -283,3 +283,17 @@ fn a_loop_that_returns_is_not_demoted_as_a_ping_pong() {
         "a loop whose exit is a `return` was demoted as a ping-pong: {demoted:?}"
     );
 }
+
+
+/// The same operation outside a protected region stays compilable: the gate is
+/// about a handler that would stop catching, not about the operation.
+#[test]
+fn an_array_length_loop_outside_a_try_still_compiles() {
+    let src = "function main() { let n = 0; let i = 0;\n\
+               while (i < 1000) { const a = new Array(2); n = n + a.length; i = i + 1; }\n\
+               print(n); }";
+    let (plain, hooked, transfers) = run_both(src, 2);
+    assert_eq!(plain, ["2000"]);
+    assert_eq!(plain, hooked);
+    assert!(transfers > 0, "the region must still be compiled");
+}
