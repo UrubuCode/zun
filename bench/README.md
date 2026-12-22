@@ -1634,3 +1634,34 @@ now runs the barrier the product ships — and not for a number.
 `the_nursery_is_one_contiguous_range_when_the_platform_reserves_one` asserted
 the reservation only on Windows; it now asserts it on both supported backends,
 which is what would have caught this.
+
+## The collection cadence, swept instead of guessed (2026-12-22)
+
+A productive collection reset the allocation budget to 256, so in a workload
+whose objects all die that was the cadence, permanently. The number predates
+a dead young object being free to collect, and nothing had re-examined it.
+`ZUN_GC_INTERVAL` now overrides it, which is how it was chosen.
+
+Min of 5 per cell, each program in its own process:
+
+| | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 65536 |
+|---|---|---|---|---|---|---|---|
+| `alloc_probe` | 811 ms | 696 | **632** | 613 | 611 | 611 | 615 |
+| `alloc_obj` | 838 | 714 | **648** | 647 | 635 | 651 | 639 |
+| `methods` | 216 | 181 | **161** | 162 | 165 | — | — |
+| `dynprops` | 2,556 | 2,551 | **2,606** | 2,943 | 2,755 | — | — |
+| `gcchurn` | 9,706 | — | — | — | 9,551 | — | — |
+| `errors` | 592 | — | — | — | 562 | — | — |
+
+**1024 is the default now.** It takes the allocation rows down 20–25% and
+leaves `dynprops` where it was; past it the only row still moving is
+`dynprops`, and it moves the wrong way (+15% at 2048).
+
+**The heap does not grow.** Peak RSS on `alloc_probe` is 43,680 KB at 256,
+43,520 at 1024's neighbourhood and 43,796 at 65536 — flat across a 256x
+change in the count trigger, because the nursery's *byte* budget is what
+actually binds once the count stops firing first. That flatness is also why
+the rows plateau.
+
+Taken with the fast dead path above, the `alloc_probe` figure is 1,077 ms
+before either change and 632 after: **−41%**.

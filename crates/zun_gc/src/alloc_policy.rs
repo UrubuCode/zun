@@ -17,7 +17,30 @@ use super::Heap;
 use std::sync::OnceLock;
 
 /// Allocations a safepoint lets pass before collecting, before any adaptation.
-const GC_INTERVAL: u32 = 256;
+///
+/// `ZUN_GC_INTERVAL` overrides it, which is how the value is chosen rather
+/// than guessed: a productive collection resets the budget to this number, so
+/// in a workload whose objects all die it is the cadence, permanently.
+fn gc_interval() -> u32 {
+    static INTERVAL: OnceLock<u32> = OnceLock::new();
+    *INTERVAL.get_or_init(|| {
+        std::env::var("ZUN_GC_INTERVAL")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(GC_INTERVAL)
+    })
+}
+
+/// The default [`gc_interval`], chosen by sweeping it rather than by guessing.
+///
+/// It was 256, from before a dead young object was free to collect. Measured
+/// across 256, 512, 1024, 2048, 4096, 16384 and 65536 (`bench/README.md`),
+/// the allocation rows improve until about 1024 and then flatten, because the
+/// nursery's *byte* budget takes over as the binding trigger -- peak RSS is
+/// the same at 256 and at 65536. Past 1024 the only row that still moves is
+/// `dynprops`, and it moves the wrong way: +15% at 2048.
+const GC_INTERVAL: u32 = 1024;
 /// The ceiling the interval doubles towards.
 const MAX_GC_INTERVAL: u32 = 16 * 1024;
 /// The allocation budget never drops below `live objects / LIVE_BUDGET_DIVISOR`.
@@ -43,7 +66,7 @@ pub(crate) fn initial_gc_interval() -> u32 {
 }
 
 fn initial_interval_with(stress: Option<u32>) -> u32 {
-    stress.unwrap_or(GC_INTERVAL)
+    stress.unwrap_or_else(gc_interval)
 }
 
 fn next_interval_with(
@@ -66,7 +89,7 @@ fn next_interval_with(
     let base = if reclaimed == 0 || high_survival {
         current.saturating_mul(2).min(MAX_GC_INTERVAL)
     } else {
-        GC_INTERVAL
+        gc_interval()
     };
     // A collection marks the whole live heap, so its cost grows with the live
     // object count. Collecting every 256 allocations while tens of thousands of
@@ -135,7 +158,9 @@ mod tests {
 
     #[test]
     fn resets_budget_when_collection_is_productive() {
-        assert_eq!(next_gc_interval(2048, 8, 16, 0), 256);
+        // The default, not a literal: this test is about the reset, and the
+        // value it resets to is chosen by measurement elsewhere.
+        assert_eq!(next_gc_interval(2048, 8, 16, 0), super::GC_INTERVAL);
     }
 
     #[test]
@@ -159,7 +184,7 @@ mod tests {
 
     #[test]
     fn initial_budget_follows_the_stress_setting() {
-        assert_eq!(initial_interval_with(None), 256);
+        assert_eq!(initial_interval_with(None), super::GC_INTERVAL);
         assert_eq!(initial_interval_with(Some(1)), 1);
         assert_eq!(initial_interval_with(Some(16)), 16);
     }
