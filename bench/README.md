@@ -1244,3 +1244,65 @@ What CoreCLR does once per allocation context (8 KB) or per collection that
 Zun does per object: budget accounting, zeroing bookkeeping, liveness and
 generation bookkeeping, and address-to-object indexing — which CoreCLR never
 needs at all, because its roots are exact.
+
+## `virtual`: the call is gone, and the row barely moves (2026-12-22)
+
+Zun now does what RyuJIT does to this program. A `callvirt` whose receiver is
+a local bound once to a `new` of a named class, never assigned and never
+captured, is rewritten to a direct call on that class's override
+(`zun_sema::devirtualize`), and the inliner then takes the body. The IL of
+`b_virtual`'s loop is now:
+
+```text
+ldloc 1; const.f64 2; add.f64
+```
+
+No call at all — the same end state RyuJIT reaches, by the same route
+(exact-type devirtualisation of a single-def local, then always-inline).
+
+### And it buys 0.33 ns per call
+
+`bench/virt_split.ts` splits the row into three loops of 30,000,000
+iterations: the row as written, the same loop calling a free function, and the
+loop with the call replaced by the constant. Built twice, with and without
+`ZUN_NO_DEVIRT=1`:
+
+| | devirt off | devirt on |
+|---|---|---|
+| `virtual` | 123 ms | **113** |
+| `direct` | 114 | 113 |
+| `none` | 113 | 113 |
+
+The optimisation lands exactly on the floor. But the floor is 113 ms, so a
+whole virtual call — three loads, an indirect call, a null check and an
+exception-pending test — was costing **10 ms over 30,000,000 iterations, or
+0.33 ns**. On the suite's row that is 12 ms to 11, which is one tick of a
+millisecond timer.
+
+This was predicted before it was built: the loop is latency-bound on the `s`
+accumulator, so the dispatch issues in its shadow. The right lesson is the one
+that keeps being relearned here — **measure the part, not the row**. The
+earlier "~4 ns per virtual call" was 12 ms over 3,000,000 *iterations*, which
+is the loop, and was never a measurement of a call.
+
+### So what is the `virtual` row's remaining 11 ms against .NET's 4.1?
+
+The loop. Both sides count with a `double`, both do one add and one compare,
+and .NET runs it at 1.37 ns per iteration against our 3.77. Nothing left in
+that row is dispatch, inlining or allocation: it is the arithmetic loop
+itself, plus the compiled back-edge poll. That is the same thing the `array`
+row's analysis points at, and it is now the most valuable thing to measure
+next — with the Cranelift `vcode` of the inner loop, not with another ratio.
+
+### Blast radius
+
+The inliner also stopped type-checking a parameter the callee never reads,
+which is what lets a devirtualised member inline: the receiver's slot carries
+the exact class while the argument carries the local's declared base type, and
+they will not match even though the body ignores both. One test changed as a
+result, and the change is an improvement:
+`a_passed_literal_stays_an_object` passed `{x: 1}` to `function take(v: any)
+{ return 1; }`, which now inlines to `1`, so the literal escapes nowhere, is
+scalar-replaced, and the loop reaches Tier 1. The output is unchanged. It is
+split in two: the new case asserts the better outcome, and the refusal is
+still tested with a callee that actually reads its parameter.

@@ -857,6 +857,10 @@ fn check_once(
         let report = crate::prove::prove_program_with(&hir_program, top_level_count, partial);
         checker.emit_specializations(program, &mut hir_program, &report, top_level_count);
     }
+    // A virtual call on a local that provably holds one exact class names that
+    // class's override directly; see `devirtualize`. Before the inliner, as in
+    // RyuJIT, because the direct call is what the inliner can take.
+    crate::devirtualize::devirtualize_exact_calls(&mut hir_program);
     // Tiny free-function calls are inlined before counters are promoted, so a
     // counter read inside an inlined body is wrapped like any other read.
     crate::inline::inline_tiny_calls(&mut hir_program);

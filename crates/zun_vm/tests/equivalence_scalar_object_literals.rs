@@ -227,13 +227,39 @@ fn a_compared_literal_stays_an_object() {
     );
 }
 
-/// Passed to a function, so the callee could do anything with it. node: `3000`.
+/// Passed to a function that ignores it, so after inlining nothing receives
+/// it. node: `3000`.
+///
+/// This asserted a refusal until the inliner stopped type-checking a parameter
+/// the callee never reads (`inline::try_inline`). `take` returns `1` without
+/// touching `v`, so the call is replaced by `1`, the literal is passed to
+/// nothing, and the escape the refusal was protecting against no longer
+/// exists: the literal is scalarised and the loop reaches Tier 1. The answer
+/// is unchanged, which is the part that matters.
+///
+/// The refusal itself is still tested, by every other case in this file whose
+/// escape survives inlining — `a_returned_literal_stays_an_object`,
+/// `a_stored_literal_stays_an_object` and the identity cases above.
 #[test]
-fn a_passed_literal_stays_an_object() {
-    refused(
+fn a_literal_passed_to_a_callee_that_ignores_it_is_scalarised() {
+    agrees(
         "passed",
         &format!(
             "function take(v: any): number {{ return 1; }}\n{}",
+            hot_loop("{ x: 1 }", "a = a + take(o);")
+        ),
+        &["3000"],
+    );
+}
+
+/// Passed to a function that actually reads it, so the callee could do
+/// anything with it and the literal must stay an object. node: `3000`.
+#[test]
+fn a_passed_literal_stays_an_object() {
+    refused(
+        "passed and read",
+        &format!(
+            "function take(v: any): number {{ return v === null ? 0 : 1; }}\n{}",
             hot_loop("{ x: 1 }", "a = a + take(o);")
         ),
         &["3000"],

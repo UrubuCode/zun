@@ -8,6 +8,7 @@
 
 pub mod check;
 pub mod concrete_closure;
+pub mod devirtualize;
 pub mod hir;
 pub mod inline;
 pub mod loop_counters;

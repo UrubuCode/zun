@@ -214,7 +214,7 @@ fn template(
     members: &HashSet<FuncIndex>,
     config: Config,
 ) -> Result<Template, InlineBail> {
-    if members.contains(&index) {
+    if members.contains(&index) && reads_receiver(f) {
         return Err(InlineBail::Member);
     }
     if f.is_async
@@ -398,10 +398,14 @@ fn inline_expr(expr: &mut Expr, templates: &Templates, config: Config, r: &mut I
     for child in expr_children(expr) {
         inline_expr(child, templates, config, r);
     }
-    let ExprKind::Call { func, args } = &expr.kind else {
-        return;
+    // A `StaticCall` is here because `devirtualize` named one body at what the
+    // source wrote as a virtual call. It is as inlinable as a `Call`; whether
+    // the body can stand without its receiver was decided in `template`.
+    let (func, args) = match &expr.kind {
+        ExprKind::Call { func, args } | ExprKind::StaticCall { func, args } => (*func, args),
+        _ => return,
     };
-    match try_inline(expr, *func, args, templates, config) {
+    match try_inline(expr, func, args, templates, config) {
         Ok(replacement) => {
             *expr = replacement;
             r.inlined += 1;
@@ -419,6 +423,38 @@ fn is_literal(e: &Expr) -> bool {
 
 fn is_simple_arg(e: &Expr) -> bool {
     is_literal(e) || matches!(e.kind, ExprKind::Local(_))
+}
+
+/// Whether a class member's body mentions its receiver.
+///
+/// A member is normally refused as a template, because the receiver is slot 0
+/// and substituting it raises questions this inliner does not answer (the
+/// receiver's own evaluation order, and a `this` that is not a plain local).
+/// A member that never mentions slot 0 raises none of them: `area() { return
+/// 2; }` is a function of nothing, and once
+/// [`crate::devirtualize`] has named it at a call site there is no reason to
+/// keep the call.
+///
+/// Deliberately coarse -- any mention of slot 0, read or otherwise, refuses --
+/// because the cost of being wrong here is a miscompile and the cost of being
+/// conservative is one missed inline.
+fn reads_receiver(f: &Function) -> bool {
+    fn walk(e: &mut Expr) -> bool {
+        matches!(
+            e.kind,
+            ExprKind::Local(0)
+                | ExprKind::CellLoad { slot: 0 }
+                | ExprKind::CellRef { slot: 0 }
+                | ExprKind::CellStore { slot: 0, .. }
+                | ExprKind::Assign { slot: 0, .. }
+        ) || expr_children(e).into_iter().any(walk)
+    }
+    // Any other shape is refused as a template anyway; say "yes" so this
+    // function is never the reason one is accepted.
+    let [Stmt::Return(Some(body))] = f.body.as_slice() else {
+        return true;
+    };
+    walk(&mut body.clone())
 }
 
 fn try_inline(
@@ -441,6 +477,14 @@ fn try_inline(
         return Err(InlineBail::ArgumentNotSimple);
     }
     for (i, a) in args.iter().enumerate() {
+        // A parameter the body never reads is substituted nowhere, so its
+        // declared type cannot reach the result. This is what lets a
+        // devirtualised member inline: the receiver's slot is typed with the
+        // exact class, while the argument carries the local's declared base
+        // type, and the two will not match even though the body ignores both.
+        if !t.reads.iter().any(|r| r.slot == i) {
+            continue;
+        }
         if t.locals.get(i) != Some(&a.ty) {
             return Err(InlineBail::ArgumentNotSimple);
         }
