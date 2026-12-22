@@ -184,8 +184,19 @@ pub const ARRAY_ELEMENTS_LEN_SLOT: usize = OBJECT_HEADER_SLOTS;
 /// sits at `ptr + i * ANY_SIZE`.
 pub const ARRAY_ELEMENTS_PTR_SLOT: usize = OBJECT_HEADER_SLOTS + 1;
 
-/// Payload slots a managed array reserves for the two words above.
-pub const ARRAY_ELEMENTS_PAYLOAD_SLOTS: usize = 2;
+/// Slot holding the length a managed array *reports* — its `length` property,
+/// which for an `arguments` object is the fixed own property rather than the
+/// backing array's live length.
+///
+/// Not the dense-prefix length above: a sparse array's `length` is larger, and
+/// an `arguments` object's is independent of both. This is what
+/// `ArrayStorage::reported_len` answers, and the one definition the
+/// interpreter's `ArrayLength`, the `zun_jit_array_length` thunk and compiled
+/// code all read.
+pub const ARRAY_LENGTH_SLOT: usize = OBJECT_HEADER_SLOTS + 2;
+
+/// Payload slots a managed array reserves for the three words above.
+pub const ARRAY_ELEMENTS_PAYLOAD_SLOTS: usize = 3;
 
 /// Slot holding an `ArrayBuffer`'s length word.
 pub const ARRAY_BUFFER_LENGTH_SLOT: usize = OBJECT_HEADER_SLOTS;

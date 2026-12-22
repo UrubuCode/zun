@@ -7,14 +7,79 @@
 use super::*;
 
 impl Translator<'_> {
+    /// `a.length`, inline and with no call on any path.
+    ///
+    /// This was a host call per evaluation — a thread-local heap lookup and a
+    /// hash probe of `Heap::arrays` — and `for (j = 0; j < a.length; j++)` is
+    /// the commonest loop in JavaScript. Worse than its own cost: a call in a
+    /// loop spills every live floating-point value, because the managed
+    /// convention has no callee-saved FP register (the back-edge poll's cold
+    /// call was 113 ms against 29 on `bench/loop_floor.ts` for exactly that).
+    ///
+    /// The lowering is **total**, so there is no cold block and nothing to
+    /// merge back: `zun_jit_array_length` answers `-1` for anything that is
+    /// not an array, including a null receiver, and so does this. The two
+    /// guards are the first two of `emit_array_load_inline`, in the same order
+    /// and for the same reason — the header read needs the address to be real.
+    ///
+    /// It depends on "labelled `Array`" implying "has storage", which
+    /// `Heap::arrays_without_storage` is the backstop for.
     pub(crate) fn op_array_length(&mut self, stack: &mut Vec<Slot>) -> Result<(), String> {
+        const ARRAY_ID: i64 = match zun_core::RuntimeKind::Array.builtin_id() {
+            Some(id) => id as i64,
+            None => unreachable!(),
+        };
         let (array, kind) = stack.pop().ok_or("stack underflow")?;
         if kind == JitKind::Object {
             self.builder.declare_value_needs_stack_map(array);
         }
-        let length = self.array_length_fref();
-        let inst = self.builder.ins().call(length, &[array]);
-        let result = self.builder.inst_results(inst)[0];
+        // `ZUN_CALL_ARRAY_LEN=1` emits the host call this replaced, so one
+        // binary measures both. Answers the same thing, only slower.
+        if std::env::var_os("ZUN_CALL_ARRAY_LEN").is_some() {
+            let length = self.array_length_fref();
+            let inst = self.builder.ins().call(length, &[array]);
+            let result = self.builder.inst_results(inst)[0];
+            stack.push((result, JitKind::Num(NumKind::U64)));
+            return Ok(());
+        }
+        let merge = self.builder.create_block();
+        self.builder.append_block_param(merge, types::I64);
+        let typed = self.builder.create_block();
+        let fast = self.builder.create_block();
+        let miss = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+
+        let non_null = self.builder.ins().icmp_imm(IntCC::NotEqual, array, 0);
+        self.builder.ins().brif(non_null, typed, &[], miss, &[]);
+
+        self.builder.switch_to_block(typed);
+        self.builder.seal_block(typed);
+        let header = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlags::trusted(), array, 0);
+        let rid = self.builder.ins().band_imm(header, 0xffff_ffffi64);
+        let is_array = self.builder.ins().icmp_imm(IntCC::Equal, rid, ARRAY_ID);
+        self.builder.ins().brif(is_array, fast, &[], miss, &[]);
+
+        self.builder.switch_to_block(fast);
+        self.builder.seal_block(fast);
+        let length = self.builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            array,
+            (zun_core::ARRAY_LENGTH_SLOT * 8) as i32,
+        );
+        self.builder.ins().jump(merge, &[BlockArg::from(length)]);
+
+        self.builder.switch_to_block(miss);
+        self.builder.seal_block(miss);
+        let absent = self.builder.ins().iconst(types::I64, -1);
+        self.builder.ins().jump(merge, &[BlockArg::from(absent)]);
+
+        self.builder.switch_to_block(merge);
+        self.builder.seal_block(merge);
+        let result = self.builder.block_params(merge)[0];
         stack.push((result, JitKind::Num(NumKind::U64)));
         Ok(())
     }

@@ -3029,3 +3029,113 @@ fn the_generation_counters_track_every_birth_promotion_and_death() {
     check(&heap, "after promoting an already-old record");
     assert_eq!(heap.generation_counts(), (0, 8));
 }
+
+#[test]
+fn the_reported_length_word_follows_every_mutator() {
+    // `a.length` is read out of the object now, so every path that can change
+    // what the array reports must leave the word in step. The backstop
+    // compares all three cached words against the storage.
+    let mut heap = Heap::new();
+    let check = |heap: &Heap, what: &str| {
+        assert_eq!(heap.verify_array_caches(), Vec::<usize>::new(), "{what}");
+        assert_eq!(heap.arrays_without_storage(), Vec::<usize>::new(), "{what}: labelled but no storage");
+    };
+    let array = heap.alloc_array(0);
+    check(&heap, "fresh");
+    assert_eq!(heap.array_reported_len(array), Some(0));
+
+    for i in 0..8 {
+        heap.array_push(array, zun_core::Any::int(i));
+    }
+    check(&heap, "after push");
+    assert_eq!(heap.array_reported_len(array), Some(8));
+
+    // Past the dense limit the length grows and the prefix does not, which is
+    // the case the third word exists for.
+    let sparse_len = (1usize << 22) + 1;
+    heap.array_resize(array, sparse_len);
+    check(&heap, "after growing past the dense limit");
+    assert_eq!(heap.array_reported_len(array), Some(sparse_len));
+    assert_eq!(heap.array_len(array), Some(sparse_len));
+
+    heap.array_resize(array, 4);
+    check(&heap, "after shrinking");
+    assert_eq!(heap.array_reported_len(array), Some(4));
+
+    heap.array_pop(array);
+    check(&heap, "after pop");
+    assert_eq!(heap.array_reported_len(array), Some(3));
+
+    heap.array_insert(array, 0, zun_core::Any::int(9));
+    check(&heap, "after insert");
+    assert_eq!(heap.array_reported_len(array), Some(4));
+
+    heap.array_remove(array, 0);
+    check(&heap, "after remove");
+    assert_eq!(heap.array_reported_len(array), Some(3));
+}
+
+#[test]
+fn an_arguments_object_reports_its_own_length_from_the_object() {
+    // The half of this that was a tier divergence: Tier 0 answers the fixed
+    // own property and the JIT thunk used to answer the live length, so
+    // `arguments[5] = x` made them disagree. Both read this word now.
+    let mut heap = Heap::new();
+    let array = heap.alloc_array(0);
+    for i in 0..3 {
+        heap.array_push(array, zun_core::Any::int(i));
+    }
+    heap.array_mark_arguments(array);
+    assert_eq!(heap.array_reported_len(array), Some(3));
+    assert!(heap.verify_array_caches().is_empty());
+
+    // Growing the backing array leaves the reported length alone: that is the
+    // whole point of the `arguments` own property.
+    heap.array_resize(array, 6);
+    heap.array_set(array, 5, zun_core::Any::int(7));
+    assert_eq!(heap.array_len(array), Some(6), "the live length grew");
+    assert_eq!(heap.array_reported_len(array), Some(3), "the reported one did not");
+    assert!(heap.verify_array_caches().is_empty());
+
+    // Assigning `arguments.length` is a writable own property.
+    heap.array_set_arguments_length(array, 9);
+    assert_eq!(heap.array_reported_len(array), Some(9));
+    assert!(heap.verify_array_caches().is_empty());
+}
+
+#[test]
+fn the_reported_length_survives_a_moving_collection() {
+    let mut heap = Heap::new();
+    let array = heap.alloc_array(0);
+    for i in 0..16 {
+        heap.array_push(array, zun_core::Any::int(i));
+    }
+    heap.array_resize(array, 501);
+    let mut roots = vec![array];
+    let array = unsafe {
+        heap.collect_and_compact(&mut roots, &|_| std::rc::Rc::from(vec![]));
+        roots[0]
+    };
+    assert!(heap.verify_array_caches().is_empty());
+    assert_eq!(heap.array_reported_len(array), Some(501));
+}
+
+#[test]
+fn a_tampered_length_word_is_reported_as_stale() {
+    // The backstop must actually catch a word that drifts, or it proves
+    // nothing about the mutators above.
+    let mut heap = Heap::new();
+    let array = heap.alloc_array(4);
+    assert!(heap.verify_array_caches().is_empty());
+    unsafe { *array.addr().add(zun_core::ARRAY_LENGTH_SLOT) = 99 };
+    assert_eq!(heap.verify_array_caches(), vec![array.addr() as usize]);
+}
+
+#[test]
+fn a_null_or_foreign_receiver_reports_no_length() {
+    let mut heap = Heap::new();
+    let null = unsafe { Obj::from_addr(std::ptr::null_mut()) };
+    assert_eq!(heap.array_reported_len(null), None);
+    let plain = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 2);
+    assert_eq!(heap.array_reported_len(plain), None);
+}

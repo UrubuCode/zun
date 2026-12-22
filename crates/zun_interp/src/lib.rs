@@ -1019,11 +1019,9 @@ impl Interp<'_> {
                     // An `arguments` object reports its fixed own `length`, not
                     // the backing array's live one: `arguments[5] = x` adds an
                     // index and leaves the count alone.
-                    let length = zun_gc::with_current_heap(|heap| {
-                        heap.array_arguments_length(array)
-                            .or_else(|| heap.array_len(array))
-                    })
-                    .ok_or(RunError::BadToken)?;
+                    let length =
+                        zun_gc::with_current_heap(|heap| heap.array_reported_len(array))
+                            .ok_or(RunError::BadToken)?;
                     push(stack, Value::Int(length as i64, zun_il::NumKind::U64));
                 }
                 Opcode::ArrayPop => {

@@ -1484,3 +1484,49 @@ did. Those calls cannot be inlined; the route is Cranelift's
 One tool note: `ZUN_JIT_ASM` dumped only whole-method compiles, and a function
 called once runs its loop from an OSR entry, whose code is not the whole
 method's. It now dumps those too.
+
+## `a.length` is a load, not a host call (2026-12-22)
+
+`for (j = 0; j < a.length; j++)` is the commonest loop in JavaScript, and no
+benchmark covered it. The bound was a call to `zun_jit_array_length`, which
+did a thread-local heap lookup and a hash probe of `Heap::arrays` — per
+evaluation, so once per iteration.
+
+An array already cached its dense-prefix length and base pointer in two
+payload slots. The length it *reports* is a third thing: a sparse array's
+`length` is larger than its prefix, and an `arguments` object's is a fixed own
+property independent of both. So there is now a third slot, written by
+`sync_array_cache` from `ArrayStorage::reported_len` — one definition that
+Tier 0's `ArrayLength`, the thunk and compiled code all read.
+
+**The lowering is total: no cold block, no call on any path.** The helper
+answers `-1` for anything that is not an array, including a null receiver, and
+so does the inline form — two guards (non-null, header says array) and one
+load. That matters beyond its own cost, because a call *anywhere* in a loop
+nest spills every live floating-point value.
+
+| 30,000,000 element reads, own process, min of 7 | call | inline | |
+|---|---|---|---|
+| `len_bound` — `a.length` as the loop bound | 305 ms | **192** | **−37.0%** |
+| `len_hoist` — `a.length` read once, before the loop | 204 | **158** | **−22.5%** |
+| `read_for` — constant bound, for reference | — | 113 | — |
+
+`len_hoist` improving by a fifth is the spill mechanism, not the lookup: the
+call ran 30,000 times there against 30,000,000, and removing it still paid,
+because its presence was what kept `s` on the stack.
+
+What remains between `len_hoist` and `read_for` is that Cranelift will not
+hoist the length load out of the loop (the word is mutable, and only
+`readonly + notrap + can_move` loads may move), and we have no IL-level
+hoisting. .NET gets that for free: its array length is immutable, so RyuJIT
+value-numbers it on the array reference alone and CSEs it.
+
+### A tier divergence closed on the way
+
+`zun_jit_array_length` answered `Heap::array_len`, the backing array's live
+length, while Tier 0 answered an `arguments` object's fixed own property. So
+`arguments[5] = x` made the two tiers disagree about `arguments.length`. Both
+now go through `reported_len`. `verify_array_caches` checks the third word
+against the storage and that the dense prefix never exceeds the live length;
+`arrays_without_storage` is the new backstop for the other invariant the
+inline paths rest on — "labelled `Array`" implying "has storage".

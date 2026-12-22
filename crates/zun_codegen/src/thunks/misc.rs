@@ -13,7 +13,15 @@ use crate::JitAnyAbi;
 #[inline]
 pub extern "C" fn zun_jit_array_length(address: i64) -> i64 {
     let object = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
-    zun_gc::with_current_heap(|heap| heap.array_len(object).map(|len| len as i64).unwrap_or(-1))
+    // `array_reported_len`, not `array_len`: Tier 0 answers an `arguments`
+    // object's fixed own `length`, and this used to answer the backing array's
+    // live one, so `arguments[5] = x` made the two tiers disagree. Both now go
+    // through `ArrayStorage::reported_len`.
+    zun_gc::with_current_heap(|heap| {
+        heap.array_reported_len(object)
+            .map(|len| len as i64)
+            .unwrap_or(-1)
+    })
 }
 
 /// Allocate an empty managed array without triggering collection.

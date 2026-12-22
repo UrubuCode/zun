@@ -25,6 +25,7 @@ impl Heap {
         unsafe {
             *addr.add(ARRAY_ELEMENTS_LEN_SLOT) = storage.dense_len() as u64;
             *addr.add(ARRAY_ELEMENTS_PTR_SLOT) = storage.dense_ptr() as u64;
+            *addr.add(zun_core::ARRAY_LENGTH_SLOT) = storage.reported_len() as u64;
         }
     }
 
@@ -50,7 +51,16 @@ impl Heap {
         }
     }
 
-    /// Check every array's dense-prefix cache against its storage.
+    /// The length an array reports, straight from the object.
+    #[inline]
+    fn cached_reported_len(object: Obj) -> Option<usize> {
+        if object.addr().is_null() || object.type_rid() != ARRAY_ID {
+            return None;
+        }
+        Some(unsafe { *object.addr().add(zun_core::ARRAY_LENGTH_SLOT) as usize })
+    }
+
+    /// Check every array's cached words against its storage.
     ///
     /// The backstop for `sync_array_cache`: a mutation path that forgets to
     /// re-sync leaves a stale length or a dangling pointer, which would be
@@ -65,17 +75,60 @@ impl Heap {
                 // kind, which `sync_array_cache` is not responsible for.
                 continue;
             };
-            if len != storage.dense_len() || ptr != storage.dense_ptr() {
+            let reported = Self::cached_reported_len(object);
+            // The dense prefix cannot be longer than the *live* length, or a
+            // bounds check against the prefix would admit an index the array
+            // does not have. Deliberately not the reported length: an
+            // `arguments` object reports a fixed own property, which an index
+            // write legitimately grows the backing array past.
+            if len != storage.dense_len()
+                || ptr != storage.dense_ptr()
+                || reported != Some(storage.reported_len())
+                || len > storage.len()
+            {
                 stale.push(address);
             }
         }
         stale
     }
 
+    /// Every live object labelled `Array` that has no row in `arrays`.
+    ///
+    /// The inline lowerings read an array's words out of the object after one
+    /// test on its header id, so "labelled an array" must imply "has storage".
+    /// `verify::runtime_kind_violations` checks the other direction — a row
+    /// whose object is not labelled — and this is the one the fast paths
+    /// depend on.
+    pub fn arrays_without_storage(&self) -> Vec<usize> {
+        self.records
+            .iter()
+            .filter(|record| record.alive && !record.addr.is_null())
+            .map(|record| unsafe { Obj::from_addr(record.addr) })
+            .filter(|object| object.type_rid() == ARRAY_ID)
+            .map(|object| object.addr() as usize)
+            .filter(|address| !self.arrays.contains_key(address))
+            .collect()
+    }
+
     pub fn array_len(&self, object: Obj) -> Option<usize> {
         self.arrays
             .get(&(object.addr() as usize))
             .map(zun_core::ArrayStorage::len)
+    }
+
+    /// The length `object` reports as its `length` property, read from the
+    /// object's own cached word with no side-table lookup.
+    ///
+    /// Tier 0's `ArrayLength`, the `zun_jit_array_length` thunk and the
+    /// lowering compiled code uses all answer from here or from the same slot,
+    /// so the three agree by construction rather than by three matching
+    /// implementations of "what is an `arguments` object's length".
+    pub fn array_reported_len(&self, object: Obj) -> Option<usize> {
+        Self::cached_reported_len(object).filter(|_| {
+            // The slot is only this array's to read while it has storage; a
+            // swept address keeps its header until the block is reused.
+            self.arrays.contains_key(&(object.addr() as usize))
+        })
     }
 
     pub fn array_get(&self, object: Obj, index: usize) -> Option<zun_core::Any> {
@@ -179,12 +232,17 @@ impl Heap {
             .filter(|storage| storage.is_arguments())
         {
             storage.set_arguments_length(length);
+            // Changes what the array reports, so the cached word must follow.
+            // These two were the only `arrays.get_mut` sites that did not sync,
+            // and they could not matter until the length was cached.
+            self.sync_array_cache(object);
         }
     }
 
     pub fn array_mark_arguments(&mut self, object: Obj) {
         if let Some(array) = self.arrays.get_mut(&(object.addr() as usize)) {
             array.mark_arguments();
+            self.sync_array_cache(object);
         }
     }
 

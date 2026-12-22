@@ -54,6 +54,21 @@ impl ArrayStorage {
     pub fn len(&self) -> usize {
         self.length
     }
+
+    /// The length this array reports as its `length` property.
+    ///
+    /// The one definition of that question. An `arguments` object reports its
+    /// fixed own property, every other array its live length. Tier 0's
+    /// `ArrayLength`, the `zun_jit_array_length` thunk and the word compiled
+    /// code reads out of [`crate::ARRAY_LENGTH_SLOT`] all come from here, so
+    /// the three cannot drift.
+    pub fn reported_len(&self) -> usize {
+        if self.is_arguments {
+            self.arguments_length
+        } else {
+            self.length
+        }
+    }
     pub fn integrity(&self) -> u8 {
         self.integrity
     }
