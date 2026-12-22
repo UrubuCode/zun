@@ -1129,3 +1129,50 @@ range that would make the address barrier sound off Windows, are untouched.
   skip a remembered-set insert — silent heap corruption. The sound version is
   "no record for a young object until it survives", which is a collector
   redesign, not a lowering.
+
+## The pair, re-run after the collector work (2026-12-22)
+
+.NET 10 and Zun on the same 8-vCPU box, same session, seven alternating rounds
+(.NET then Zun each round), min per row.
+
+| case | .NET 10 | Zun | ratio | |
+|---|---|---|---|---|
+| `local` | 43.1 ms | 44.0 | 1.02x | parity |
+| `call` | 43.2 | 44.0 | 1.02x | parity |
+| `two_hops` | 50.1 | 43.0 | 0.86x | Zun ahead |
+| `field` | 51.2 | 43.0 | 0.84x | Zun ahead |
+| `mod_static` | 51.1 | 45.0 | 0.88x | Zun ahead |
+| `class_static` | 51.1 | 45.0 | 0.88x | Zun ahead |
+| `obj_literal` | 104.3 | 53.0 | 0.51x | Zun 2x ahead |
+| `string` | 3,302.4 | 19.0 | 0.01x | artefact: quadratic concatenation in C# |
+| `fib30` | 6.4 | 8.0 | 1.25x | parity, at this harness's resolution |
+| `virtual` | 4.1 | 12.0 | 2.93x | artefact: .NET folds the loop; its real dispatch is 12.1, so parity |
+| **`array`** | **4.2** | **11.0** | **2.62x** | real |
+| **`alloc`** | **17.1** | **116.0** | **6.78x** | real |
+
+**Resolution caveat, and it matters for four of these rows.** Zun's `timed()`
+reads `performance.now()`, which is whole milliseconds here, so every row
+prints as an integer. At 8–12 ms that is ±8–12%, which covers `virtual`,
+`array` and `fib30`. Those three ratios are indicative, not measurements. The
+`array` figure is corroborated by a resolution-free one: the element read was
+measured directly at 1.19 ns against 8.51 before it was inlined.
+
+### Where the session moved the two real rows
+
+| row | before | now |
+|---|---|---|
+| `array` | 6.1x | **2.62x** |
+| `alloc` | 6.9x | **6.78x** |
+
+`array` is the session's result: a dense-prefix cache in the object, then
+`ldelem` lowered inline, 8.51 ns -> 1.19 ns per element read. What remains is
+representation -- `number[]` is a `Vec<Any>`, so a read is a 16-byte carrier,
+a tag test and an unbox against .NET's 8 raw bytes -- and closing it means
+typed `f64` storage, the deepest item in the arena backlog.
+
+`alloc` barely moved, and the honest reading is that three of the four things
+tried on it were worth nothing or next to it: the self-describing header was
+neutral, the mutator's bookkeeping prices at 7.4%, and inlining the bump is
+blocked on barrier soundness. Only the collector-side pair landed (-4.5% on
+`alloc_probe`). The gap is ~111 ns per iteration over .NET across 3,000,000
+objects, and it is spread across four layers rather than sitting in one.
