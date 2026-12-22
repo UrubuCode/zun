@@ -546,6 +546,29 @@ impl Translator<'_> {
         index: Value,
         form: ElementForm,
     ) -> Vec<Value> {
+        // `ZUN_NO_ARRAY_SLOWPATH=1` answers `undefined` instead of calling the
+        // helper. Not a supported mode -- a sparse or out-of-prefix read then
+        // gives the wrong answer -- but the only way to price what the *call*
+        // costs the hot path around it. The poll taught this: a call in a cold
+        // block spills every live `f64` on the hot path, because the managed
+        // convention has no callee-saved FP register and the two paths merge.
+        if std::env::var_os("ZUN_NO_ARRAY_SLOWPATH").is_some() {
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            return match form {
+                ElementForm::Carrier => {
+                    let void = self
+                        .builder
+                        .ins()
+                        .iconst(types::I64, zun_core::AnyTag::Void as i64);
+                    vec![void, zero]
+                }
+                ElementForm::F64 => vec![self.builder.ins().f64const(f64::NAN)],
+                ElementForm::Int64 | ElementForm::Object => vec![zero],
+                ElementForm::Int32 | ElementForm::Bool => {
+                    vec![self.builder.ins().iconst(types::I32, 0)]
+                }
+            };
+        }
         if form == ElementForm::Carrier {
             let carrier = self.carrier_area();
             // The helper leaves the area untouched for a read it cannot serve;

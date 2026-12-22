@@ -1382,3 +1382,48 @@ CoreCLR's: a helper with a restricted kill set, which here means
 `CallConv::PreserveAll` (Cranelift has it, and its doc comment describes
 exactly this use) plus a callee that genuinely preserves the registers — not
 a plain `extern "C"` one. That is written down beside the code.
+
+## `array`, read instead of reasoned (2026-12-22)
+
+Same method as the poll: `bench/arr_floor.ts` is the row's inner loop at
+30,000,000 element reads, beside three variants that each remove one thing.
+
+| | ms | ns/iteration |
+|---|---|---|
+| `read` — `while`, `number` counter (the row as written) | 184 | 6.13 |
+| `read_int` — `for`, `int` counter | 118 | 3.93 |
+| `read_for` — **`for`, `number` counter** | 116 | 3.87 |
+| `none` — same loop, no element read | 39 | 1.30 |
+
+Three findings, in order of how much they change the plan.
+
+**1. Two thirds of the row's index cost is the benchmark's own shape.** A
+`for` loop with a `number` counter is already promoted to an integer by
+`loop_counters`, and `read_for` is as fast as the explicitly-typed
+`read_int`. Only a `while`-shaped counter is left out, and that is what the
+row uses, because it mirrors the C#. The `numberToIndex` round trip — a
+saturating convert, a convert back and an integrality compare — is **2.1 ns**
+and it only appears in `while` loops. Real TypeScript does not pay it.
+
+**2. The element read's own slow path costs the hot path 1.7 ns.** The inline
+dense read falls back to a call for a sparse or out-of-prefix element, and
+that call is in a cold block that merges back — the same defect the poll had.
+Priced with `ZUN_NO_ARRAY_SLOWPATH=1`, which answers `undefined` instead of
+calling: `read` 182 ms to 130. Unlike the poll's, this slow path genuinely
+has to call (it consults the sparse map), so the fix is not to inline it but
+to give it CoreCLR's restricted kill set: `CallConv::PreserveAll` and a callee
+that truly preserves. On the `for`-shaped loop it is worth much less (117 to
+114), because fewer floating-point values are live across it.
+
+**3. What is left of the realistic shape.** `read_for` spends 3.87 ns per
+iteration against .NET's whole row at 1.43. Our loop floor is 1.30, so the
+loop control is at parity — that is the back-edge poll fix. **The entire
+remaining gap is the element read: 2.57 ns against roughly nothing.** .NET
+loads eight raw bytes with two predicted compare-branches; we check non-null,
+check the header says array, check the index is inside the dense prefix, load
+a 16-byte carrier, test its tag and unbox.
+
+So the order for this row is: the guards and the carrier, not the index and
+not the storage. `while`-counter promotion is worth doing for its own sake —
+`while (i < n)` is ordinary JavaScript — but it is not what stands between
+this row and .NET.
