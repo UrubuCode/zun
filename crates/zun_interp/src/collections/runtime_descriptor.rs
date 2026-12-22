@@ -563,8 +563,8 @@ impl<'a> Interp<'a> {
             }
             Ok(Some(out))
         } else {
-            // Typed object: a declared field is a writable, enumerable data
-            // property (the fixed layout is non-configurable).
+            // Typed object: a declared field is an enumerable data property
+            // whose attributes follow the integrity level of the instance.
             let entries = self.object_own_entries(obj)?;
             let assigned_name = key == "name" && self.error_assigned_name(obj).is_some();
             let (value, enumerable) = match entries.into_iter().find(|(name, _)| name == key) {
@@ -578,23 +578,27 @@ impl<'a> Interp<'a> {
                     None => return Ok(None),
                 },
             };
+            // An `Error`'s hidden own properties (the non-enumerable ones) stay
+            // writable and configurable.
+            let writable = !enumerable
+                || zun_gc::with_current_heap(|heap| heap.dynamic_can_set_declared(obj, key));
+            // `configurable` answers as `delete` does.
+            let configurable = !enumerable || assigned_name || self.member_can_delete(obj, key);
             let boxed = zun_gc::with_current_heap_mut(|heap| value.box_any(heap))
                 .unwrap_or_else(zun_core::Any::null);
             let out = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
             zun_gc::with_current_heap_mut(|heap| {
                 heap.dynamic_set(out, "value".to_owned(), boxed);
-                heap.dynamic_set(out, "writable".to_owned(), zun_core::Any::bool(true));
+                heap.dynamic_set(out, "writable".to_owned(), zun_core::Any::bool(writable));
                 heap.dynamic_set(
                     out,
                     "enumerable".to_owned(),
                     zun_core::Any::bool(enumerable),
                 );
-                // Error own data properties are configurable; fixed-layout
-                // fields are not.
                 heap.dynamic_set(
                     out,
                     "configurable".to_owned(),
-                    zun_core::Any::bool(!enumerable || assigned_name),
+                    zun_core::Any::bool(configurable),
                 );
             });
             Ok(Some(out))
