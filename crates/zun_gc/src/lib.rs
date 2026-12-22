@@ -496,6 +496,13 @@ pub struct Heap {
     /// against the fold they replaced.
     young_live: usize,
     old_live: usize,
+    /// Collector scratch, retained across collections so a sweep does not grow
+    /// a `Vec` from empty every time: the dead nursery records an evacuating
+    /// collection must release. This is `docs/analysis/allocation-and-arenas.md`
+    /// §3 item 2, the smallest of its arena items -- storage the collector owns
+    /// rather than borrows from the allocator on every cycle. Always empty
+    /// between collections.
+    released_dead_scratch: Vec<usize>,
     /// A non-moving collection ran since the nursery was last released, so old
     /// objects or free-list slots may sit in nursery storage and an evacuation
     /// cannot assume only young objects move.

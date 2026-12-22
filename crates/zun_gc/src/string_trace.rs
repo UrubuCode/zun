@@ -43,6 +43,8 @@ impl Heap {
             // Generation counters: plain numbers, no handles.
             young_live: _,
             old_live: _,
+            // Collector scratch: record indices, no handles.
+            released_dead_scratch: _,
             nursery_pinned: _,
             young_outside_nursery: _,
             verify_barriers: _,

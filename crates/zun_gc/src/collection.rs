@@ -430,7 +430,9 @@ impl Heap {
         // collection is about to hand out again. They skip the address-keyed free
         // list (they would only be scrubbed from it below) and are released
         // straight to the record free list.
-        let mut released_dead: Vec<usize> = Vec::new();
+        // Borrowed from the heap, which keeps its capacity between collections.
+        let mut released_dead = std::mem::take(&mut self.released_dead_scratch);
+        debug_assert!(released_dead.is_empty(), "scratch outlived a collection");
         if young_only {
             // Only the nursery's records can be young: the list holds every one.
             let mut kept = Vec::new();
@@ -490,9 +492,8 @@ impl Heap {
             // the address-preserving free list: that would make the next
             // allocation a use-after-free. Release their storage instead, which
             // keeps the record index reusable at a fresh address.
-            let stale: Vec<usize> = released_dead;
-            for idx in stale {
-                self.release_record_storage(idx);
+            for position in 0..released_dead.len() {
+                self.release_record_storage(released_dead[position]);
             }
             // Nothing alive is left in nursery storage: young survivors were
             // promoted out of it and the sweep has just dropped the rest.
@@ -500,6 +501,9 @@ impl Heap {
             self.reset_nursery();
             self.note_young_collection(allocated, survived_bytes);
         }
+        // Hand the scratch back with its capacity, for the next collection.
+        released_dead.clear();
+        self.released_dead_scratch = released_dead;
         for entry in &mut self.finalizers {
             if entry.target != 0 && !entry.queued && !self.addr_index.contains(entry.target) {
                 entry.queued = true;
@@ -566,7 +570,25 @@ impl Heap {
             // untouched by the sweep.
             unsafe { *addr = 0 };
         }
-        self.addr_index.remove(address);
+        // Where the storage is decides both how the index entry goes away and
+        // where the record is queued, so it is computed once, before either.
+        let in_nursery = self.nursery_chunks.in_range(address)
+            || (self.nursery_chunks.has_boxed() && address_in(nursery_ranges, addr));
+        // An evacuating collection ends in `reset_nursery`, which clears every
+        // index slot of the extent the epoch handed out in one `fill`. Removing
+        // this object's slot first is the same work done twice, and the second
+        // time in bulk: a `locate` (a range test and a binary search over the
+        // chunk starts) per dead object, for a slot that is about to be wiped
+        // anyway. Nothing reads the index between here and that `fill` -- the
+        // sweep itself never consults it, and the finalizer scan below runs
+        // after the reset.
+        //
+        // Every other case still removes one at a time: a tenured address is
+        // in the hash map, which `reset_nursery` does not touch, and a
+        // non-evacuating collection does not reset the nursery at all.
+        if !(in_nursery && evacuate) {
+            self.addr_index.remove(address);
+        }
         // A plain object is in none of the side tables below, and a table
         // that holds nothing cannot hold this address: the emptiness check is
         // what keeps a dead object from costing a hashed probe per table.
@@ -613,8 +635,6 @@ impl Heap {
                 finalization_registries
             );
         }
-        let in_nursery = self.nursery_chunks.in_range(address)
-            || (self.nursery_chunks.has_boxed() && address_in(nursery_ranges, addr));
         if in_nursery && evacuate {
             released_dead.push(idx);
         } else if in_nursery {
