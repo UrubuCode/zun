@@ -413,28 +413,67 @@ fn try_promote(stmt: &mut Stmt, cx: &mut Cx) -> Result<(), PromotionBail> {
     lhs.ty = int_ty;
     rhs.ty = int_ty;
     cond.ty = Ty::Boolean;
-    wrap_reads(body, slot, int_ty);
+    // A counter that starts at or above zero and only counts up is a valid
+    // array index as it stands, so a read of it that feeds `numberToIndex` can
+    // hand over the integer instead of going round through `f64`. See
+    // `wrap_expr`. A counter that can be negative must not: `a[-1]` is a
+    // named property lookup in JS, and `numberToIndex` is what says so.
+    let indexes_directly = start >= 0 && step > 0;
+    wrap_reads(body, slot, int_ty, indexes_directly);
     cx.locals[slot as usize] = int_ty;
     cx.promoted.insert(slot, counter_max);
     Ok(())
 }
 
 /// Wrap every read of `slot` below `stmts` in a `Convert` back to `f64`.
-fn wrap_reads(stmts: &mut [Stmt], slot: LocalSlot, int_ty: Ty) {
+fn wrap_reads(stmts: &mut [Stmt], slot: LocalSlot, int_ty: Ty, indexes_directly: bool) {
     for s in stmts {
         let mut exprs = Vec::new();
         let mut children = Vec::new();
         parts(s, &mut exprs, &mut children);
         for e in exprs {
-            wrap_expr(e, slot, int_ty);
+            wrap_expr(e, slot, int_ty, indexes_directly);
         }
         for c in children {
-            wrap_reads(std::slice::from_mut(c), slot, int_ty);
+            wrap_reads(std::slice::from_mut(c), slot, int_ty, indexes_directly);
         }
     }
 }
 
-fn wrap_expr(expr: &mut Expr, slot: LocalSlot, int_ty: Ty) {
+/// Whether `expr` is `numberToIndex(Local(slot))` as the checker emitted it
+/// for `a[i]`, before this pass retyped the counter.
+///
+/// Promotion without this check makes array indexing **slower**, not faster:
+/// the checker already wrapped the read in `numberToIndex` while the counter
+/// was `f64`, so the promoted read goes integer -> `Convert` -> `f64` ->
+/// saturating convert -> back -> integrality compare -> integer. Measured on
+/// `bench/read_for.ts` against `bench/read.ts` (30,000,000 reads, each in its
+/// own process): the promoted `for` loop ran 181 ms against the unpromoted
+/// `while` loop's 148, and against 113 for a counter declared `int`, which
+/// needs no conversion at all. Peeling both sides off is what makes promotion
+/// pay here.
+fn is_index_of(expr: &Expr, slot: LocalSlot) -> bool {
+    let ExprKind::CallBuiltin { id, args } = &expr.kind else {
+        return false;
+    };
+    let Some((number_to_index, _)) = zun_natives::resolve("typedArrayAny", "numberToIndex") else {
+        return false;
+    };
+    *id == number_to_index
+        && matches!(args.as_slice(), [arg] if matches!(arg.kind, ExprKind::Local(s) if s == slot))
+}
+
+fn wrap_expr(expr: &mut Expr, slot: LocalSlot, int_ty: Ty, indexes_directly: bool) {
+    if indexes_directly && is_index_of(expr, slot) {
+        // The counter is already the index this call would compute.
+        let span = expr.span;
+        *expr = Expr {
+            kind: ExprKind::Local(slot),
+            ty: int_ty,
+            span,
+        };
+        return;
+    }
     if matches!(expr.kind, ExprKind::Local(s) if s == slot) {
         let span = expr.span;
         let read = Expr {
@@ -452,7 +491,7 @@ fn wrap_expr(expr: &mut Expr, slot: LocalSlot, int_ty: Ty) {
         return;
     }
     for child in expr_children(expr) {
-        wrap_expr(child, slot, int_ty);
+        wrap_expr(child, slot, int_ty, indexes_directly);
     }
 }
 

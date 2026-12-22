@@ -1427,3 +1427,60 @@ So the order for this row is: the guards and the carrier, not the index and
 not the storage. `while`-counter promotion is worth doing for its own sake —
 `while (i < n)` is ordinary JavaScript — but it is not what stands between
 this row and .NET.
+
+## Correction, and the fix it led to: promotion was making indexing slower
+
+The section above says "a `for` loop with a `number` counter is already
+promoted to an integer ... real TypeScript does not pay it". **Both halves are
+wrong, and the first measurement that said so was invalid.**
+
+**The harness was wrong.** `bench/arr_floor.ts` timed four variants in one
+program. Each function is called once and the tiering threshold is 2, so which
+loop got compiled, and when, depended on the ones before it: re-run on another
+box the order of the rows reversed. Split into one program per variant
+(`bench/read.ts`, `read_int.ts`, `read_for.ts`, `none.ts`), the picture is
+stable and the opposite of what was published:
+
+| 30,000,000 element reads, own process, min of 7 | before | after |
+|---|---|---|
+| `read` — `while`, `number` counter | 148 ms | 148 |
+| `read_int` — `for`, `int` counter | 114 | 114 |
+| **`read_for` — `for`, `number` counter** | **181** | **114** |
+| `none` — no element read | 46 | 46 |
+
+**The promoted loop was the slowest of the three.** Reading its IL says why:
+
+```text
+ldloc 3; conv 9; call.builtin 784 (numberToIndex); ldelem
+```
+
+The checker wraps `a[i]` in `numberToIndex` while `i` is still `f64`. Promotion
+then retypes `i` to an integer and wraps every read in a `Convert` back to
+`f64` — so the index went integer → `f64` → saturating convert → convert back
+→ integrality compare → integer. Promotion was *adding* a round trip to the
+very loops it was meant to speed up, and the unpromoted `while` version was
+faster than the promoted `for` version by 22%.
+
+**The fix** is six lines in `loop_counters::wrap_expr`: a read that is the sole
+argument of `numberToIndex` is replaced by the integer itself, and the call
+goes with it. The IL becomes `ldloc 3; ldelem`, and `read_for` lands exactly on
+the `int`-counter number.
+
+Guarded by `start >= 0 && step > 0`, proved by the promotion that already ran.
+A counter that can go negative keeps the call, because `a[-1]` is a named
+property lookup and `numberToIndex` is what says so — tested both ways.
+
+### What this leaves on the row
+
+`read_for` is 114 ms for 30,000,000 reads, 3.80 ns per iteration, against a
+1.53 ns floor with no element read. So the element read is 2.27 ns, and .NET's
+whole row is 1.43. Still the three guards, the 16-byte carrier and the unbox —
+and two cold-block calls that merge back into the hot path (the array
+fallback, and `zun_jit_any_to_number` behind the `unbox.any`), each of which
+costs the hot path its live floating-point registers, as the back-edge poll
+did. Those calls cannot be inlined; the route is Cranelift's
+`CallConv::PreserveAll` with a stub the JIT itself compiles.
+
+One tool note: `ZUN_JIT_ASM` dumped only whole-method compiles, and a function
+called once runs its loop from an OSR entry, whose code is not the whole
+method's. It now dumps those too.

@@ -1662,6 +1662,13 @@ impl Jit {
                 return Err(JitError::Compile { method_rid, detail });
             }
         };
+        // `ZUN_JIT_ASM=1` for a loop region too. `define_method` already dumps a
+        // whole method, but a function that is called once runs its loop from
+        // *this* entry, and its code is not the whole method's.
+        let dump_asm = std::env::var_os("ZUN_JIT_ASM").is_some();
+        if dump_asm {
+            self.ctx.set_disasm(true);
+        }
         if let Err(e) = self.module.define_function(func_id, &mut self.ctx) {
             self.fb_ctx = FunctionBuilderContext::new();
             self.module.clear_context(&mut self.ctx);
@@ -1669,6 +1676,14 @@ impl Jit {
                 method_rid,
                 detail: format!("{e}: {e:?}"),
             });
+        }
+        if dump_asm {
+            if let Some(text) = self.ctx.compiled_code().and_then(|c| c.vcode.as_deref()) {
+                eprintln!(
+                    "=== ZUN_JIT_ASM osr rid {method_rid} pc {target_pc:#06x} loop_exit {loop_exit} ===\n{text}"
+                );
+            }
+            self.ctx.set_disasm(false);
         }
         let code_size = self
             .ctx

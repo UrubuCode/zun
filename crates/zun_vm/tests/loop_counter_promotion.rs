@@ -162,3 +162,67 @@ fn the_width_boundary_is_two_to_the_thirty_first() {
                 function main() { print(f()); }";
     assert_eq!(counter_types(over), [I64]);
 }
+
+// --- the index peel ---------------------------------------------------------
+//
+// A promoted counter used as an array index used to be converted back to `f64`
+// and handed to `numberToIndex`, which converted it straight back: promotion
+// made indexing *slower* than leaving the counter alone. `wrap_expr` now peels
+// both sides off, but only when the counter provably cannot be negative,
+// because `a[-1]` is a named property lookup and `numberToIndex` is what says
+// so.
+
+#[test]
+fn an_upward_counter_indexes_without_converting() {
+    let src = "function f(): number { let a: number[] = [10, 20, 30]; let n = 0;\n\
+               for (let i: number = 0; i < 3; i = i + 1) { n = n + a[i]; } return n; }\n\
+               function main() { print(f()); }";
+    assert_eq!(counter_types(src), [I32]);
+    assert_eq!(run(src), ["60"]);
+}
+
+#[test]
+fn a_counter_that_starts_negative_still_goes_through_number_to_index() {
+    // `a[-2]` and `a[-1]` are `undefined`, so the sum is NaN. Handing the raw
+    // integer to the element read instead would be a different lookup, and the
+    // peel must not apply here. The counter is still promoted; only the index
+    // conversion stays.
+    let src = "function f(): number { let a: number[] = [10, 20, 30]; let n = 0;\n\
+               for (let i: number = -2; i < 3; i = i + 1) { n = n + a[i]; } return n; }\n\
+               function main() { print(f()); }";
+    assert_eq!(counter_types(src), [I32]);
+    assert_eq!(run(src), ["NaN"]);
+}
+
+#[test]
+fn a_downward_counter_still_goes_through_number_to_index() {
+    // Counting down from a non-negative start never goes below the bound here,
+    // but the proof `wrap_expr` uses is `start >= 0 && step > 0`, so this one
+    // keeps the conversion. Asserted so the rule is pinned rather than
+    // incidental: a later relaxation must come with its own argument.
+    let src = "function f(): number { let a: number[] = [10, 20, 30]; let n = 0;\n\
+               for (let i: number = 2; i >= 0; i = i - 1) { n = n + a[i]; } return n; }\n\
+               function main() { print(f()); }";
+    assert_eq!(counter_types(src), [I32]);
+    assert_eq!(run(src), ["60"]);
+}
+
+#[test]
+fn a_peeled_counter_is_still_a_number_everywhere_else() {
+    // The peel replaces one `numberToIndex` call, not every read: the same
+    // counter added to a float must still convert.
+    let src = "function f(): number { let a: number[] = [10, 20, 30]; let n = 0.5;\n\
+               for (let i: number = 0; i < 3; i = i + 1) { n = n + a[i] + i; } return n; }\n\
+               function main() { print(f()); }";
+    assert_eq!(counter_types(src), [I32]);
+    assert_eq!(run(src), ["63.5"]);
+}
+
+#[test]
+fn a_counter_indexing_past_the_end_still_reads_undefined() {
+    let src = "function f(): number { let a: number[] = [10, 20]; let n = 0;\n\
+               for (let i: number = 0; i < 4; i = i + 1) { n = n + a[i]; } return n; }\n\
+               function main() { print(f()); }";
+    assert_eq!(counter_types(src), [I32]);
+    assert_eq!(run(src), ["NaN"]);
+}
