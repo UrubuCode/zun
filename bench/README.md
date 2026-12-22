@@ -1591,3 +1591,46 @@ is the only reason they got fixed:
    so it would read the dead object's.
 
 Both now fail when the bulk side-table pass is removed.
+
+## The nursery reserves an address range on POSIX too (2026-12-22)
+
+`Arena::reserve` returned `None` off Windows, so every Linux run took the
+boxed-chunk layout and, with it, the record-based write barrier:
+`address_barrier_sound()` was never true there. That is backwards from where
+the work happens — **every measurement in this file was taken on Linux, on the
+slow barrier, while the Windows development box exercised only the fast one.**
+Neither covered what the other ran.
+
+`reserve`/`commit`/`decommit` now have a 64-bit POSIX half:
+`mmap(PROT_NONE, MAP_NORESERVE)` to reserve, `mprotect` to commit, and a
+`MAP_FIXED` re-map to decommit. The re-map rather than `madvise(MADV_DONTNEED)`
+because the bump path writes only the header and needs the next commit to see
+zero pages; `MAP_FIXED` guarantees that on Linux and Apple alike, and
+`MADV_DONTNEED` does not on Apple.
+
+The barrier's own cost, 300,000,000 reference stores, min of 5:
+
+| | record path | address path |
+|---|---|---|
+| `barrier_ref` | 5,772 ms | **1,656** |
+| `barrier_num` (no reference stores) | 515 | 516 |
+
+Subtracting the control: **17.5 ns per reference store against 3.8 ns**, a
+3.5x difference that Linux was paying on every one.
+
+### And it moves almost nothing
+
+| | record | address | |
+|---|---|---|---|
+| `gcchurn` | 9,641 ms | 9,521 | −1.2% |
+| `escape_gc_stress` | 112 | 110 | −1.8% |
+| `alloc_probe` | 686 | 688 | +0.3% |
+
+No benchmark stores references densely enough for 13.7 ns each to show.
+`gcchurn` builds a 20,000-node linked list per round and still only moves by a
+point. So this is worth having for what it fixes — the measurement platform
+now runs the barrier the product ships — and not for a number.
+
+`the_nursery_is_one_contiguous_range_when_the_platform_reserves_one` asserted
+the reservation only on Windows; it now asserts it on both supported backends,
+which is what would have caught this.

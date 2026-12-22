@@ -688,8 +688,11 @@ fn the_nursery_is_one_contiguous_range_when_the_platform_reserves_one() {
     }
     assert!(heap.nursery_chunks.len() >= 3);
     let (base, span) = heap.nursery_chunks.bounds();
-    if cfg!(windows) {
-        assert_ne!(span, 0, "the reservation must succeed on Windows");
+    // Both supported reservation backends must actually reserve. Until the
+    // POSIX one existed this only covered Windows, so every Linux run silently
+    // took the boxed-chunk layout and the record-based barrier with it.
+    if cfg!(windows) || cfg!(all(unix, target_pointer_width = "64")) {
+        assert_ne!(span, 0, "the reservation must succeed on this target");
     }
     if span != 0 {
         assert!(!heap.young_outside_nursery);

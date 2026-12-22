@@ -19,9 +19,13 @@
 //! (it writes only the header); a chunk past the retained ones is decommitted on
 //! release, so it comes back zero when committed again.
 //!
-//! Only Windows reserves today (`VirtualAlloc`). Elsewhere `reserve` reports
-//! failure and every chunk is an independent boxed slice, which is the layout
-//! the nursery had before; the barrier then takes its record-based path.
+//! Windows reserves with `VirtualAlloc`, 64-bit POSIX with `mmap`/`mprotect`.
+//! Anywhere else `reserve` reports failure and every chunk is an independent
+//! boxed slice, which is the layout the nursery had before; the barrier then
+//! takes its record-based path, which stays correct and costs about 6 ns more
+//! per reference store. Until this, that slower path was the only one any
+//! Linux measurement in `bench/README.md` ever exercised, while the Windows
+//! development machine exercised only the fast one.
 
 use crate::{CHUNK_SLOTS, NURSERY_BUDGET_CEILING};
 
@@ -49,6 +53,55 @@ mod sys {
     }
 }
 
+/// The POSIX half of the same three operations: reserve without committing,
+/// commit a chunk, give a chunk's pages back.
+///
+/// Declared here rather than taken from `libc`, in the style the Windows half
+/// above already set: three calls and a handful of constants, against a
+/// dependency in the crate that the collector is the whole point of.
+///
+/// `MAP_FIXED` over the reserved range is what gives a decommitted chunk back
+/// as zero pages when it is committed again, which `Heap::alloc`'s bump path
+/// requires (it writes only the header). `madvise(MADV_DONTNEED)` would do on
+/// Linux and would *not* on Apple, where it may keep the old contents.
+#[cfg(all(unix, target_pointer_width = "64"))]
+mod sys {
+    use std::ffi::c_void;
+
+    pub const PROT_NONE: i32 = 0;
+    pub const PROT_READ: i32 = 1;
+    pub const PROT_WRITE: i32 = 2;
+    pub const MAP_PRIVATE: i32 = 0x0002;
+    pub const MAP_FIXED: i32 = 0x0010;
+
+    #[cfg(target_vendor = "apple")]
+    pub const MAP_ANONYMOUS: i32 = 0x1000;
+    #[cfg(not(target_vendor = "apple"))]
+    pub const MAP_ANONYMOUS: i32 = 0x0020;
+
+    /// Do not charge the reservation against commit limits. Linux only; on
+    /// Apple the flag does not exist and reserving `PROT_NONE` is already free.
+    #[cfg(target_os = "linux")]
+    pub const MAP_NORESERVE: i32 = 0x4000;
+    #[cfg(not(target_os = "linux"))]
+    pub const MAP_NORESERVE: i32 = 0;
+
+    pub const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
+
+    extern "C" {
+        pub fn mmap(
+            address: *mut c_void,
+            length: usize,
+            protection: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut c_void;
+        pub fn mprotect(address: *mut c_void, length: usize, protection: i32) -> i32;
+        pub fn munmap(address: *mut c_void, length: usize) -> i32;
+    }
+}
+
 /// One reserved address range. Pages are committed and decommitted whole chunks
 /// at a time.
 #[derive(Debug)]
@@ -70,7 +123,22 @@ impl Arena {
         (!base.is_null()).then_some(Arena { base: base.cast() })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn reserve() -> Option<Arena> {
+        let base = unsafe {
+            sys::mmap(
+                std::ptr::null_mut(),
+                ARENA_CHUNKS * CHUNK_BYTES,
+                sys::PROT_NONE,
+                sys::MAP_PRIVATE | sys::MAP_ANONYMOUS | sys::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        (base != sys::MAP_FAILED && !base.is_null()).then_some(Arena { base: base.cast() })
+    }
+
+    #[cfg(not(any(windows, all(unix, target_pointer_width = "64"))))]
     fn reserve() -> Option<Arena> {
         None
     }
@@ -89,7 +157,21 @@ impl Arena {
         (!got.is_null()).then_some(got.cast())
     }
 
-    #[cfg(not(windows))]
+    /// Commit chunk `index`. Pages first made readable are zero.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn commit(&self, index: usize) -> Option<*mut u64> {
+        #[cfg(test)]
+        if FAIL_COMMIT.with(|fail| fail.get()) {
+            return None;
+        }
+        let at = unsafe { self.base.add(index * CHUNK_BYTES) };
+        let ok = unsafe {
+            sys::mprotect(at.cast(), CHUNK_BYTES, sys::PROT_READ | sys::PROT_WRITE) == 0
+        };
+        ok.then(|| at.cast())
+    }
+
+    #[cfg(not(any(windows, all(unix, target_pointer_width = "64"))))]
     fn commit(&self, _index: usize) -> Option<*mut u64> {
         None
     }
@@ -101,7 +183,25 @@ impl Arena {
         unsafe { sys::VirtualFree(at.cast(), CHUNK_BYTES, sys::MEM_DECOMMIT) };
     }
 
-    #[cfg(not(windows))]
+    /// Re-map the chunk `PROT_NONE` over the same addresses. Not `madvise`:
+    /// the next commit must see zero pages, which `MAP_FIXED` guarantees on
+    /// Linux and Apple alike and `MADV_DONTNEED` does not guarantee on Apple.
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    fn decommit(&self, index: usize) {
+        let at = unsafe { self.base.add(index * CHUNK_BYTES) };
+        unsafe {
+            sys::mmap(
+                at.cast(),
+                CHUNK_BYTES,
+                sys::PROT_NONE,
+                sys::MAP_PRIVATE | sys::MAP_ANONYMOUS | sys::MAP_FIXED | sys::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+    }
+
+    #[cfg(not(any(windows, all(unix, target_pointer_width = "64"))))]
     fn decommit(&self, _index: usize) {}
 }
 
@@ -110,6 +210,10 @@ impl Drop for Arena {
         #[cfg(windows)]
         unsafe {
             sys::VirtualFree(self.base.cast(), 0, sys::MEM_RELEASE);
+        }
+        #[cfg(all(unix, target_pointer_width = "64"))]
+        unsafe {
+            sys::munmap(self.base.cast(), ARENA_CHUNKS * CHUNK_BYTES);
         }
     }
 }
