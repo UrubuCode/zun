@@ -163,6 +163,14 @@ impl Heap {
         self.note_record_born();
         self.addr_index
             .insert_bump(self.nursery_active, slot, base as usize, idx);
+        // Every kind but a typed instance keeps its state in one of the
+        // address-keyed side tables, so it announces itself for the sweep that
+        // will not visit it individually. A typed instance announces itself
+        // later, if it ever gains an `any` field or an expando bag. One
+        // predictable compare on the bump path; see `young_side_owners`.
+        if kind != zun_core::RuntimeKind::TypedInstance {
+            self.young_side_owners.push(base as usize);
+        }
         self.nursery_records.push(idx);
         self.nursery_bytes = self
             .nursery_bytes
@@ -271,6 +279,11 @@ impl Heap {
         self.nursery_cursor = 0;
         self.nursery_bytes = 0;
         self.nursery_records.clear();
+        // Nothing young is left in nursery storage, so no announcement from
+        // this epoch is still wanted. The sweep that precedes this has already
+        // walked the list; anything that survived was promoted out and its
+        // rows were re-keyed with it.
+        self.young_side_owners.clear();
         self.nursery_pinned = false;
     }
 

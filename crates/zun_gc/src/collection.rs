@@ -589,6 +589,25 @@ impl Heap {
         if !(in_nursery && evacuate) {
             self.addr_index.remove(address);
         }
+        self.forget_side_tables(address, header_id);
+        if in_nursery && evacuate {
+            released_dead.push(idx);
+        } else if in_nursery {
+            self.free_nursery.entry(body).or_default().push(idx);
+        } else {
+            self.free.entry(body).or_default().push(idx);
+        }
+    }
+
+    /// Drop every side-table row keyed by `address`.
+    ///
+    /// Split out of [`Self::sweep_dead`] because a young collection that stops
+    /// visiting dead objects one at a time still has to do this for the few
+    /// that own out-of-line state, and it finds them from
+    /// `young_side_owners` rather than by walking every record. `header_id` is
+    /// the object's type id read *before* the sweep could clear it, or `None`
+    /// when there is no storage to read.
+    pub(super) fn forget_side_tables(&mut self, address: usize, header_id: Option<u32>) {
         // A plain object is in none of the side tables below, and a table
         // that holds nothing cannot hold this address: the emptiness check is
         // what keeps a dead object from costing a hashed probe per table.
@@ -634,13 +653,6 @@ impl Heap {
                 node_buffers, weak_ref_objects, promises, regexes, bigints, proxies,
                 finalization_registries
             );
-        }
-        if in_nursery && evacuate {
-            released_dead.push(idx);
-        } else if in_nursery {
-            self.free_nursery.entry(body).or_default().push(idx);
-        } else {
-            self.free.entry(body).or_default().push(idx);
         }
     }
 

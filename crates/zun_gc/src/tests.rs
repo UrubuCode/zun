@@ -3139,3 +3139,70 @@ fn a_null_or_foreign_receiver_reports_no_length() {
     let plain = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 2);
     assert_eq!(heap.array_reported_len(plain), None);
 }
+
+#[test]
+fn every_young_side_table_owner_announces_itself() {
+    // The completeness check behind `young_side_owners`. While records are
+    // still the oracle this proves nothing is lost; once a young collection
+    // stops visiting dead objects one at a time, a gap here is a side-table
+    // row inherited by whatever is allocated at the same address next.
+    let mut heap = Heap::new();
+    let check = |heap: &Heap, what: &str| {
+        assert_eq!(
+            heap.verify_young_side_owners(),
+            Vec::<usize>::new(),
+            "{what}: a young owner did not announce itself"
+        );
+    };
+    check(&heap, "empty");
+
+    // A kind whose whole state is out of line.
+    let array = heap.alloc_array(3);
+    check(&heap, "an array");
+
+    // A typed instance owns nothing at first, and must announce itself only
+    // when it gains an `any` field.
+    let instance = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 2);
+    check(&heap, "a bare typed instance");
+    heap.store_any_field(instance, 0, zun_core::Any::int(7));
+    check(&heap, "after gaining an any field");
+
+    // Or an expando bag.
+    let other = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 1);
+    heap.ensure_instance_bag(other);
+    check(&heap, "after gaining an expando bag");
+
+    // An array that gains named properties keeps one announcement, not two.
+    heap.ensure_dynamic_entry(array);
+    check(&heap, "an array with named properties");
+
+    // A second `any` field on the same owner must not announce again, and the
+    // first announcement must still cover it.
+    heap.store_any_field(instance, 1, zun_core::Any::int(8));
+    check(&heap, "a second any field");
+
+    // And across a collection, where the survivors are promoted out of the
+    // nursery and the list is cleared with it.
+    let mut roots = vec![array, instance, other];
+    unsafe { heap.collect_and_compact(&mut roots, &|_| std::rc::Rc::from(vec![])) };
+    check(&heap, "after a collection");
+    assert!(
+        heap.verify_array_caches().is_empty(),
+        "and the array's cached words survived"
+    );
+}
+
+#[test]
+fn a_missing_announcement_is_reported() {
+    // The check must catch a gap, or it proves nothing about the sites above.
+    let mut heap = Heap::new();
+    let array = heap.alloc_array(2);
+    assert!(heap.verify_young_side_owners().is_empty());
+    let dropped = heap.take_young_side_owners();
+    assert!(dropped.contains(&(array.addr() as usize)));
+    assert_eq!(
+        heap.verify_young_side_owners(),
+        vec![array.addr() as usize],
+        "with the list emptied, the array is an unannounced owner"
+    );
+}

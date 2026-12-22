@@ -600,9 +600,13 @@ impl Heap {
     /// Give a non-dynamic object (an array) an expando-property table so
     /// named properties (`arr.toJSON = fn`) can be stored on it.
     pub fn ensure_dynamic_entry(&mut self, object: Obj) {
+        let fresh = !self.dynamic_objects.contains_key(&(object.addr() as usize));
         self.dynamic_objects
             .entry(object.addr() as usize)
             .or_default();
+        if fresh {
+            self.note_side_table_owner(object);
+        }
     }
 
     /// Whether a plain `obj.name = v` would be accepted (see `DynamicObject::can_set`).
@@ -852,10 +856,14 @@ impl Heap {
     /// Give a typed class instance an expando-property table (properties added
     /// with `(obj as any).extra = v`); its declared fields stay in the fixed layout.
     pub fn ensure_instance_bag(&mut self, object: Obj) {
+        let fresh = !self.dynamic_objects.contains_key(&(object.addr() as usize));
         self.dynamic_objects
             .entry(object.addr() as usize)
             .or_default()
             .mark_instance_bag();
+        if fresh {
+            self.note_side_table_owner(object);
+        }
     }
 
     /// Whether `object` is a typed class instance carrying an expando table.

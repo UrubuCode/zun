@@ -503,6 +503,19 @@ pub struct Heap {
     /// rather than borrows from the allocator on every cycle. Always empty
     /// between collections.
     released_dead_scratch: Vec<usize>,
+    /// Addresses of young objects that may own a row in one of the 23
+    /// address-keyed side tables.
+    ///
+    /// A young collection that stops visiting dead objects one at a time still
+    /// has to drop those rows, or the next object allocated at the same address
+    /// inherits them. Scanning the tables for nursery-range keys would be
+    /// O(whole table) per collection -- the `generation_counts` mistake again,
+    /// at a few hundred allocations' cadence -- so the few owners announce
+    /// themselves instead. A superset is fine and cheap: `forget_side_tables`
+    /// on an object that owns nothing is a handful of emptiness tests.
+    ///
+    /// Cleared with the nursery.
+    young_side_owners: Vec<usize>,
     /// A non-moving collection ran since the nursery was last released, so old
     /// objects or free-list slots may sit in nursery storage and an evacuation
     /// cannot assume only young objects move.
@@ -1766,6 +1779,68 @@ impl Heap {
 
     /// A record just became live and young: at allocation, or when a dead
     /// record's storage is handed to a new object.
+    /// Record that `object` may own a row in an address-keyed side table, so a
+    /// young collection that does not visit it individually still drops that
+    /// row. A no-op for an object outside the nursery, which is swept the long
+    /// way. Deliberately over-inclusive -- see [`Heap::young_side_owners`].
+    pub(crate) fn note_side_table_owner(&mut self, object: Obj) {
+        let address = object.addr() as usize;
+        if self.addr_index.in_nursery(address) {
+            self.young_side_owners.push(address);
+        }
+    }
+
+    /// Every young side-table owner recorded since the last nursery reset,
+    /// taken out so the caller can walk it while holding `&mut self`.
+    pub(crate) fn take_young_side_owners(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.young_side_owners)
+    }
+
+    /// Young objects that own a side-table row and are **not** in
+    /// `young_side_owners`.
+    ///
+    /// The completeness check that makes the list safe to sweep from. While
+    /// records are still the oracle this is pure verification; once a young
+    /// collection stops visiting dead objects individually, a gap here is a
+    /// row inherited by whatever is allocated at the same address next. Empty
+    /// is the only acceptable answer.
+    pub fn verify_young_side_owners(&self) -> Vec<usize> {
+        let announced: std::collections::HashSet<usize> =
+            self.young_side_owners.iter().copied().collect();
+        self.records
+            .iter()
+            .filter(|record| {
+                record.alive
+                    && !record.addr.is_null()
+                    && record.generation == records::Generation::Young
+            })
+            .map(|record| record.addr as usize)
+            .filter(|&address| self.addr_index.in_nursery(address))
+            .filter(|address| !announced.contains(address))
+            .filter(|&address| self.owns_side_table_row(address))
+            .collect()
+    }
+
+    /// Whether any address-keyed side table holds a row for `address`.
+    fn owns_side_table_row(&self, address: usize) -> bool {
+        // A `HashSet` answers `contains`, a `HashMap` `contains_key`; the two
+        // kinds are listed apart rather than unified, so adding a table to the
+        // wrong list fails to compile.
+        macro_rules! maps_hold {
+            ($($table:ident),*) => { $( self.$table.contains_key(&address) || )* false };
+        }
+        macro_rules! sets_hold {
+            ($($table:ident),*) => { $( self.$table.contains(&address) || )* false };
+        }
+        maps_hold!(
+            dynamic_objects, any_fields, arrays, buffers, data_views, typed_views,
+            array_iterators, generator_frames, generator_states, set_iterators,
+            map_iterators, dates, errors, maps, sets, weak_map_objects,
+            weak_ref_objects, promises, regexes, bigints, proxies,
+            finalization_registries
+        ) || sets_hold!(node_buffers, weak_set_objects)
+    }
+
     pub(crate) fn note_record_born(&mut self) {
         self.young_live += 1;
     }
@@ -1810,10 +1885,17 @@ impl Heap {
         // owner costs nothing, and allocating one per object was the whole
         // `any`-field surcharge on `new`.
         let spare = &mut self.spare_any_fields;
+        let fresh = !self.any_fields.contains_key(&(owner.addr() as usize));
         self.any_fields
             .entry(owner.addr() as usize)
             .or_insert_with(|| spare.pop().unwrap_or_default())
             .insert(slot, value);
+        if fresh {
+            // A typed instance owns no side state until this: it must announce
+            // itself, or a young collection that does not visit it leaves the
+            // row for whatever is allocated at its address next.
+            self.note_side_table_owner(owner);
+        }
         if let Some(child) = value.as_object() {
             self.write_barrier(owner, child as u64);
         }

@@ -58,7 +58,7 @@ impl AddrIndex {
     /// Whether `address` lies inside nursery storage, aligned or not. An address
     /// in a chunk must never be answered from the map.
     #[inline]
-    fn in_nursery(&self, address: usize) -> bool {
+    pub(crate) fn in_nursery(&self, address: usize) -> bool {
         if address < self.lo || address >= self.hi {
             return false;
         }
