@@ -1072,3 +1072,60 @@ are most of the 38.7 ns, and the ones no amount of side-structure work touches.
 The bookkeeping removal then becomes what it is — a further ~7% on top, worth
 doing after, not before. `docs/analysis/allocation-and-arenas.md` §6 should be
 read with this section beside it.
+
+## `alloc`: the collector's side, one item at a time (2026-12-22)
+
+The section above priced the mutator's bookkeeping at 7.4% and said the plan
+built on removing it could not close a 7.1x gap. An adversarial review found
+why: the measurement covered only the producer. `zz_sweep_probe` -- which was
+already in the repo and should have been the first thing run -- reports
+**7.1 ns in the mutator against 14.3 ns inside the collector** per object. The
+collector is the larger half, and it was never the target.
+
+Two items done since, both on the collector's side:
+
+**The cadence stopped scanning for what it could count.** `generation_counts`
+folded over every record and ran twice per collection, so deciding *when* to
+collect was O(live records) per collection. Instrumented, `alloc_probe.ts`
+holds 283 live records and collects ~58,000 times: 32.8 million record visits,
+2.2 per object allocated. Replaced by two counters with a verifying backstop.
+Worth ~1-2 ns per object here and not separable from the noise that day, but
+the shape is the point: a program holding 100,000 live objects paid 200,000
+record visits per collection for a number two counters already knew.
+
+**The evacuating sweep stopped unindexing one object at a time.** Each dead
+object paid an `addr_index.remove` -- a range test and a binary search over
+the chunk starts -- for a slot that `reset_nursery` was about to clear in one
+`fill` moments later.
+
+| | base | new | |
+|---|---|---|---|
+| `alloc_probe` (15,000,000 objects, all dead) | 1,055 ms | 1,007 | **−4.5%** |
+| `alloc_obj` | 1,045 | 1,015 | **−2.9%** |
+| `gcchurn` (most objects survive) | 9,677 | 9,678 | +0.0% |
+
+Min of 15, strictly alternating, one quiet box. Two things make this one
+trustworthy where the 3.5% above was not: the distributions barely overlap,
+and `gcchurn` is a control the mechanism predicts should not move -- it keeps
+a 20,000-node list alive, so few objects reach the dead path. The arithmetic
+agrees too: 4.5% of 1,055 ms over 15,000,000 dead objects is 3.1 ns each,
+which is what a `locate` plus a dense store costs.
+
+The same commit gives the collector its own scratch for the dead-record list,
+retained across collections instead of grown from empty. That is
+`docs/analysis/allocation-and-arenas.md` §3 item 2 — **the first of its seven
+arena items to be applied.** The other six, including the reserved address
+range that would make the address barrier sound off Windows, are untouched.
+
+### Still open on this row
+
+- **Skip the two always-probed side tables** (`dynamic_objects`, `any_fields`)
+  for an object that never had an entry, with a header bit set on first
+  insert. The 21 kind-specific tables are already skipped for typed instances
+  and plain objects; these two are not, because any receiver can carry them.
+- **Inlining the bump** remains the largest single item and is still blocked:
+  on the current collector it would need records materialised after the fact,
+  and on Linux an unmaterialised young child makes `write_barrier_by_record`
+  skip a remembered-set insert — silent heap corruption. The sound version is
+  "no record for a young object until it survives", which is a collector
+  redesign, not a lowering.
