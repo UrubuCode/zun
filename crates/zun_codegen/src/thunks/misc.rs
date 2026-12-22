@@ -34,7 +34,11 @@ pub extern "C" fn zun_jit_array_new(length: i64) -> i64 {
 pub static ZUN_JIT_POLL_FLAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Number of times a compiled loop took the poll slow path (diagnostics, tests).
-static POLL_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+///
+/// Public because compiled code increments it directly: the poll's slow path
+/// is emitted inline rather than called, so that the hot path of every loop
+/// keeps its values in registers (see `translate::poll_backedge`).
+pub static POLL_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Ask every running compiled loop to enter [`zun_jit_osr_poll`] at its next
 /// back-edge.

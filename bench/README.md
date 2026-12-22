@@ -1306,3 +1306,79 @@ result, and the change is an improvement:
 scalar-replaced, and the loop reaches Tier 1. The output is unchanged. It is
 split in two: the new case asserts the better outcome, and the refusal is
 still tested with a callee that actually reads its parameter.
+
+## The back-edge poll was costing 3.8x on a tight loop (2026-12-22)
+
+The `virtual` row's remainder was the loop, so the loop got dumped. A new
+`ZUN_JIT_ASM=1` prints the machine code Cranelift settled on, and
+`bench/loop_floor.ts` is the loop with nothing in it: `while (i < 30000000)
+{ s = s + 2; i = i + 1; }`.
+
+Seventeen instructions per iteration, of which the real work is two `vaddsd`,
+a `vucomisd` and a branch. The rest:
+
+```text
+block3:  movabsq $const; vmovq; movdqu (%rsp)->xmm3 ; vucomisd; branch
+block5:  movdqu xmm0->(%rsp) ; load poll flag; movl; testl; branch
+block6:  movdqu (%rsp)->xmm3
+block8:  vaddsd; movdqu (%rsp)->xmm0 ; vaddsd; movdqu xmm3->(%rsp)
+```
+
+**Five 16-byte stack moves per iteration: both locals live on the stack.** The
+cause is the poll's cold block, which called `zun_jit_osr_poll`. The managed
+convention clobbers all of XMM -- System V has no callee-saved FP registers,
+and `CallConv::Tail` inherits its clobber set -- so a live `f64` has nowhere
+safe to sit across the branch and is spilled before it and reloaded after, on
+*both* paths, because they merge. Marking the block cold does not help: the
+spill is required by the merge, not by the branch probability.
+
+Priced with a switch that emits no poll at all (`ZUN_NO_BACKEDGE_POLL=1`):
+**113 ms with the call, 29 ms without.** The poll is three instructions and it
+was costing 2.8 ns of a 3.77 ns iteration.
+
+### The fix: the slow path is emitted, not called
+
+What the helper did is two atomic operations -- bump a counter, clear the flag
+-- so compiled code now does them itself. No call, so nothing is clobbered,
+so nothing is spilled:
+
+```text
+block3:  movabsq $const; vmovq; vucomisd; branch
+block5:  load poll flag; movl; testl; branch
+block8:  vaddsd; vaddsd
+block7 (cold):  lock addq; xorl; movl; mfence
+```
+
+| `bench/loop_floor.ts`, 30,000,000 iterations | ms |
+|---|---|
+| poll as a call | 113 |
+| **poll emitted inline** | **29** |
+| no poll at all | 33 |
+
+The inline poll is at the no-poll floor: it now costs nothing measurable.
+
+### What it does to the suite
+
+| row | call | inline | |
+|---|---|---|---|
+| `virtual` | 11.0 ms | **3.0** | **−72.7%** |
+| `compute` | 222 | **81** | **−63.5%** |
+| `call` | 44.0 | 35.0 | −20.5% |
+| `local` | 44.0 | 36.0 | −18.2% |
+| `obj_literal` | 52.0 | 44.0 | −15.4% |
+| `mod_static`, `class_static`, `field`, `two_hops` | 43–45 | 43–45 | 0% |
+| `array`, `alloc`, `string`, `fib30` | — | — | 0% |
+
+The rows that do not move are the ones whose loop stores to memory every
+iteration or is dominated by something else; the rows that move are the tight
+ones, where a fixed 2.8 ns per iteration was most of the work. **`virtual` is
+now 3.0 ms against .NET's 4.1** — ahead, where it started this session at 12.
+
+### If the poll ever needs to do real work
+
+Frame replacement, tier transfer or a scheduler cannot be emitted inline, and
+putting the call back reinstates the whole cost. The shape to use then is
+CoreCLR's: a helper with a restricted kill set, which here means
+`CallConv::PreserveAll` (Cranelift has it, and its doc comment describes
+exactly this use) plus a callee that genuinely preserves the registers — not
+a plain `extern "C"` one. That is written down beside the code.

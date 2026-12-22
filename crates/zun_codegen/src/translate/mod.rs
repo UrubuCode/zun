@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, Function, Inst, InstBuilder, MemFlags, Signature,
+    types, AbiParam, AtomicRmwOp, Block, BlockArg, Function, Inst, InstBuilder, MemFlags, Signature,
     StackSlotData, StackSlotKind, Type, Value,
 };
 use cranelift_codegen::Context;
@@ -379,6 +379,7 @@ pub fn translate_body(
         module,
         zm,
         poll_flag: None,
+        poll_hits: None,
         // Region mode returns the resume PC (u64).
         method_return_kind: if region.is_some() {
             JitKind::Num(NumKind::U64)
@@ -664,6 +665,8 @@ pub(crate) struct Translator<'a> {
     pub(crate) literal_data_ids: *const u32,
     /// The `zun_jit_poll_flag` data import of the function being built.
     pub(crate) poll_flag: Option<cranelift_codegen::ir::GlobalValue>,
+    /// Address of the poll-hit counter, which the inline slow path bumps.
+    pub(crate) poll_hits: Option<cranelift_codegen::ir::GlobalValue>,
     pub(crate) method_return_kind: JitKind,
     /// Exception regions of the method body (same-frame catch-all slice only).
     pub(crate) handlers: Vec<zun_module::ExceptionHandler>,
@@ -1611,6 +1614,15 @@ impl Translator<'_> {
     /// `jit_backedge_poll_observes_a_flag_set_while_the_loop_runs` fails if the
     /// load is ever hoisted.
     fn poll_backedge(&mut self) {
+        // `ZUN_NO_BACKEDGE_POLL=1` emits no poll at all. Not a supported mode
+        // -- a compiled loop then cannot be interrupted -- but the only way to
+        // price what the poll costs the loop around it, which is more than the
+        // three instructions it looks like: its cold block calls, the calling
+        // convention has no callee-saved XMM, and so every live `f64` is
+        // spilled and reloaded on the hot path.
+        if std::env::var_os("ZUN_NO_BACKEDGE_POLL").is_some() {
+            return;
+        }
         let global = match self.poll_flag {
             Some(global) => global,
             None => {
@@ -1634,8 +1646,52 @@ impl Translator<'_> {
         self.builder.set_cold_block(cold);
         self.builder.seal_block(cold);
         self.builder.switch_to_block(cold);
-        let fref = self.import("zun_jit_osr_poll", &[], &[]);
-        self.builder.ins().call(fref, &[]);
+        // The slow path is emitted inline rather than called, and this is the
+        // single most valuable instruction in the function.
+        //
+        // A `call` here, even in a block marked cold, costs the *hot* path
+        // every live floating-point value. The managed convention clobbers all
+        // of XMM (there are no callee-saved FP registers in System V, and
+        // `CallConv::Tail` inherits its clobbers), so a value live across the
+        // branch has nowhere safe to sit and is spilled before it and reloaded
+        // after -- on both paths, because the two merge. Measured on
+        // `bench/loop_floor.ts`, 30,000,000 iterations of `s = s + 2`:
+        // **113 ms with the call, 28-33 ms without it**, a 3.4x difference on
+        // a loop whose real work is two `vaddsd`. The poll is three
+        // instructions; what it was costing was five 16-byte stack moves.
+        //
+        // What the helper did is two atomic operations, so compiled code does
+        // them itself. If the poll ever needs to do real work -- frame
+        // replacement, tier transfer, a scheduler -- it must come back as a
+        // call, and then it needs CoreCLR's shape: a helper with a restricted
+        // kill set (`CallConv::PreserveAll` plus a callee that truly preserves),
+        // not a plain `extern "C"` one.
+        let hits = match self.poll_hits {
+            Some(global) => global,
+            None => {
+                let id = self
+                    .module
+                    .declare_data("zun_jit_poll_hits", Linkage::Import, true, false)
+                    .expect("declare zun_jit_poll_hits");
+                let global = self.module.declare_data_in_func(id, self.builder.func);
+                self.poll_hits = Some(global);
+                global
+            }
+        };
+        let hits_addr = self.builder.ins().global_value(types::I64, hits);
+        let one = self.builder.ins().iconst(types::I64, 1);
+        self.builder.ins().atomic_rmw(
+            types::I64,
+            MemFlags::trusted(),
+            AtomicRmwOp::Add,
+            hits_addr,
+            one,
+        );
+        // Consume the request, so the loop returns to the flag-test-only path.
+        let zero = self.builder.ins().iconst(types::I32, 0);
+        self.builder
+            .ins()
+            .atomic_store(MemFlags::trusted(), zero, addr);
         self.builder.ins().jump(resume, &[]);
         self.builder.seal_block(resume);
         self.builder.switch_to_block(resume);

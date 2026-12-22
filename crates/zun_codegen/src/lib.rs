@@ -813,6 +813,10 @@ impl Jit {
             std::ptr::addr_of!(ZUN_JIT_POLL_FLAG) as *const u8,
         );
         builder.symbol(
+            "zun_jit_poll_hits",
+            std::ptr::addr_of!(crate::thunks::POLL_HITS) as *const u8,
+        );
+        builder.symbol(
             "zun_jit_array_load_f64",
             zun_jit_array_load_f64 as *const u8,
         );
@@ -1299,6 +1303,14 @@ impl Jit {
                 detail,
             });
         }
+        // `ZUN_JIT_ASM=1` prints the machine code Cranelift settled on, per
+        // method. The only way to stop guessing how many instructions a hot
+        // loop really costs; off by default, and it costs one `env::var_os`
+        // per compiled method.
+        let dump_asm = std::env::var_os("ZUN_JIT_ASM").is_some();
+        if dump_asm {
+            self.ctx.set_disasm(true);
+        }
         if let Err(e) = self
             .module
             .define_function(self.func_ids[&rid], &mut self.ctx)
@@ -1311,6 +1323,12 @@ impl Jit {
                 method_rid: rid,
                 detail: format!("{e}: {e:?}"),
             });
+        }
+        if dump_asm {
+            if let Some(text) = self.ctx.compiled_code().and_then(|c| c.vcode.as_deref()) {
+                eprintln!("=== ZUN_JIT_ASM method rid {rid} ===\n{text}");
+            }
+            self.ctx.set_disasm(false);
         }
         let code_size = self
             .ctx
