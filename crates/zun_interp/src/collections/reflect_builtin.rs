@@ -23,6 +23,7 @@ const BUILTIN_CTORS: &[&str] = &[
     "Symbol",
     "BigInt",
     "Function",
+    "Proxy",
 ];
 
 /// Where the scope of the module keeps the built-in constructor `name`, which
@@ -171,6 +172,9 @@ impl<'a> Interp<'a> {
                     None => value,
                 },
             },
+            // The same native `new Proxy(...)` calls, which ignores extra
+            // arguments and throws a `TypeError` for a missing one.
+            "Proxy" => self.call_managed_collection("proxyNew", &values)?,
             // `Symbol` and `BigInt` are not constructors.
             _ => {
                 return Err(RunError::Native(format!(

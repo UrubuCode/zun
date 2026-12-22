@@ -387,7 +387,7 @@ pub const MODULE: crate::Module = crate::Module {
         },
         NativeFn {
             name: "proxyNew",
-            params: &[DynamicObject, DynamicObject],
+            params: &[Opaque, Opaque],
             ret: Proxy,
             effects: Effects::DEFAULT,
             imp: unavailable,
@@ -1427,7 +1427,7 @@ pub const MODULE: crate::Module = crate::Module {
         // existing dispatch ids stay stable.
         NativeFn {
             name: "proxyNewCallable",
-            params: &[Opaque, DynamicObject],
+            params: &[Opaque, Opaque],
             ret: Proxy,
             effects: Effects::DEFAULT,
             imp: unavailable,
@@ -1916,7 +1916,7 @@ pub const MODULE: crate::Module = crate::Module {
         // `Proxy.revocable(target, handler)`: `{ proxy, revoke }`.
         NativeFn {
             name: "proxyRevocable",
-            params: &[DynamicObject, DynamicObject],
+            params: &[Opaque, Opaque],
             ret: DynamicObject,
             effects: Effects::DEFAULT,
             imp: unavailable,

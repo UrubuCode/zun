@@ -8,21 +8,22 @@ use super::*;
 impl<'a> Interp<'a> {
     pub(super) fn col_proxy(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
-            "proxyNew" => {
-                let target =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+            // `proxyNewCallable` is the same operation: whether the target is
+            // callable is a property of the value, decided here at run time.
+            "proxyNew" | "proxyNewCallable" => {
+                let (target, handler) = self.proxy_operands(args)?;
                 zun_gc::root!(target = target);
-                let handler = self.proxy_handler_object(args)?;
-                let proxy = zun_gc::with_current_heap_mut(|heap| heap.alloc_proxy(target.get(), handler));
+                zun_gc::root!(handler = handler);
+                let proxy = zun_gc::with_current_heap_mut(|heap| {
+                    heap.alloc_proxy(target.get(), handler.get())
+                });
                 Ok(Value::Object(proxy))
             }
             "proxyRevocable" => {
-                let target =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                let (target, handler) = self.proxy_operands(args)?;
                 // Keep-alive: `alloc_proxy`/`alloc_dynamic` allocate while the target and handler
                 // are still being read.
                 zun_gc::root!(target = target);
-                let handler = self.proxy_handler_object(args)?;
                 zun_gc::root!(handler = handler);
                 let result = zun_gc::with_current_heap_mut(|heap| {
                     let proxy = heap.alloc_proxy(target.get(), handler.get());
@@ -158,18 +159,6 @@ impl<'a> Interp<'a> {
                     }
                 });
                 Ok(Value::Bool(result))
-            }
-            "proxyNewCallable" => {
-                // A proxy over a callable: the target is a `functionBox` record
-                // (a GC object holding the callable in a nameless slot), so the
-                // proxy's stored target stays a GC object like every other
-                // proxy. The handler is an ordinary dynamic object.
-                let target =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                zun_gc::root!(target = target);
-                let handler = self.proxy_handler_object(args)?;
-                let proxy = zun_gc::with_current_heap_mut(|heap| heap.alloc_proxy(target.get(), handler));
-                Ok(Value::Object(proxy))
             }
             "proxyApply" => {
                 // `proxy(...args)` / `Reflect.apply(proxy, thisArg, args)`. With
@@ -385,15 +374,84 @@ impl<'a> Interp<'a> {
     }
 }
 
-impl Interp<'_> {
-    /// The handler of a proxy as an object of the heap: a function goes in the
-    /// record that carries it as a value.
-    fn proxy_handler_object(&mut self, args: &[Value]) -> Result<zun_gc::Obj, RunError> {
-        let handler = args.get(1).ok_or(RunError::BadToken)?;
-        if let Some(function) = super::callback_handle(handler) {
-            let boxed = self.call_managed_collection("functionBox", &[Value::Function(function)])?;
-            return object(&boxed).ok_or(RunError::BadToken);
+/// A `Proxy` target or handler before it is a record of the heap. Exactly one
+/// field is set.
+#[derive(Clone, Copy, Default)]
+struct ProxyOperand {
+    object: Option<zun_gc::Obj>,
+    function: Option<zun_core::FunctionHandle>,
+    class: Option<u32>,
+}
+
+impl ProxyOperand {
+    /// `None` for a primitive. Allocates nothing.
+    fn of(value: &Value) -> Option<Self> {
+        let object = |found: zun_gc::Obj| {
+            let bigint = zun_gc::with_current_heap(|heap| heap.bigint_value(found).is_some());
+            (!bigint).then(|| Self {
+                object: Some(found),
+                ..Self::default()
+            })
+        };
+        if let Value::Object(found) = value {
+            return object(*found);
         }
-        object(handler).ok_or(RunError::BadToken)
+        match unbox_arg(value).ok()? {
+            Value::Object(found) => object(found),
+            Value::Function(function) => Some(Self {
+                function: Some(function),
+                ..Self::default()
+            }),
+            // A class value unboxes to itself.
+            Value::Any(any) => any.as_class_descriptor().map(|token| Self {
+                class: Some(token),
+                ..Self::default()
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl Interp<'_> {
+    /// The target and handler of `new Proxy(target, handler)` as objects of the
+    /// heap: a function goes in the record that carries it as a value, a class
+    /// in its class record. A primitive in either position is a `TypeError`.
+    fn proxy_operands(&mut self, args: &[Value]) -> Result<(zun_gc::Obj, zun_gc::Obj), RunError> {
+        let target = args.first().and_then(ProxyOperand::of);
+        let handler = args.get(1).and_then(ProxyOperand::of);
+        let (Some(target), Some(handler)) = (target, handler) else {
+            return Err(self.proto_type_error(
+                "Cannot create proxy with a non-object as target or handler",
+            ));
+        };
+        // Boxing the target allocates, so what the handler refers to is rooted
+        // across it.
+        zun_gc::root!(handler_object = handler.object);
+        zun_gc::root!(handler_function = handler.function);
+        let target = self.proxy_record(target)?;
+        zun_gc::root!(target = target);
+        let handler = self.proxy_record(ProxyOperand {
+            object: handler_object.get(),
+            function: handler_function.get(),
+            class: handler.class,
+        })?;
+        Ok((target.get(), handler))
+    }
+
+    fn proxy_record(&mut self, operand: ProxyOperand) -> Result<zun_gc::Obj, RunError> {
+        if let Some(found) = operand.object {
+            return Ok(found);
+        }
+        let boxed = match operand.function {
+            Some(function) => {
+                self.call_managed_collection("functionBox", &[Value::Function(function)])?
+            }
+            None => {
+                let token = operand.class.ok_or(RunError::BadToken)?;
+                let descriptor = Value::Any(zun_core::Any::class_descriptor(token));
+                self.call_managed_collection("classBox", &[descriptor])?
+            }
+        };
+        object(&boxed).ok_or(RunError::BadToken)
     }
 }

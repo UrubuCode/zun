@@ -202,11 +202,9 @@ impl Checker<'_> {
                 span,
             });
         }
-        // `new Proxy(target, handler)`: a proxy over a *callable* target
-        // boxes the function into a GC record (functions do not box into
-        // `Any`) and is built with `proxyNewCallable`, so the `apply`
-        // trap and direct `proxy(...)` calls can recover the function; a
-        // proxy over data uses the plain `proxyNew`.
+        // `new Proxy(target, handler)`: one native for every target, which
+        // decides at run time what the value is. The static type says little:
+        // a function reaches here typed `any` as often as not.
         if name == "Proxy" {
             if args.len() != 2 {
                 // `new Proxy()` with a wrong arity is a run-time TypeError.
@@ -214,12 +212,9 @@ impl Checker<'_> {
             }
             let target = self.check_expr(cx, &args[0]);
             let handler = self.check_expr(cx, &args[1]);
-            let (native_name, target) = self.box_proxy_target(target, span);
-            let Some((id, _)) = zun_natives::resolve("collections", native_name) else {
-                self.error(
-                    span,
-                    format!("missing collection intrinsic `{native_name}`"),
-                );
+            let target = self.box_proxy_target(target, span);
+            let Some((id, _)) = zun_natives::resolve("collections", "proxyNew") else {
+                self.error(span, "missing collection intrinsic `proxyNew`");
                 return Some(self.poison(span));
             };
             return Some(hir::Expr {
@@ -234,22 +229,22 @@ impl Checker<'_> {
         None
     }
 
-    /// Prepare a `Proxy` target: a class descriptor is boxed into a GC record
-    /// (`classBox`) and a function into a `functionBox` record (built with
-    /// `proxyNewCallable`); data targets are used as they are. Returns the
-    /// native that builds the proxy and the prepared target.
+    /// Prepare a `Proxy` target of known static type: a class descriptor is
+    /// boxed into a GC record (`classBox`) and a function into a `functionBox`
+    /// record. Other values are used as they are; the native boxes a callable
+    /// that only shows at run time.
     pub(in crate::check) fn box_proxy_target(
         &mut self,
         target: hir::Expr,
         span: Span,
-    ) -> (&'static str, hir::Expr) {
+    ) -> hir::Expr {
         let target = if matches!(target.kind, hir::ExprKind::CallBuiltin { id, .. }
             if zun_natives::resolve("collections", "realmDescriptor")
                 .map(|(rid, _)| rid) == Some(id))
         {
             let Some((box_id, _)) = zun_natives::resolve("collections", "classBox") else {
                 self.error(span, "missing `classBox` intrinsic");
-                return ("proxyNew", self.poison(span));
+                return self.poison(span);
             };
             let target_span = target.span;
             hir::Expr {
@@ -263,23 +258,21 @@ impl Checker<'_> {
         } else {
             target
         };
-        if matches!(target.ty, Ty::Function(_)) {
-            let Some((box_id, _)) = zun_natives::resolve("collections", "functionBox") else {
-                self.error(span, "missing `functionBox` intrinsic");
-                return ("proxyNew", self.poison(span));
-            };
-            let target_span = target.span;
-            let boxed = hir::Expr {
-                kind: hir::ExprKind::CallBuiltin {
-                    id: box_id,
-                    args: vec![target],
-                },
-                ty: Ty::Any,
-                span: target_span,
-            };
-            ("proxyNewCallable", boxed)
-        } else {
-            ("proxyNew", target)
+        if !matches!(target.ty, Ty::Function(_)) {
+            return target;
+        }
+        let Some((box_id, _)) = zun_natives::resolve("collections", "functionBox") else {
+            self.error(span, "missing `functionBox` intrinsic");
+            return self.poison(span);
+        };
+        let target_span = target.span;
+        hir::Expr {
+            kind: hir::ExprKind::CallBuiltin {
+                id: box_id,
+                args: vec![target],
+            },
+            ty: Ty::Any,
+            span: target_span,
         }
     }
 
