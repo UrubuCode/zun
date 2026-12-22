@@ -3206,3 +3206,78 @@ fn a_missing_announcement_is_reported() {
         "with the list emptied, the array is an unannounced owner"
     );
 }
+
+#[test]
+fn an_evacuating_sweep_drops_the_side_rows_of_the_dead() {
+    // The fast dead path does not visit a dead young object, so its side-table
+    // rows must come off from `young_side_owners`. A row left behind would be
+    // inherited by whatever is allocated at that address next -- the array
+    // storage of a dead array becoming a new object's.
+    let mut heap = Heap::new();
+    let keep = heap.alloc_array(2);
+    let mut dead_addrs = Vec::new();
+    for _ in 0..64 {
+        let doomed = heap.alloc_array(3);
+        dead_addrs.push(doomed.addr() as usize);
+        let instance = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 1);
+        heap.store_any_field(instance, 0, zun_core::Any::int(5));
+        dead_addrs.push(instance.addr() as usize);
+    }
+    // The *evacuating young* collection, which is the one production runs and
+    // the only one that takes the fast dead path. `collect_and_compact` is a
+    // whole-heap compaction and sweeps every record the long way, so a test
+    // written against it proves nothing about this.
+    let mut roots = vec![keep];
+    unsafe {
+        heap.collect_young_evacuating(&mut roots, &|_| std::rc::Rc::from(vec![]), &mut |_| {})
+    };
+    let keep = roots[0];
+
+    for address in &dead_addrs {
+        assert!(
+            !heap.has_any_side_table_row(*address),
+            "a dead young object left a side-table row at {address:#x}"
+        );
+    }
+    // The survivor kept its own.
+    assert_eq!(heap.array_len(keep), Some(2));
+    assert!(heap.verify_array_caches().is_empty());
+    assert_eq!(heap.verify_generation_counts(), None);
+    assert!(heap.verify_young_side_owners().is_empty());
+}
+
+#[test]
+fn allocating_over_a_dead_object_does_not_inherit_its_any_fields() {
+    // The failure mode driven end to end. Not with arrays: `alloc_array`
+    // inserts its own `arrays` row, so a leaked one is overwritten and the bug
+    // would be invisible. An `any` field is the real shape -- a fresh typed
+    // instance writes no `any_fields` row, so it would read the dead object's.
+    // No roots and one shape throughout, so the second batch lands on exactly
+    // the addresses the first had. With an anchor of a different size in
+    // front, the two runs of allocations interleave and never coincide — the
+    // first version of this test passed for that reason and proved nothing.
+    let mut heap = Heap::new();
+    let mut dead = Vec::new();
+    for _ in 0..32 {
+        let doomed = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 2);
+        heap.store_any_field(doomed, 0, zun_core::Any::int(777));
+        dead.push(doomed.addr() as usize);
+    }
+    unsafe {
+        heap.collect_young_evacuating(&mut [], &|_| std::rc::Rc::from(vec![]), &mut |_| {})
+    };
+    // The nursery is handed back, so these land on the same storage.
+    let mut reused = 0;
+    for _ in 0..32 {
+        let fresh = heap.alloc(1, zun_core::RuntimeKind::TypedInstance, 2);
+        if dead.contains(&(fresh.addr() as usize)) {
+            reused += 1;
+        }
+        assert_eq!(
+            heap.load_any_field(fresh, 0),
+            None,
+            "a fresh object inherited a dead one's `any` field"
+        );
+    }
+    assert!(reused > 0, "no address was reused, so this proved nothing");
+}

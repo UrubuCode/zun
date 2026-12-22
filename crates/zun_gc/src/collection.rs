@@ -450,10 +450,55 @@ impl Heap {
                     kept.push(idx);
                 } else {
                     freed += 1;
-                    self.sweep_dead(idx, evacuate, &nursery_ranges, &mut released_dead);
+                    if evacuate {
+                        // The fast dead path. An evacuating collection hands
+                        // the whole nursery back, so a dead young object needs
+                        // none of what `sweep_dead` does per object: its index
+                        // slot is cleared in bulk by `reset_nursery`, its
+                        // storage is released by address below rather than
+                        // bucketed by size, and its side-table rows -- if it
+                        // has any at all -- are dropped from
+                        // `young_side_owners` after this loop. What is left is
+                        // the record's own three bits.
+                        //
+                        // That is the whole of the ~14.3 ns `zz_sweep_probe`
+                        // measures inside the collector: a header read, a
+                        // binary search over the chunk ranges, and up to 23
+                        // emptiness tests, for an object nothing will look at
+                        // again.
+                        let was = self.records[idx].generation;
+                        let record = &mut self.records[idx];
+                        record.alive = false;
+                        record.marked = false;
+                        self.note_record_died(was);
+                        released_dead.push(idx);
+                    } else {
+                        self.sweep_dead(idx, evacuate, &nursery_ranges, &mut released_dead);
+                    }
                 }
             }
             if evacuate {
+                // The side-table rows of the dead, found from the few objects
+                // that announced owning any rather than by asking all of them.
+                // A survivor was promoted out of the nursery and its rows were
+                // re-keyed with it, so an address still in the nursery here
+                // belongs to something dead.
+                for address in self.take_young_side_owners() {
+                    // A survivor's old address was unindexed when it was copied
+                    // out, so it answers `None` here; a dead one is still
+                    // indexed, because the fast path above leaves the slot for
+                    // `reset_nursery` to clear in bulk. The header is therefore
+                    // still the dead object's own to read.
+                    let dead = match self.addr_index.get(address) {
+                        Some(idx) => !self.records[idx].alive,
+                        None => false,
+                    };
+                    if dead {
+                        let object = unsafe { Obj::from_addr(address as *mut u64) };
+                        let header_id = Some(object.type_rid());
+                        self.forget_side_tables(address, header_id);
+                    }
+                }
                 // Every record left the nursery or died: keep the buffer.
                 let mut list = nursery_list;
                 list.clear();

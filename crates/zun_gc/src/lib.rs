@@ -1821,6 +1821,12 @@ impl Heap {
             .collect()
     }
 
+    /// Whether any address-keyed side table holds a row for `address`. Public
+    /// so a test can assert the sweep left none behind for a dead object.
+    pub fn has_any_side_table_row(&self, address: usize) -> bool {
+        self.owns_side_table_row(address)
+    }
+
     /// Whether any address-keyed side table holds a row for `address`.
     fn owns_side_table_row(&self, address: usize) -> bool {
         // A `HashSet` answers `contains`, a `HashMap` `contains_key`; the two

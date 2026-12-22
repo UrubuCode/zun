@@ -1530,3 +1530,64 @@ now go through `reported_len`. `verify_array_caches` checks the third word
 against the storage and that the dense prefix never exceeds the live length;
 `arrays_without_storage` is the new backstop for the other invariant the
 inline paths rest on — "labelled `Array`" implying "has storage".
+
+## `alloc`: an evacuating collection stops visiting its dead (2026-12-22)
+
+The structural finding was that Zun's young collection costs O(allocated)
+where CoreCLR's costs O(survivors), because young records are *retired one at
+a time*. An adversarial review then separated two things the plan had
+conflated: "dead young objects cost nothing" is the ~14 ns inside the
+collector, and "no side write at birth" is the ≤3.3 ns already priced at 7.4%.
+**The first does not require the second.**
+
+So an evacuating collection now does nothing per dead young object. It does
+not have to: the collection hands the whole nursery back, so
+
+- the index slot is cleared in bulk by `reset_nursery`,
+- the storage is released by address rather than bucketed by size,
+- the header is zeroed with the chunk,
+- and the side-table rows — for the few objects that own any — come off a
+  list those objects put themselves on at allocation.
+
+What is left per dead object is the record's three bits. Gone is a header
+read, a binary search over the chunk ranges, and up to 23 hash-table emptiness
+tests, for an object nothing will look at again.
+
+`zz_sweep_probe`, with the fast path off and on:
+
+| per object | sweep_dead each | fast path |
+|---|---|---|
+| total | 44.07 ns | **29.28** |
+| mutator | 16.71 | 16.51 |
+| **in GC** | **27.36** | **12.76** |
+
+End to end, min of 11, strictly alternating:
+
+| | slow | fast | |
+|---|---|---|---|
+| `alloc_probe` (15,000,000 objects, all dead) | 1,077 ms | **823** | **−23.6%** |
+| `alloc_obj` | 1,083 | **843** | **−22.2%** |
+| `gcchurn` (most objects survive) | 9,227 | 9,279 | +0.6% |
+| `alloc_ctl` (no allocation) | 82 | 83 | +1.2% |
+
+Both controls are flat and both are flat for the reason the mechanism
+predicts: `gcchurn` keeps a 20,000-node list alive, so almost nothing reaches
+the dead path, and `alloc_ctl` allocates nothing at all.
+
+### What the tests had to be rewritten twice for
+
+The first version of both tests passed with the new code **sabotaged**, which
+is the only reason they got fixed:
+
+1. They drove `collect_and_compact`, a whole-heap compaction that sweeps every
+   record the long way. The path they were meant to test is
+   `collect_young_evacuating`, the one production actually runs.
+2. The end-to-end test then allocated an anchor of a different size in front
+   of the doomed objects, so the two runs of allocations interleaved and no
+   address was ever reused. It now asserts that one was.
+3. And it used arrays, where `alloc_array` inserts its own `arrays` row and
+   overwrites a leaked one — so the bug would have been invisible. An `any`
+   field is the real shape: a fresh typed instance writes no `any_fields` row,
+   so it would read the dead object's.
+
+Both now fail when the bulk side-table pass is removed.
