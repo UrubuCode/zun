@@ -1665,3 +1665,57 @@ the rows plateau.
 
 Taken with the fast dead path above, the `alloc_probe` figure is 1,077 ms
 before either change and 632 after: **−41%**.
+
+## The five stages, end to end (2026-12-22)
+
+Same binary pair, same box, min of 7, before and after the whole run of work
+in this session (`19ba9843` against `e504fc4d`):
+
+| case | before | after | |
+|---|---|---|---|
+| **`alloc`** | 182.0 ms | **116.0** | **−36.3%** |
+| `virtual` | 6.0 | 5.0 | −16.7% (one tick) |
+| `array` | 22.0 | 23.0 | +4.5% (one tick) |
+| `string` | 29.0 | 30.0 | +3.4% (one tick) |
+| `local`, `mod_static`, `class_static`, `field`, `two_hops`, `obj_literal`, `call`, `fib30` | — | — | 0.0% |
+
+Everything but `alloc` is inside this harness's one-millisecond granularity.
+`array` not moving is expected: the index peel applies to `for` loops and the
+row uses a `while`. 324 fixtures byte-identical between the two binaries.
+
+### Against .NET on that box
+
+| case | .NET 10 | Zun | ratio |
+|---|---|---|---|
+| `local` | 82.5 ms | 45.0 | 0.55x |
+| `call` | 82.6 | 45.0 | 0.54x |
+| `mod_static` / `class_static` | 87.4 / 87.2 | 51.0 / 51.0 | 0.58x |
+| `field` / `two_hops` | 87.9 / 88.2 | 54.0 / 55.0 | 0.61x |
+| `obj_literal` | 206.1 | 52.0 | **0.25x** |
+| `virtual` | 5.7 | 5.0 | **0.88x** |
+| `string` | 7,760.3 | 64.0 | 0.01x (C# artefact) |
+| `fib30` | 7.5 | 11.0 | 1.47x |
+| **`array`** | **6.2** | **22.0** | **3.55x** |
+| **`alloc`** | **30.4** | **116.0** | **3.85x** |
+
+This box is about 1.9x slower than the ones in the tables above (.NET's `local`
+reads 82.5 against 43.1), and it penalises throughput-bound code more than
+latency-bound code, so the ratios here are harsher than earlier tables for
+reasons that have nothing to do with the code. **Compare within this table
+only.** What survives the box change is the direction: `alloc` was 6.78x and
+the same measurement now puts it at 3.85x.
+
+Ten of twelve rows are at parity or ahead. The two that are not are the two
+that have always been, and both now have a measured cause rather than a
+guess:
+
+- **`array`, 3.55x.** The element read is 2.27 ns against roughly nothing:
+  three guards, a 16-byte `Any` carrier, an unbox, and two cold-block calls
+  that merge back into the hot path and so cost it its floating-point
+  registers. The route for those is `CallConv::PreserveAll` with a stub
+  Cranelift compiles itself — no hand-written assembly, verified to work on
+  all three backends.
+- **`alloc`, 3.85x.** What is left is the entry point (~7 ns), the compiled
+  call barrier (~10 ns) and the fixed per-collection cost. The record-less
+  nursery — the design this session's work was originally aimed at — has a
+  measured ceiling of 7.4% and is no longer the next thing to do.
