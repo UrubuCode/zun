@@ -1176,3 +1176,71 @@ neutral, the mutator's bookkeeping prices at 7.4%, and inlining the bump is
 blocked on barrier soundness. Only the collector-side pair landed (-4.5% on
 `alloc_probe`). The gap is ~111 ns per iteration over .NET across 3,000,000
 objects, and it is spread across four layers rather than sitting in one.
+
+## Correction (2026-12-22): five claims in this file do not survive reading CoreCLR
+
+A review read both implementations side by side — `dotnet/runtime` at
+`src/coreclr`, and ours. Five things written above are wrong, and the first
+one invalidates the recommendation this file has been carrying.
+
+**1. "CoreCLR inlines the allocation fast path in compiled code" is false.**
+RyuJIT emits a *call* to `CORINFO_HELP_NEWSFAST` (`vm/jitinterface.cpp:5625`),
+which is the hand-written leaf `RhpNewFast`
+(`runtime/amd64/AllocFast.S:10-64`), and on Linux that helper calls
+`__tls_get_addr` itself (`AsmMacros_Unix.inc:250-264`). So .NET reaches ~4.5 ns
+**with** a call and a thread-local lookup per object — the two things this file
+proposed removing. "Inline the bump as CoreCLR does" was a recommendation
+founded on something CoreCLR does not do. It is withdrawn.
+
+**2. The "~14 ns the rest of `Heap::alloc`" line was the collector.**
+`alloc_cost_probe_steady` reads 21.6 ns and `zz_sweep_probe` reads
+7.1 mutator + 14.3 in-GC = 21.4. They are the same number seen twice. The
+four-layer split above should be read as ~7 ns mutator `Heap::alloc`, ~14
+collector per dead object, ~7 entry point, ~10 call barrier plus the fixed
+collection cost spread over 256 objects.
+
+**3. `zz_sweep_probe` does not run at production cadence.** It collects on
+`nursery_collection_due()` — 32 KiB, at least 1,365 objects — while production
+collects on the count budget, `GC_INTERVAL = 256`, reset to 256 after every
+productive collection (`alloc_policy.rs:20,69`). The 58,000 collections for
+15,000,000 objects recorded above is 258 per collection, which confirms it.
+
+**4. "What remains on `array` is representation" is wrong.** Counting the
+emitted code, the `Any` carrier is about 5 of ~33 uops per iteration. The
+`numberToIndex` round trip is ~8 and the per-iteration guards ~9 — each larger
+than the representation. Worse, **the benchmark is not like-for-like**: the C#
+uses `int j`, the TypeScript a `number` counter in a `while`, and
+`loop_counters.rs` only promotes `for` loops. Typed `f64` storage is therefore
+not the first move on this row; it is the last.
+
+**5. ".NET folds the loop" on `virtual` is imprecise.** It folds the *call*.
+The loop still runs 3,000,000 `addsd`. The mechanism is exact-type
+devirtualisation of a single-def local followed by an always-inline, not
+anything about `sealed`: `lvSingleDef` from the IL prescan
+(`jit/fgbasic.cpp:2538`), `lvaUpdateClass` on the store
+(`jit/importer.cpp:7100`), `impDevirtualizeCall` reading the exact class
+(`jit/importercalls.cpp:10097,10249`), then `Sq.area`'s 10 IL bytes under
+`ALWAYS_INLINE_SIZE` (`jit/inline.h:1155`). A real CoreCLR vtable call is
+three loads and an indirect call (`jit/lower.cpp:7710`) — the same count Zun
+emits.
+
+### The structural difference on `alloc`, named properly
+
+**In CoreCLR a young object exists only as its own bytes. In Zun every object
+is also a row in three side structures — `records`, `addr_index`,
+`nursery_records` — written at birth and retired individually at death.**
+
+Two consequences, and they are the whole gap:
+
+- Zun's young collection costs **O(allocated)**; CoreCLR's costs
+  **O(survivors)**. Its ephemeral sweep sorts the mark list and jumps from one
+  marked object to the next (`gc/plan_phase.cpp:3222-3236,3350-3363`): a dead
+  object is never read or written, and a region with no survivors is freed
+  whole (`:3791`).
+- Zun collects every 256 objects; CoreCLR every ≥256 KB
+  (`gc/init.cpp:1178`), which for this object is tens of thousands.
+
+What CoreCLR does once per allocation context (8 KB) or per collection that
+Zun does per object: budget accounting, zeroing bookkeeping, liveness and
+generation bookkeeping, and address-to-object indexing — which CoreCLR never
+needs at all, because its roots are exact.
