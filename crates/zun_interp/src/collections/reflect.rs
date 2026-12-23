@@ -290,7 +290,7 @@ impl<'a> Interp<'a> {
                 if zun_gc::with_current_heap(|heap| {
                     heap.is_dynamic_object(object) && !heap.is_instance_bag(object)
                 }) {
-                    let walked = self.call_managed_collection("forInHas", args)?;
+                    let walked = self.call_managed_collection("chainHas", args)?;
                     if matches!(walked, Value::Bool(false))
                         && self.inherits_builtin_member(object, name)
                     {
@@ -898,6 +898,19 @@ impl<'a> Interp<'a> {
         values: Vec<Value>,
         new_target: Option<Value>,
     ) -> Result<Value, RunError> {
+        self.construct_ordinary_function_with(handle, proto_source, values, new_target, None)
+    }
+
+    /// [`Self::construct_ordinary_function`] for a caller that has already read
+    /// `newTarget.prototype`: `Some(None)` when that was not an object.
+    pub(super) fn construct_ordinary_function_with(
+        &mut self,
+        handle: zun_core::FunctionHandle,
+        proto_source: zun_core::FunctionHandle,
+        values: Vec<Value>,
+        new_target: Option<Value>,
+        prototype: Option<Option<zun_gc::Obj>>,
+    ) -> Result<Value, RunError> {
         // A bound class constructs the class (§10.4.1.2). `proto_source` differs
         // from `handle` only for a `Reflect.construct` naming a `new.target`.
         if let Some((token, mut bound)) = Self::bound_class(handle) {
@@ -921,11 +934,18 @@ impl<'a> Interp<'a> {
         // The `prototype` is created lazily; a later read must see the object
         // this instance inherits, so materialise it before inheriting.
         self.ensure_function_prototype(proto_source);
+        let explicit = prototype.is_some();
+        zun_gc::root!(given = prototype.flatten());
         let fresh = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
         // The call below re-enters managed code, which can collect and move it.
         zun_gc::root!(fresh = fresh);
         let root = Self::object_prototype_singleton();
-        if let Some(proto) = Self::function_prototype_property(proto_source) {
+        let inherited = if explicit {
+            given.get()
+        } else {
+            Self::function_prototype_property(proto_source)
+        };
+        if let Some(proto) = inherited {
             if proto.addr() != root.addr() {
                 zun_gc::with_current_heap_mut(|heap| {
                     heap.dynamic_set_prototype(

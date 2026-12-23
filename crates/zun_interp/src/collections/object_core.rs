@@ -84,7 +84,40 @@ impl<'a> Interp<'a> {
                         keys.push(index.to_string());
                     }
                     let mut current = obj;
-                    for _ in 0..256 {
+                    for hop in 0..256 {
+                        // A proxy on the chain answers through its internal
+                        // methods (§14.7.5.9): `[[OwnPropertyKeys]]`,
+                        // `[[GetPrototypeOf]]`, then `[[GetOwnProperty]]` per
+                        // key, in that order.
+                        if hop > 0 && Self::is_proxy(current) {
+                            zun_gc::root!(proxy = current);
+                            let own = self.proxy_own_property_keys(proxy.get())?;
+                            let parent = self.proxy_get_prototype_of(proxy.get())?;
+                            let parent = object(&parent);
+                            zun_gc::root!(parent = parent);
+                            for key in own {
+                                let crate::property_ops::PropKey::Str(name) = &key else {
+                                    continue;
+                                };
+                                if seen.contains(name) {
+                                    continue;
+                                }
+                                let Some(found) =
+                                    self.proxy_get_own_property(proxy.get(), &key)?
+                                else {
+                                    continue;
+                                };
+                                seen.insert(name.clone());
+                                if crate::property_ops::Desc::parse(found).shape().enumerable {
+                                    keys.push(name.clone());
+                                }
+                            }
+                            match parent.get() {
+                                Some(next) => current = next,
+                                None => break,
+                            }
+                            continue;
+                        }
                         let own = zun_gc::with_current_heap(|heap| {
                             heap.dynamic_keys(current)
                                 .unwrap_or_default()

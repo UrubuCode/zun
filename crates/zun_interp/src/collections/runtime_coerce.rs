@@ -387,6 +387,14 @@ impl<'a> Interp<'a> {
         }
         Ok(match self.ordinary_to_primitive(obj, "default")? {
             Some(primitive) => primitive,
+            // A regex's `toString` lives on `RegExp.prototype` as a builtin
+            // method, which OrdinaryToPrimitive's property lookup above does
+            // not see, so `/a/ == "/a/"` was false while `String(/a/)` was
+            // `"/a/"`. Checked only after the lookup, so an own or inherited
+            // user `toString` still wins.
+            None if zun_gc::with_current_heap(|heap| heap.regex_source(obj).is_some()) => {
+                Value::Str(self.dyn_to_string(&Value::Object(obj))?.into())
+            }
             None => Value::Str(self.default_object_string(obj)?.into()),
         })
     }

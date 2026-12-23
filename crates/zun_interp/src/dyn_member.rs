@@ -1489,7 +1489,9 @@ impl Interp<'_> {
                 if heap.array_len(object).is_some() {
                     names_no_element(&key)
                 } else {
-                    heap.is_dynamic_object(object)
+                    // A proxy's `[[Get]]` takes a property key too (§10.5.8),
+                    // so `p[0]` reaches its trap as `"0"`.
+                    heap.is_dynamic_object(object) || heap.proxy_target(object).is_some()
                 }
             })
         {

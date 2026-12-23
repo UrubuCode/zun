@@ -1,9 +1,14 @@
 //! Operations outside §10.5 that have to see a proxy as a proxy: `IsArray`
 //! (§7.2.2) and `OrdinaryHasInstance` (§7.3.22) against a built-in.
 
-use crate::collections::{object, unbox_arg};
+use crate::collections::{is_truthy, object, unbox_arg};
+use crate::property_ops::PropKey;
 use crate::value::Value;
 use crate::{Interp, RunError};
+
+/// The longest array-like `concat` expands before refusing, so that a proxy
+/// reporting an absurd `length` cannot exhaust memory.
+const MAX_SPREAD_LENGTH: f64 = 16_777_216.0;
 
 /// Where `instanceof` continues from when its left operand is a proxy.
 pub(crate) enum ProxyOperandProto {
@@ -15,6 +20,116 @@ pub(crate) enum ProxyOperandProto {
 }
 
 impl Interp<'_> {
+    /// The built-in tag `Object.prototype.toString` gives a proxy (§20.1.3.6):
+    /// `IsArray` sees through every level, `[[Call]]` is the proxy's own brand,
+    /// and no other internal slot forwards. The names kept from the target are
+    /// the ones whose prototype carries an `@@toStringTag` data property, which
+    /// `[[Get]]` finds through the proxy.
+    pub(crate) fn proxy_builtin_brand(proxy: zun_gc::Obj) -> &'static str {
+        zun_gc::with_current_heap(|heap| {
+            let mut root = proxy;
+            while let Some(target) = heap.proxy_target(root) {
+                root = target;
+            }
+            if heap.array_len(root).is_some() && !heap.array_is_arguments(root) {
+                return "Array";
+            }
+            if heap.proxy_is_callable(proxy) {
+                return "Function";
+            }
+            match crate::collections::builtin_constructor_name(heap, root) {
+                Some("Map") => "Map",
+                Some("Set") => "Set",
+                Some("WeakMap") => "WeakMap",
+                Some("WeakSet") => "WeakSet",
+                Some("WeakRef") => "WeakRef",
+                Some("Promise") => "Promise",
+                Some("ArrayBuffer") => "ArrayBuffer",
+                Some("DataView") => "DataView",
+                _ => "Object",
+            }
+        })
+    }
+
+    /// The operand list of `concat` with every spreadable proxy replaced by the
+    /// array its own internal methods describe (§23.1.3.2): `@@isConcatSpreadable`
+    /// (else `IsArray`), `length`, then `[[HasProperty]]` and `[[Get]]` per index.
+    pub(crate) fn proxy_concat_items(
+        &mut self,
+        items: zun_gc::Obj,
+    ) -> Result<zun_gc::Obj, RunError> {
+        let proxy_at = |items: zun_gc::Obj, index: usize| {
+            zun_gc::with_current_heap(|heap| {
+                let address = heap.array_get(items, index)?.as_object()?;
+                // SAFETY: an object slot of a live array holds a live object.
+                let found = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+                heap.proxy_target(found).map(|_| found)
+            })
+        };
+        let count = zun_gc::with_current_heap(|heap| heap.array_len(items).unwrap_or(0));
+        if !(0..count).any(|index| proxy_at(items, index).is_some()) {
+            return Ok(items);
+        }
+        zun_gc::root!(items = items);
+        let copy = zun_gc::with_current_heap_mut(|heap| heap.alloc_array(count));
+        zun_gc::root!(copy = copy);
+        for index in 0..count {
+            zun_gc::with_current_heap_mut(|heap| {
+                if let Some(item) = heap.array_get(items.get(), index) {
+                    let _ = heap.array_set(copy.get(), index, item);
+                }
+            });
+            let Some(proxy) = proxy_at(items.get(), index) else {
+                continue;
+            };
+            zun_gc::root!(proxy = proxy);
+            let symbol = zun_core::WellKnownSymbol::IsConcatSpreadable.id();
+            let receiver = Value::Object(proxy.get());
+            let flag = self.proxy_get(proxy.get(), &PropKey::Sym(symbol), receiver)?;
+            let flag = unbox_arg(&flag).unwrap_or(flag);
+            let spreadable = if matches!(flag, Value::Void) {
+                self.proxy_check_is_array(&Value::Object(proxy.get()))?;
+                Self::proxy_builtin_brand(proxy.get()) == "Array"
+            } else {
+                zun_gc::with_current_heap(|heap| is_truthy(&flag, heap))
+            };
+            if !spreadable {
+                continue;
+            }
+            let receiver = Value::Object(proxy.get());
+            let key = PropKey::Str("length".to_owned());
+            let length = self.proxy_get(proxy.get(), &key, receiver)?;
+            let length = unbox_arg(&length).unwrap_or(length);
+            let length = self.to_number_value(length)?;
+            if length > MAX_SPREAD_LENGTH {
+                return Err(RunError::Native("RangeError: Invalid array length".into()));
+            }
+            // `NaN` and a negative length both convert to zero.
+            let length = length as usize;
+            let spread = zun_gc::with_current_heap_mut(|heap| heap.alloc_array(0));
+            zun_gc::root!(spread = spread);
+            for element in 0..length {
+                let key = PropKey::Str(element.to_string());
+                if !self.proxy_has_property(proxy.get(), &key)? {
+                    zun_gc::with_current_heap_mut(|heap| {
+                        heap.array_push(spread.get(), zun_core::Any::hole())
+                    });
+                    continue;
+                }
+                let receiver = Value::Object(proxy.get());
+                let value = self.proxy_get(proxy.get(), &key, receiver)?;
+                let value = zun_gc::with_current_heap_mut(|heap| value.box_any_cell(heap))
+                    .unwrap_or_else(zun_core::Any::void);
+                zun_gc::with_current_heap_mut(|heap| heap.array_push(spread.get(), value));
+            }
+            zun_gc::with_current_heap_mut(|heap| {
+                let item = zun_core::Any::object(spread.get().addr() as usize);
+                let _ = heap.array_set(copy.get(), index, item);
+            });
+        }
+        Ok(copy.get())
+    }
+
     /// `IsArray` step 3: a proxy is asked about its target, and a revoked one,
     /// at any depth, is a `TypeError`. The answer itself is the caller's.
     pub(crate) fn proxy_check_is_array(&mut self, value: &Value) -> Result<(), RunError> {

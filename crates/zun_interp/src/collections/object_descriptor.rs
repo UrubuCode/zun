@@ -1579,31 +1579,14 @@ impl<'a> Interp<'a> {
                 let value = zun_gc::with_current_heap(|heap| {
                     crate::collections::unbox_function_box(value, heap)
                 });
-                // A proxy wears its *target's* brand: a proxy over an array is
-                // `[object Array]`, over a function `[object Function]`. Only
-                // the `@@toStringTag` read (which the trap can invent) comes
-                // from the proxy, and `string_tag_of` has already tried it.
-                if let Some(target) = object(&value)
-                    .and_then(|obj| zun_gc::with_current_heap(|heap| heap.proxy_target(obj)))
-                {
-                    if self.string_tag_of(object(&value).unwrap_or(target))?.is_none() {
-                        // The target's *brand*, not a tag stored on it: the
-                        // `@@toStringTag` read already happened, through the
-                        // trap, and answered nothing.
-                        let brand = zun_gc::with_current_heap(|heap| {
-                            // A proxy over a callable keeps its target in a
-                            // function-box record.
-                            if heap.boxed_function(target).is_some()
-                            {
-                                Some("Function")
-                            } else {
-                                crate::collections::builtin_constructor_name(heap, target)
-                            }
-                        });
-                        return Ok(Value::Str(
-                            format!("[object {}]", brand.unwrap_or("Object")).into(),
-                        ));
-                    }
+                // §20.1.3.6 for a proxy: the built-in tag (`IsArray`, else
+                // `[[Call]]`), then one `Get(@@toStringTag)` through the proxy,
+                // which the trap can answer.
+                if let Some(proxy) = object(&value).filter(|obj| Self::is_proxy(*obj)) {
+                    let brand = Self::proxy_builtin_brand(proxy);
+                    let tag = self.string_tag_of(proxy)?;
+                    let tag = tag.as_deref().unwrap_or(brand);
+                    return Ok(Value::Str(format!("[object {tag}]").into()));
                 }
                 let tag: String = match &value {
                     Value::Void => "Undefined".into(),

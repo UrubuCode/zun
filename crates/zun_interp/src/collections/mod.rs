@@ -543,7 +543,7 @@ impl<'a> Interp<'a> {
             "syncIterOpen" => self.col_misc(name, args),
             "asyncIterOpen" => self.col_misc(name, args),
             "generatorSent" => self.col_misc(name, args),
-            "forInHas" => self.col_misc(name, args),
+            "forInHas" | "chainHas" => self.col_misc(name, args),
             "arrayHas" => self.col_misc(name, args),
             "reflectDelete" => self.col_reflect(name, args),
             "deleteStrict" => self.col_reflect(name, args),

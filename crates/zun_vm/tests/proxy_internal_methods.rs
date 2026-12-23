@@ -974,3 +974,123 @@ fn set_integrity_level_runs_the_traps_in_specification_order() {
     // *target* back, not the proxy, so they add no trap calls.
     assert_eq!(out, ["prevent|ownKeys|gopd:a|define:a"]);
 }
+
+#[test]
+fn a_class_instance_handler_receives_itself_as_this() {
+    let out = lines(
+        r#"class Handler {
+            get(_t: any, k: any): string { return "class:" + String(k); }
+        }
+        const p: any = new Proxy({ a: 1 }, new Handler() as any);
+        console.log(p.a);"#,
+    );
+    assert_eq!(out, ["class:a"]);
+}
+
+#[test]
+fn extra_proxy_constructor_arguments_are_evaluated_and_ignored() {
+    let out = lines(
+        r#"let extras = 0;
+        const p: any = new (Proxy as any)({ a: 1 }, {}, (extras = extras + 1));
+        console.log(p.a, extras);"#,
+    );
+    assert_eq!(out, ["1 1"]);
+}
+
+#[test]
+fn a_get_prototype_of_trap_answering_undefined_throws() {
+    let out = attempting(
+        r#"attempt("undef", () =>
+            Object.getPrototypeOf(new Proxy({}, { getPrototypeOf(): any { return undefined; } })));"#,
+    );
+    assert_eq!(out, ["undef=throw:TypeError"]);
+}
+
+#[test]
+fn a_trapless_set_asks_the_proxy_for_the_receivers_property() {
+    let out = lines(
+        r#"const log: string[] = [];
+        const p: any = new Proxy({ a: 1 } as any, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                log.push("gopd:" + String(k));
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            },
+            defineProperty(t: any, k: any, d: any): boolean {
+                log.push("define:" + String(k));
+                return Reflect.defineProperty(t, k, d);
+            },
+        });
+        console.log(Reflect.set(p, "a", 9), p.a);
+        console.log(log.join("|"));"#,
+    );
+    assert_eq!(out, ["true 9", "gopd:a|define:a"]);
+}
+
+#[test]
+fn a_set_reaching_a_proxy_prototype_runs_its_trap_with_the_child() {
+    let out = lines(
+        r#"let seen = "none";
+        const proto: any = new Proxy({} as any, {
+            set(t: any, k: any, v: any, r: any): boolean {
+                seen = String(k) + ":" + String(r === child);
+                return true;
+            },
+        });
+        const child: any = Object.create(proto);
+        console.log(Reflect.set(child, "fresh", 1), seen);
+        console.log(Object.getOwnPropertyNames(child).length);"#,
+    );
+    assert_eq!(out, ["true fresh:true", "0"]);
+}
+
+#[test]
+fn for_in_reads_a_proxy_prototype_through_its_traps() {
+    let out = lines(
+        r#"const log: string[] = [];
+        const proto: any = new Proxy({ inherited: 1 } as any, {
+            ownKeys(t: any): any { log.push("ownKeys"); return Reflect.ownKeys(t); },
+            getPrototypeOf(t: any): any { log.push("getProto"); return Reflect.getPrototypeOf(t); },
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                log.push("gopd:" + String(k));
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            },
+            has(t: any, k: any): boolean { log.push("has"); return Reflect.has(t, k); },
+        });
+        const child: any = Object.create(proto);
+        child.own = 2;
+        const names: string[] = [];
+        for (const k in child) names.push(k);
+        console.log(names.join("|"));
+        console.log(log.join(","));"#,
+    );
+    assert_eq!(out, ["own|inherited", "ownKeys,getProto,gopd:inherited"]);
+}
+
+#[test]
+fn index_reads_length_and_name_go_through_a_proxy() {
+    let out = lines(
+        r#"const p: any = new Proxy([10, 20] as any, {});
+        console.log(p[1], JSON.stringify(new Proxy(p, {})));
+        function nested(x: number): number { return x + 1; }
+        const f: any = new Proxy(new Proxy(nested as any, {}), {});
+        console.log(f.name, f.length);
+        console.log(([] as any[]).concat(new Proxy(p, {}) as any).join("/"));
+        console.log(Object.prototype.toString.call(new Proxy(p, {})));"#,
+    );
+    assert_eq!(out, ["20 [10,20]", "nested 1", "10/20", "[object Array]"]);
+}
+
+#[test]
+fn forwarding_construct_reads_the_prototype_from_the_proxy() {
+    let out = lines(
+        r#"const log: string[] = [];
+        function C(this: any) { this.v = 1; }
+        const P: any = new Proxy(C as any, {
+            get(t: any, k: any, r: any): any { log.push(String(k)); return Reflect.get(t, k, r); },
+        });
+        const made: any = new P();
+        console.log(made.v, made instanceof (C as any));
+        console.log(log[0]);"#,
+    );
+    assert_eq!(out, ["1 true", "prototype"]);
+}

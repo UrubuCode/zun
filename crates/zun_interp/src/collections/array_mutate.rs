@@ -650,6 +650,11 @@ impl<'a> Interp<'a> {
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let items =
                     object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                // A proxy operand is expanded first, through its own traps,
+                // which run managed code.
+                zun_gc::root!(source = source);
+                let items = self.proxy_concat_items(items)?;
+                let source = source.get();
                 let result = zun_gc::with_current_heap_mut(|heap| {
                     let mut flat: Vec<zun_core::Any> = Vec::new();
                     let source_len = heap.array_len(source).unwrap_or(0);

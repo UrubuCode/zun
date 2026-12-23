@@ -455,6 +455,15 @@ impl Interp<'_> {
                     true,
                 );
             }
+            // §22.2.6.2: `RegExp.prototype.constructor` is `%RegExp%`
+            // { [[Writable]]: true, [[Enumerable]]: false,
+            //   [[Configurable]]: true }. It was absent, so the prototype
+            // reported `Object` as its constructor. A plain read of the
+            // global's slot, which already holds the class descriptor, so
+            // this does not re-enter the builder.
+            if let Some(ctor) = heap.dynamic_get(global, "RegExp") {
+                heap.dynamic_define_data(proto, "constructor", ctor, true, false, true);
+            }
             let any = zun_core::Any::object(proto.addr() as usize);
             heap.dynamic_define(global, REGEXP_PROTOTYPE_KEY, any, false);
             crate::intrinsic_meta::install_prototype_methods(heap, proto, "RegExp");
@@ -989,6 +998,17 @@ impl Interp<'_> {
             crate::intrinsic_meta::builtin_class_name_in(heap, token).as_deref() == Some("Object")
         }) {
             return Self::object_prototype_singleton();
+        }
+        // Same reasoning for `RegExp`, which already has a realm singleton
+        // (it owns the `@@match`/`@@replace`/`@@split` methods and the ten
+        // flag accessors). Building a second object here meant
+        // `Object.getPrototypeOf(/a/) === RegExp.prototype` was false and the
+        // one reached through an instance had no `source`, no `flags` and an
+        // `Object` constructor.
+        if zun_gc::with_current_heap_mut(|heap| {
+            crate::intrinsic_meta::builtin_class_name_in(heap, token).as_deref() == Some("RegExp")
+        }) {
+            return Self::regexp_prototype_singleton();
         }
         // The `Error` family is backed by prelude classes: `Error.prototype`
         // IS the class prototype object, so instances, subclasses and the
@@ -2743,6 +2763,14 @@ impl Interp<'_> {
         }) {
             // A Map / Set / Promise takes expando properties in an instance bag.
             zun_gc::with_current_heap_mut(|heap| heap.ensure_instance_bag(obj));
+        } else if crate::typed_arrays::element_of(obj).is_some() {
+            // §10.4.5.3: a non-numeric key on a typed array is an ordinary
+            // property. A view has no property table until it gains one.
+            let numeric = matches!(key, PropKey::Str(name)
+                if crate::typed_dyn::typed_numeric_key(&Value::Str(name.as_str().into())).is_some());
+            if !numeric {
+                zun_gc::with_current_heap_mut(|heap| heap.ensure_dynamic_entry(obj));
+            }
         }
         let name = match key {
             PropKey::Sym(symbol) => {
@@ -3197,6 +3225,13 @@ impl Interp<'_> {
         // and a getter without a setter refuses the write. The chain was not
         // consulted at all, so both cases silently created an own data
         // property that shadowed the accessor.
+        // §10.1.9.2 step 1.b: a proxy on the chain, reached before any holder
+        // of the key, takes the whole `[[Set]]` with this object as receiver.
+        if let Some(proxy) = Self::proxy_on_chain(target, &key) {
+            let value = value_arg.clone();
+            let ok = self.proxy_set(proxy, &key, value, Value::Object(target))?;
+            return Ok(Value::Bool(ok));
+        }
         if let PropKey::Str(name) = &key {
             if !zun_gc::with_current_heap(|heap| heap.dynamic_has_own(target, name)) {
                 if let Some(found) = self.inherited_accessor(target, name) {
@@ -3535,6 +3570,35 @@ impl Interp<'_> {
         })
     }
 
+    /// The proxy on the prototype chain of the ordinary object `target` that a
+    /// `[[Set]]` of `key` reaches before any object owning the key.
+    fn proxy_on_chain(target: zun_gc::Obj, key: &PropKey) -> Option<zun_gc::Obj> {
+        zun_gc::with_current_heap(|heap| {
+            if !heap.is_dynamic_object(target)
+                || heap.is_instance_bag(target)
+                || heap.array_len(target).is_some()
+            {
+                return None;
+            }
+            let mut current = target;
+            for _ in 0..4096 {
+                let owns = match key {
+                    PropKey::Str(name) => heap.dynamic_has_own(current, name),
+                    PropKey::Sym(symbol) => heap.dynamic_has_symbol_key(current, *symbol),
+                };
+                if owns {
+                    return None;
+                }
+                let next = heap.dynamic_prototype(current)?.as_object()?;
+                current = unsafe { zun_gc::Obj::from_addr(next as *mut u64) };
+                if heap.proxy_target(current).is_some() {
+                    return Some(current);
+                }
+            }
+            None
+        })
+    }
+
     /// `Reflect.set(target, key, value, receiver)`: ECMAScript `OrdinarySet`. The
     /// property is looked up on the target and its prototype chain, but a data
     /// property is defined on the *receiver* and an accessor's setter runs with
@@ -3560,11 +3624,26 @@ impl Interp<'_> {
         if object(&receiver) == Some(target) {
             return self.reflect_set(&args[..3]);
         }
-        let Some(_) = args.get(1).and_then(prop_key) else {
+        let Some(key) = args.get(1).and_then(prop_key) else {
             return Ok(Value::Bool(false));
         };
         let key_value = args[1].clone();
         let value_arg = args.get(2).ok_or(RunError::BadToken)?;
+        if let Some(proxy) = Self::proxy_on_chain(target, &key) {
+            let value = value_arg.clone();
+            return Ok(Value::Bool(self.proxy_set(proxy, &key, value, receiver)?));
+        }
+        // §10.4.5.5 step 1.b.ii: with a foreign receiver, a numeric key that
+        // names no element of a typed array is ignored and reports success.
+        if let (Some(len), PropKey::Str(name)) =
+            (crate::typed_arrays::element_len(target), &key)
+        {
+            let numeric = crate::typed_dyn::typed_numeric_key(&Value::Str(name.as_str().into()));
+            let valid = name.parse::<usize>().is_ok_and(|index| index < len);
+            if numeric.is_some() && !valid {
+                return Ok(Value::Bool(true));
+            }
+        }
         let found = self.find_property_desc(target, &key_value)?;
         if let Some(desc) = found.as_ref().filter(|desc| desc.is_accessor()) {
             let Some(setter) = desc.set else {
@@ -3646,7 +3725,7 @@ impl Interp<'_> {
             "set",
         ] {
             let present = self.call_managed_collection(
-                "forInHas",
+                "chainHas",
                 &[Value::Object(desc.get()), Value::Str(field.into())],
             )?;
             if !matches!(present, Value::Bool(true)) {

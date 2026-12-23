@@ -135,8 +135,11 @@ impl Interp<'_> {
         zun_gc::root!(target = target);
         let answer =
             self.call_proxy_trap(callee, handler, vec![Value::Object(target.get())])?;
+        // §10.5.1 step 8: only an Object or `null` is admitted. Checked before
+        // normalising, which reads `undefined` as `null`.
+        let undefined = matches!(unbox_arg(&answer), Ok(Value::Void));
         let answer = normalize_proto(answer);
-        if !is_object_or_null(&answer) {
+        if undefined || !is_object_or_null(&answer) {
             return Err(self
                 .proxy_invariant_error(TRAP, "trap returned neither object nor null"));
         }
@@ -546,6 +549,29 @@ impl Interp<'_> {
             }
             PropKey::Str(name) => name.as_str(),
         };
+        // §10.5.8 step 6 is `target.[[Get]](P, Receiver)`: an accessor runs
+        // with the receiver, and a function's own properties are not in the
+        // record that carries it.
+        if let Some(handle) = zun_gc::with_current_heap(|heap| heap.boxed_function(target)) {
+            if let Some(found) = self.proxy_function_member(handle, name) {
+                return Ok(found);
+            }
+        }
+        if object(&receiver) != Some(target) {
+            if let Some(getter) = Self::forwarded_getter(target, name) {
+                let args = self.with_this_value(getter, receiver, Vec::new());
+                return self.invoke_function_value(getter, args);
+            }
+        }
+        // §10.4.5.4: a typed array answers its own numeric keys.
+        if let Some(len) = crate::typed_arrays::element_len(target) {
+            if let Some(index) = name.parse::<usize>().ok().filter(|i| i.to_string() == name) {
+                let element = (index < len)
+                    .then(|| crate::typed_arrays::read_element(target, index))
+                    .flatten();
+                return Ok(element.unwrap_or(Value::Void));
+            }
+        }
         let array = zun_gc::with_current_heap(|heap| {
             heap.array_len(target).map(|len| {
                 if name == "length" {
@@ -577,6 +603,88 @@ impl Interp<'_> {
         self.dynamic_member_get(target, name)
     }
 
+    /// `prototype`, `name`, `length` and script-defined properties of a
+    /// function target, or `None` when the function has no such property.
+    fn proxy_function_member(
+        &mut self,
+        handle: zun_core::FunctionHandle,
+        name: &str,
+    ) -> Option<Value> {
+        if name == "prototype" {
+            self.ensure_function_prototype(handle);
+        }
+        let bag = crate::function_expando_bag(handle);
+        let own = zun_gc::with_current_heap(|heap| {
+            heap.dynamic_get_function(bag, name)
+                .map(Value::Function)
+                .or_else(|| {
+                    heap.dynamic_get(bag, name)
+                        .and_then(|any| Value::unbox_any(any, heap))
+                })
+        });
+        if own.is_some() {
+            return own;
+        }
+        if name == "prototype" {
+            return Self::function_prototype_property(handle).map(Value::Object);
+        }
+        if (name == "name" || name == "length") && !Self::function_meta_deleted(handle, name) {
+            return self.function_meta(handle, name);
+        }
+        None
+    }
+
+    /// The getter a read of `name` on the ordinary object `target` would run:
+    /// the first holder on its prototype chain has an accessor there.
+    fn forwarded_getter(target: zun_gc::Obj, name: &str) -> Option<zun_core::FunctionHandle> {
+        let root = Self::object_prototype_singleton();
+        zun_gc::with_current_heap(|heap| {
+            if !heap.is_dynamic_object(target)
+                || heap.is_instance_bag(target)
+                || heap.array_len(target).is_some()
+            {
+                return None;
+            }
+            let mut current = target;
+            for _ in 0..256 {
+                if let Some(getter) = heap.dynamic_accessor_getter(current, name) {
+                    return Some(getter);
+                }
+                if heap.dynamic_has_own(current, name) {
+                    return None;
+                }
+                current = match heap.dynamic_prototype(current) {
+                    Some(link) => {
+                        let address = link.as_object()?;
+                        unsafe { zun_gc::Obj::from_addr(address as *mut u64) }
+                    }
+                    // No explicit link: `Object.prototype`.
+                    None if current != root => root,
+                    None => return None,
+                };
+                if heap.proxy_target(current).is_some() {
+                    return None;
+                }
+            }
+            None
+        })
+    }
+
+    /// Whether a trap-less `[[Set]]` on `target` can go through the generic
+    /// `OrdinarySet`: a plain dynamic object or an array. A function or class
+    /// record and a typed instance keep the direct store below, because their
+    /// properties are not all reachable through `defineProperty`.
+    fn forwards_ordinary_set(target: zun_gc::Obj) -> bool {
+        zun_gc::with_current_heap(|heap| {
+            heap.array_len(target).is_some()
+                || heap.typed_array_element(target).is_some()
+                || (heap.is_dynamic_object(target)
+                    && !heap.is_instance_bag(target)
+                    && heap.boxed_function(target).is_none()
+                    && heap.dynamic_class_descriptor(target).is_none())
+        })
+    }
+
     /// A trap-less `[[Set]]` forwarded to the target.
     fn proxy_forward_set(
         &mut self,
@@ -587,6 +695,13 @@ impl Interp<'_> {
     ) -> Result<bool, RunError> {
         if Self::is_proxy(target) {
             // Through the facade, so a nested proxy runs its own `[[Set]]`.
+            return self.op_set(target, key, value, receiver);
+        }
+        // §10.5.9 step 6 is `target.[[Set]](P, V, Receiver)`: with a receiver
+        // other than the target, `OrdinarySet` asks the *receiver* for
+        // `[[GetOwnProperty]]` and `[[DefineOwnProperty]]`, so the proxy's own
+        // traps for those run.
+        if object(&receiver) != Some(target) && Self::forwards_ordinary_set(target) {
             return self.op_set(target, key, value, receiver);
         }
         match key {
@@ -952,6 +1067,27 @@ impl Interp<'_> {
         let Some(handle) = handle else {
             return Err(self.proto_type_error("value is not a constructor"));
         };
+        // §10.1.13 GetPrototypeFromConstructor: the instance's prototype is
+        // `newTarget.[[Get]]("prototype")`, which for a proxy `newTarget` is
+        // observable through its `get` trap.
+        if let Some(proxy) = object(&new_target).filter(|found| Self::is_proxy(*found)) {
+            zun_gc::root!(array = array);
+            zun_gc::root!(proxy = proxy);
+            let key = PropKey::Str("prototype".to_owned());
+            let receiver = Value::Object(proxy.get());
+            let found = self.proxy_get(proxy.get(), &key, receiver)?;
+            // Anything but an object leaves `Object.prototype`.
+            let prototype = object(&found);
+            zun_gc::root!(prototype = prototype);
+            let values = self.read_array_values(array.get())?;
+            return self.construct_ordinary_function_with(
+                handle,
+                handle,
+                values,
+                Some(Value::Object(proxy.get())),
+                Some(prototype.get()),
+            );
+        }
         let values = self.read_array_values(array)?;
         self.construct_ordinary_function(handle, handle, values, None)
     }

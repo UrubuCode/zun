@@ -206,9 +206,31 @@ impl Checker<'_> {
         // decides at run time what the value is. The static type says little:
         // a function reaches here typed `any` as often as not.
         if name == "Proxy" {
-            if args.len() != 2 {
-                // `new Proxy()` with a wrong arity is a run-time TypeError.
+            if args.len() < 2 {
+                // §28.2.1.1: a missing target or handler is `undefined`, which
+                // `ProxyCreate` refuses with a run-time TypeError.
                 return Some(self.runtime_type_error(cx, span));
+            }
+            if args.len() > 2 {
+                // Extra arguments are evaluated and then ignored. Constructing
+                // through the `Proxy` value keeps their evaluation order.
+                let callee = self.check_expr(
+                    cx,
+                    &ast::Expr::Ident(ast::synthetic_ident("Proxy")),
+                );
+                let list = self.arguments_array(cx, args, span);
+                let Some((id, _)) = zun_natives::resolve("collections", "proxyConstruct") else {
+                    self.error(span, "missing `proxyConstruct` intrinsic");
+                    return Some(self.poison(span));
+                };
+                return Some(hir::Expr {
+                    kind: hir::ExprKind::CallBuiltin {
+                        id,
+                        args: vec![Self::box_to_any(callee), list],
+                    },
+                    ty: Ty::Any,
+                    span,
+                });
             }
             let target = self.check_expr(cx, &args[0]);
             let handler = self.check_expr(cx, &args[1]);

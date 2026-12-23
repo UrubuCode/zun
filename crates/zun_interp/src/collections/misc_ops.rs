@@ -146,9 +146,12 @@ impl<'a> Interp<'a> {
             "generatorSent" => Ok(crate::unwind::GENERATOR_SENT
                 .with(|sent| sent.borrow_mut().take())
                 .unwrap_or(Value::Void)),
-            "forInHas" => {
-                // for-in liveness: is `key` still a property of `object` (own or
-                // inherited)? Unknown receivers answer `true` (never skip).
+            // `forInHas` is for-in liveness; `chainHas` is the same walk as
+            // `[[HasProperty]]` (`in`, ToPropertyDescriptor). They differ only
+            // at a proxy.
+            "forInHas" | "chainHas" => {
+                // Is `key` still a property of `object` (own or inherited)?
+                // Unknown receivers answer `true` (never skip).
                 let Value::Object(mut current) =
                     unbox_arg(args.first().ok_or(RunError::BadToken)?)?
                 else {
@@ -162,6 +165,11 @@ impl<'a> Interp<'a> {
                 for _ in 0..256 {
                     // A proxy decides for itself and for what it inherits.
                     if zun_gc::with_current_heap(|heap| heap.proxy_target(current).is_some()) {
+                        // for-in took the proxy's keys from `[[OwnPropertyKeys]]`
+                        // and calls no `has` trap to revisit them.
+                        if name == "forInHas" {
+                            return Ok(Value::Bool(true));
+                        }
                         return self.call_managed_collection(
                             "reflectHas",
                             &[Value::Object(current), Value::Str(key.as_str().into())],

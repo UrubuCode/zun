@@ -167,8 +167,17 @@ impl Interp<'_> {
         let rooted = TrapArgs::new(args);
         match callee {
             TrapCallee::Handle(handle) => {
-                let args = rooted.take();
-                let call_args = self.with_this_arg(handle, handler.get(), args);
+                let mut args = rooted.take();
+                // §7.3.13: the handler is `this`. A trap that is a class
+                // method (`new Handler()` as the handler) takes its receiver
+                // as a hidden first parameter; without it every operand
+                // shifts one place.
+                let call_args = if self.handle_takes_this(handle) {
+                    args.insert(0, Value::Object(handler.get()));
+                    args
+                } else {
+                    self.with_this_arg(handle, handler.get(), args)
+                };
                 self.invoke_function_value(handle, call_args)
             }
             TrapCallee::Proxy(proxy) => {

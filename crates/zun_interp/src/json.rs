@@ -315,6 +315,14 @@ impl Interp<'_> {
         if let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(obj)) {
             return self.json_get(target, key);
         }
+        // An array's `length`, which `SerializeJSONArray` reads off a proxy
+        // over it (§25.5.2.5).
+        if key == "length" {
+            let length = zun_gc::with_current_heap(|heap| heap.array_len(obj));
+            if let Some(length) = length {
+                return Ok(Some(Value::Float(length as f64, zun_il::NumKind::F64)));
+            }
+        }
         // Elements of an array-like (an `arguments` object, a typed array).
         if let Some(index) = key.parse::<usize>().ok().filter(|i| i.to_string() == key) {
             if let Some(len) = crate::typed_arrays::element_len(obj) {
@@ -796,11 +804,17 @@ impl Interp<'_> {
                 if zun_gc::with_current_heap(|heap| {
                     heap.is_dynamic_object(holder) && !heap.is_instance_bag(holder)
                 }) {
+                    // A typed array's elements precede its expandos.
+                    let elements = crate::typed_arrays::element_len(holder).unwrap_or(0);
                     zun_gc::with_current_heap(|heap| {
-                        heap.dynamic_keys(holder)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|key| heap.dynamic_is_enumerable(holder, key))
+                        (0..elements)
+                            .map(|index| index.to_string())
+                            .chain(
+                                heap.dynamic_keys(holder)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter(|key| heap.dynamic_is_enumerable(holder, key)),
+                            )
                             .collect()
                     })
                 } else {
