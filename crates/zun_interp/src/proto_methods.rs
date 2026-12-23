@@ -563,6 +563,19 @@ impl Interp<'_> {
                 }
                 self.proto_dynamic_call(recv, name, args)
             }
+            // `%TypedArray%.prototype.toString` is the same function object as
+            // `Array.prototype.toString` (§23.2.3.32), so a Node `Buffer` --
+            // which zun models as a `Uint8Array` -- now reaches this arm for
+            // `toString` and would join its bytes. Node's `Buffer` overrides it
+            // to decode, so the brand decides.
+            "Array"
+                if name == "toString"
+                    && object.is_some_and(|o| {
+                        zun_gc::with_current_heap(|heap| heap.is_node_buffer(o))
+                    }) =>
+            {
+                self.proto_dynamic_call(recv, "toString", args)
+            }
             "Array" => self.call_array_prototype_method(name, recv, args),
             "Object" => self.call_object_prototype_method(name, recv, args),
             _ => Err(RunError::BadToken),

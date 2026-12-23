@@ -128,20 +128,16 @@ fn reflect_construct_without_an_explicit_new_target_is_the_target() {
 }
 
 #[test]
-fn reflect_construct_with_an_explicit_new_target_still_reports_the_target() {
-    // **A known divergence, unchanged by this stage.** node v25.9.0 answers
-    // `false`, `true` here (`new.target` is `Q`); Zun answers `true`, `false`.
+fn reflect_construct_with_an_explicit_new_target_reports_it() {
+    // This was pinned as a known divergence -- Zun answered `true`, `false`
+    // where node answers `false`, `true` -- because `reflectConstructNew` ran
+    // the constructor body and only *then* relinked the result's prototype, so
+    // the body never saw the explicit newTarget.
     //
-    // The cause is not the lowering: `reflectConstructNew` builds the instance
-    // of the target with `construct_class_from_descriptor` -- running the
-    // constructor body -- and only *then* relinks the result's prototype to
-    // `newTarget.prototype` (`collections/reflect.rs`). So the body never sees
-    // the explicit newTarget, under the old `this.constructor` read and under
-    // the header rid alike. Measured on the pre-change binary (HEAD 707c417a)
-    // and after, with the same answer both times.
-    //
-    // Pinned so that whoever threads an explicit new-target through the
-    // constructor sees this test fail and updates it to node's answer.
+    // §13.3.12 reads the running context's [[NewTarget]], so it is recorded on
+    // the instance before the body runs. Only a NewTarget that differs from the
+    // class is stored; otherwise the header type id already is NewTarget, which
+    // costs nothing on the typed path.
     let out = run_with_std(
         r#"class P { t: any = null; constructor() { this.t = new.target; } }
         class Q extends P {}
@@ -151,7 +147,36 @@ fn reflect_construct_with_an_explicit_new_target_still_reports_the_target() {
             print((r.t as any) === (Q as any));
         }"#,
     );
-    assert_eq!(out, ["true", "false"]);
+    assert_eq!(out, ["false", "true"]);
+}
+
+#[test]
+fn an_explicit_new_target_is_still_readable_after_construction() {
+    // It lives on the instance, not in the frame: an arrow created in the
+    // constructor and called afterwards still reads it.
+    let out = run_with_std(
+        r#"class P { f: any = null; constructor() { this.f = () => new.target; } }
+        class Q extends P {}
+        function main() {
+            let r = Reflect.construct(P, [], Q) as any;
+            print(((r.f as any)() as any) === (Q as any));
+            print(((new P().f as any)() as any) === (P as any));
+        }"#,
+    );
+    assert_eq!(out, ["true", "true"]);
+}
+
+#[test]
+fn a_function_can_be_the_new_target_of_a_class() {
+    let out = run_with_std(
+        r#"class P { t: any = null; constructor() { this.t = new.target; } }
+        function F() {}
+        function main() {
+            let r = Reflect.construct(P, [], F as any) as any;
+            print((r.t as any) === (F as any));
+        }"#,
+    );
+    assert_eq!(out, ["true"]);
 }
 
 #[test]

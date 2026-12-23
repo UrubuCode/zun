@@ -24,7 +24,21 @@ impl<'a> Interp<'a> {
         token: u32,
         values: Vec<Value>,
     ) -> Result<Value, RunError> {
-        self.construct_class(token, values, false)
+        self.construct_class(token, values, false, None)
+    }
+
+    /// [`Self::construct_class_from_descriptor`] for a construction that names
+    /// a `new.target` other than the class itself — `Reflect.construct(C, args,
+    /// NT)`. It is recorded on the instance before the constructor body runs,
+    /// because §13.3.12 makes it readable there (and from an arrow created
+    /// there and called afterwards).
+    pub(crate) fn construct_class_with_new_target(
+        &mut self,
+        token: u32,
+        values: Vec<Value>,
+        new_target: Value,
+    ) -> Result<Value, RunError> {
+        self.construct_class(token, values, false, Some(new_target))
     }
 
     /// An instance of one of the runtime's own wrapper classes with its fields
@@ -35,7 +49,7 @@ impl<'a> Interp<'a> {
         token: u32,
         fields: Vec<Value>,
     ) -> Result<Value, RunError> {
-        self.construct_class(token, fields, true)
+        self.construct_class(token, fields, true, None)
     }
 
     fn construct_class(
@@ -43,6 +57,7 @@ impl<'a> Interp<'a> {
         token: u32,
         mut values: Vec<Value>,
         values_are_fields: bool,
+        new_target: Option<Value>,
     ) -> Result<Value, RunError> {
         // A realm `Error`-family constructor is backed by its prelude class.
         let token = match self.error_family_rid(token) {
@@ -98,6 +113,29 @@ impl<'a> Interp<'a> {
             // The constructor body allocates and can evacuate the instance; the hooks and
             // the boxed result below must see its relocated address.
             zun_gc::root!(obj = obj);
+            // Before the body, so `new.target` reads it (§13.3.12). Only a
+            // NewTarget that differs from the class is recorded; otherwise the
+            // header type id already is NewTarget, for free.
+            if let Some(new_target) = &new_target {
+                let same = Self::class_token_of(new_target)
+                    .is_some_and(|named| named & !zun_natives::USER_CLASS_FLAG == token.rid());
+                if !same {
+                    zun_gc::with_current_heap_mut(|heap| match new_target {
+                        Value::Function(handle) => {
+                            heap.set_new_target_override_function(obj.get(), *handle);
+                        }
+                        other => {
+                            if let Some(any) = other
+                                .clone()
+                                .box_any(heap)
+                                .filter(|any| any.tag() != zun_core::AnyTag::Void)
+                            {
+                                heap.set_new_target_override(obj.get(), any);
+                            }
+                        }
+                    });
+                }
+            }
             let mut call_args = Vec::with_capacity(values.len() + 1);
             call_args.push(Value::Object(obj.get()));
             call_args.extend(values);

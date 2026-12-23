@@ -104,6 +104,7 @@ impl Heap {
             accessor_names: _,
             private_symbols: _,
             deleted_fields_key: _,
+            new_target_key: _,
             collection_watch: _,
             statics: _,
             symbol_cells: _,

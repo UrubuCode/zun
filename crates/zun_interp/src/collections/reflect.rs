@@ -625,7 +625,20 @@ impl<'a> Interp<'a> {
                     }
                 }
                 let built = if self.user_class_rid(token).is_some() || self.error_family_rid(token).is_some() {
-                    self.construct_class_from_descriptor(token, values)?
+                    // The third argument has to reach the body: the prototype
+                    // swap below happens after the constructor has run, so
+                    // `new.target` inside it would otherwise be the target.
+                    match args.get(2).cloned() {
+                        Some(new_target)
+                            if !matches!(
+                                unbox_arg(&new_target),
+                                Ok(Value::Void) | Ok(Value::Null)
+                            ) =>
+                        {
+                            self.construct_class_with_new_target(token, values, new_target)?
+                        }
+                        _ => self.construct_class_from_descriptor(token, values)?,
+                    }
                 } else {
                     match self.construct_builtin_descriptor(token, array, values) {
                         Some(built) => built?,

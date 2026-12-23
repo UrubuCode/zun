@@ -666,6 +666,17 @@ impl Interp<'_> {
         let Some(receiver) = receiver else {
             return Ok(Value::Void);
         };
+        // A construction that named a NewTarget other than the class itself
+        // recorded it on the instance (§13.3.12 reads the running execution
+        // context's [[NewTarget]], which `Reflect.construct(F, args, NT)` and a
+        // bound constructor set to something the header cannot encode).
+        if let Some(recorded) = zun_gc::with_current_heap(|heap| {
+            heap.new_target_override_function(receiver)
+                .map(Value::Function)
+                .or_else(|| heap.new_target_override(receiver).map(Value::Any))
+        }) {
+            return Ok(recorded);
+        }
         // The same shape test `constructor_record` applies: an expando bag of a
         // typed instance counts, a plain dynamic object and an array do not.
         let typed = zun_gc::with_current_heap(|heap| {
