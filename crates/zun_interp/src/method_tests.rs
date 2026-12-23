@@ -4538,8 +4538,11 @@ fn a_core_runtime_object_does_not_answer_another_classs_members() {
     // answered a neighbouring object's bytes as a string handle (an
     // out-of-bounds index into the string table, once released memory was
     // poisoned under `ZUN_GC_STRESS`). The lookup must miss instead.
+    // An executor is required now (§27.2.3.1 step 2): `new Promise()` with no
+    // argument used to be a Zun extension yielding a pending promise, and this
+    // probe relied on it.
     let module = zun_compiler::compile(
-        "function main(): string { const p: any = new (Promise as any)(); return String(p.name) + \"/\" + String(p.message); }",
+        "function main(): string { const p: any = new (Promise as any)(() => {}); return String(p.name) + \"/\" + String(p.message); }",
     )
     .expect("compile core-type member probe");
     let mut output = CaptureOutput::default();
