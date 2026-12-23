@@ -141,10 +141,51 @@ pub fn count_units(haystack: &[u16], needle: &[u16]) -> usize {
     total
 }
 
+fn units_of(text: &str) -> Vec<u16> {
+    wtf16::encode(text).collect()
+}
+
+/// Whether a match of `needle` can start or end inside a stored surrogate pair:
+/// it begins with a lone low surrogate or ends with a lone high one. Any other
+/// needle is found exactly by a byte search of the storage form.
+pub fn needle_tears_pairs(needle: &str) -> bool {
+    let unit = |c: Option<char>| c.and_then(wtf16::lone_unit);
+    unit(needle.chars().next()).is_some_and(|u| (0xDC00..0xE000).contains(&u))
+        || unit(needle.chars().next_back()).is_some_and(|u| (0xD800..0xDC00).contains(&u))
+}
+
+/// `includes`: whether the code units of `needle` occur in those of `value`.
+pub fn contains(value: &str, needle: &str) -> bool {
+    if !needle_tears_pairs(needle) {
+        return value.contains(needle);
+    }
+    find_from(&units_of(value), &units_of(needle), 0).is_some()
+}
+
+/// `startsWith` over code units.
+pub fn starts_with(value: &str, prefix: &str) -> bool {
+    if !needle_tears_pairs(prefix) {
+        return value.starts_with(prefix);
+    }
+    let mut units = wtf16::encode(value);
+    wtf16::encode(prefix).all(|unit| units.next() == Some(unit))
+}
+
+/// `endsWith` over code units.
+pub fn ends_with(value: &str, suffix: &str) -> bool {
+    if !needle_tears_pairs(suffix) {
+        return value.ends_with(suffix);
+    }
+    units_of(value).ends_with(&units_of(suffix))
+}
+
 /// `replace` with a string pattern: the first occurrence of `needle` in
 /// `value` is replaced by `replacement` with `$`-pattern expansion (`$&`,
 /// `$$`, `` $` ``, `$'`). No match returns `value` unchanged.
 pub fn replace_first(value: &str, needle: &str, replacement: &str) -> String {
+    if needle_tears_pairs(needle) {
+        return replace_units(value, needle, replacement, false);
+    }
     let Some(start) = value.find(needle) else {
         return value.to_string();
     };
@@ -160,6 +201,92 @@ pub fn replace_first(value: &str, needle: &str, replacement: &str) -> String {
     );
     out.push_str(&value[end..]);
     out
+}
+
+/// `replaceAll` with a string pattern: every non-overlapping occurrence of
+/// `search`, expanded as [`replace_first`] does. An empty `search` inserts the
+/// replacement between every UTF-16 code unit (and at both ends), tearing
+/// astral pairs.
+pub fn replace_all(value: &str, search: &str, replacement: &str) -> String {
+    if search.is_empty() {
+        let units = units_of(value);
+        let needs_context = replacement.contains("$`") || replacement.contains("$'");
+        let mut out_units: Vec<u16> = Vec::with_capacity(units.len() * 2 + 1);
+        for at in 0..=units.len() {
+            let (before, after) = if needs_context {
+                (
+                    wtf16::from_units(&units[..at]),
+                    wtf16::from_units(&units[at..]),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            let mut piece = String::new();
+            crate::expand_substitution(
+                replacement,
+                &[Some(search)],
+                &[None],
+                &before,
+                &after,
+                &mut piece,
+            );
+            out_units.extend(wtf16::encode(&piece));
+            if let Some(&unit) = units.get(at) {
+                out_units.push(unit);
+            }
+        }
+        return wtf16::from_units(&out_units);
+    }
+    if needle_tears_pairs(search) {
+        return replace_units(value, search, replacement, true);
+    }
+    let mut out = String::new();
+    let mut last = 0;
+    while let Some(at) = value[last..].find(search) {
+        let start = last + at;
+        let end = start + search.len();
+        out.push_str(&value[last..start]);
+        crate::expand_substitution(
+            replacement,
+            &[Some(search)],
+            &[None],
+            &value[..start],
+            &value[end..],
+            &mut out,
+        );
+        last = end;
+    }
+    out.push_str(&value[last..]);
+    out
+}
+
+/// The code-unit form of [`replace_first`] / [`replace_all`], for a non-empty
+/// `needle` that can match inside a surrogate pair.
+fn replace_units(value: &str, needle: &str, replacement: &str, every: bool) -> String {
+    let units = units_of(value);
+    let sought = units_of(needle);
+    let mut out: Vec<u16> = Vec::with_capacity(units.len());
+    let mut last = 0;
+    while let Some(at) = find_from(&units, &sought, last) {
+        let end = at + sought.len();
+        out.extend_from_slice(&units[last..at]);
+        let mut piece = String::new();
+        crate::expand_substitution(
+            replacement,
+            &[Some(needle)],
+            &[None],
+            &wtf16::from_units(&units[..at]),
+            &wtf16::from_units(&units[end..]),
+            &mut piece,
+        );
+        out.extend(wtf16::encode(&piece));
+        last = end;
+        if !every {
+            break;
+        }
+    }
+    out.extend_from_slice(&units[last..]);
+    wtf16::from_units(&out)
 }
 
 /// `substring`: both ends already clamped-or-not into range here, then ordered.
@@ -246,6 +373,9 @@ pub fn repeat(recv: &str, count: usize) -> Option<String> {
 /// Split `text` on a string `separator` into UTF-16-faithful pieces. An empty
 /// separator yields one piece per code unit; the caller applies any limit.
 pub fn split_on(text: &str, separator: &str) -> Vec<String> {
+    if !separator.is_empty() && !needle_tears_pairs(separator) {
+        return text.split(separator).map(str::to_string).collect();
+    }
     let units: Vec<u16> = wtf16::encode(text).collect();
     let sep: Vec<u16> = wtf16::encode(separator).collect();
     if sep.is_empty() {
@@ -262,4 +392,97 @@ pub fn split_on(text: &str, separator: &str) -> Vec<String> {
     }
     parts.push(wtf16::from_units(&units[from..]));
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAIRED: &str = "a\u{1F600}b";
+
+    fn hi() -> String {
+        wtf16::from_units(&[0xD83D])
+    }
+
+    fn lo() -> String {
+        wtf16::from_units(&[0xDE00])
+    }
+
+    #[test]
+    fn only_a_needle_with_an_outward_half_tears_pairs() {
+        assert!(needle_tears_pairs(&hi()));
+        assert!(needle_tears_pairs(&lo()));
+        assert!(needle_tears_pairs(&format!("a{}", hi())));
+        assert!(needle_tears_pairs(&format!("{}b", lo())));
+        // A half facing inwards can only match a half that is already lone.
+        assert!(!needle_tears_pairs(&format!("{}b", hi())));
+        assert!(!needle_tears_pairs(&format!("a{}", lo())));
+        assert!(!needle_tears_pairs("ab"));
+        assert!(!needle_tears_pairs("\u{1F600}"));
+        assert!(!needle_tears_pairs(""));
+    }
+
+    #[test]
+    fn contains_sees_both_halves_of_a_pair() {
+        assert!(contains(PAIRED, &hi()));
+        assert!(contains(PAIRED, &lo()));
+        assert!(contains(PAIRED, &format!("a{}", hi())));
+        assert!(!contains(PAIRED, &format!("b{}", hi())));
+        assert!(contains("abc", "bc"));
+        assert!(!contains("abc", "d"));
+    }
+
+    #[test]
+    fn starts_with_may_end_inside_a_pair() {
+        assert!(starts_with(PAIRED, &format!("a{}", hi())));
+        assert!(!starts_with(PAIRED, &hi()));
+        assert!(!starts_with("a", &format!("a{}", hi())));
+        assert!(starts_with("abc", "ab"));
+        assert!(!starts_with("abc", "bc"));
+    }
+
+    #[test]
+    fn ends_with_may_start_inside_a_pair() {
+        assert!(ends_with(PAIRED, &format!("{}b", lo())));
+        assert!(!ends_with(PAIRED, &lo()));
+        assert!(!ends_with("b", &format!("{}b", lo())));
+        assert!(ends_with("abc", "bc"));
+        assert!(!ends_with("abc", "ab"));
+    }
+
+    #[test]
+    fn replace_first_tears_the_matched_pair() {
+        assert_eq!(
+            replace_first(PAIRED, &hi(), "X"),
+            wtf16::from_units(&[0x61, 0x58, 0xDE00, 0x62])
+        );
+        assert_eq!(
+            replace_first(PAIRED, &lo(), "[$&]"),
+            wtf16::from_units(&[0x61, 0xD83D, 0x5B, 0xDE00, 0x5D, 0x62])
+        );
+        // Putting the half back makes the pair one scalar again.
+        assert_eq!(replace_first(PAIRED, &hi(), "$&"), PAIRED);
+        assert_eq!(replace_first("abc", "b", "[$&]"), "a[b]c");
+    }
+
+    #[test]
+    fn replace_all_replaces_every_half() {
+        let twice = format!("{PAIRED}{PAIRED}");
+        assert_eq!(
+            replace_all(&twice, &lo(), "Y"),
+            wtf16::from_units(&[0x61, 0xD83D, 0x59, 0x62, 0x61, 0xD83D, 0x59, 0x62])
+        );
+        assert_eq!(replace_all("abab", "b", "$&$&"), "abbabb");
+        assert_eq!(replace_all("ab", "", "-"), "-a-b-");
+    }
+
+    #[test]
+    fn split_on_splits_inside_a_pair() {
+        assert_eq!(
+            split_on(PAIRED, &hi()),
+            vec!["a".to_string(), format!("{}b", lo())]
+        );
+        assert_eq!(split_on("a,b,", ","), vec!["a", "b", ""]);
+        assert_eq!(split_on("", ","), vec![""]);
+    }
 }

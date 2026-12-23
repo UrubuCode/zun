@@ -777,19 +777,10 @@ impl<'a> Interp<'a> {
                     } else {
                         let mut pieces: Vec<String> = match &arg {
                             Value::Void => vec![receiver.to_string()],
-                            other => {
-                                let separator = self.dyn_to_string(other)?;
-                                if separator.is_empty() {
-                                    zun_core::wtf16::encode(&receiver)
-                                        .map(|unit| zun_core::wtf16::from_units(&[unit]))
-                                        .collect()
-                                } else {
-                                    receiver
-                                        .split(separator.as_str())
-                                        .map(str::to_string)
-                                        .collect()
-                                }
-                            }
+                            other => zun_core::string_ops::split_on(
+                                &receiver,
+                                &self.dyn_to_string(other)?,
+                            ),
                         };
                         if let Some(limit) = limit {
                             pieces.truncate(limit);

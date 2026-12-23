@@ -829,6 +829,7 @@ impl Checker<'_> {
         &mut self,
         object: hir::Expr,
         fname: &str,
+        receiver: Option<&str>,
         span: Span,
     ) -> Result<hir::Expr, hir::Expr> {
         // `Function.prototype.name`/`length` resolve from the compile-time
@@ -842,22 +843,12 @@ impl Checker<'_> {
             // `prototype` is not folded here: it is one object per function,
             // created lazily by the runtime, so every read (and the
             // `instanceof` / `new` that consult it) must see the same one.
+            // A script that redefines or deletes the property makes it a
+            // run-time value.
             if (fname == "name" || fname == "length")
-                && self.deleted_fn_meta.contains(&(func, fname.to_string()))
+                && receiver.is_some_and(|name| self.meta_mutated_fn_names.contains(name))
             {
-                return Ok(if fname == "name" {
-                    hir::Expr {
-                        kind: hir::ExprKind::String(String::new()),
-                        ty: Ty::String,
-                        span,
-                    }
-                } else {
-                    hir::Expr {
-                        kind: hir::ExprKind::Number(0.0),
-                        ty: Ty::F64,
-                        span,
-                    }
-                });
+                return Err(object);
             }
             // A dynamic function value may be a bound function (`f.bind(..)`),
             // a closure or a function with a script-defined `name`: only the

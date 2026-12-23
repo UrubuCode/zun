@@ -37,7 +37,7 @@ pub extern "C" fn zun_jit_string_contains(value: i64, needle: i64) -> i32 {
         let Some(needle) = heap.try_string(needle as u32) else {
             return 0;
         };
-        i32::from(value.contains(needle.as_ref()))
+        i32::from(zun_core::string_ops::contains(value, needle))
     })
 }
 
@@ -72,7 +72,7 @@ pub extern "C" fn zun_jit_string_starts_with(value: i64, prefix: i64) -> i32 {
         let Some(prefix) = heap.try_string(prefix as u32) else {
             return 0;
         };
-        i32::from(value.starts_with(prefix.as_ref()))
+        i32::from(zun_core::string_ops::starts_with(value, prefix))
     })
 }
 
@@ -85,7 +85,7 @@ pub extern "C" fn zun_jit_string_ends_with(value: i64, suffix: i64) -> i32 {
         let Some(suffix) = heap.try_string(suffix as u32) else {
             return 0;
         };
-        i32::from(value.ends_with(suffix.as_ref()))
+        i32::from(zun_core::string_ops::ends_with(value, suffix))
     })
 }
 

@@ -723,6 +723,16 @@ impl RegexValue {
         self.flags().contains('u') || self.flags().contains('v')
     }
 
+    /// Whether the RE2 engine, which runs over the storage form, cannot answer
+    /// for `input`: without `u` the pattern sees code units, and `input` may
+    /// hold a pair it has to look inside. [`Self::match_full`] then runs the
+    /// code-unit backtracking twin.
+    fn needs_unit_twin(&self, input: &str) -> bool {
+        matches!(self.engine(), Engine::Re2(_))
+            && !self.u_mode()
+            && input.chars().any(|c| c.len_utf8() == 4)
+    }
+
     /// First match at or after the UTF-16 index `start16` (exactly at it when
     /// `sticky`). `Ok(None)` when there is no match or `start16` lies beyond
     /// the input. Positions are reported both as UTF-8 byte offsets (a position
@@ -736,7 +746,7 @@ impl RegexValue {
     ) -> Result<Option<MatchFull>, RegexError> {
         // Held in a binding so the borrow below outlives the match.
         let twin: Option<Arc<zun_regex::Regex>> = match self.engine() {
-            Engine::Re2(_) if !self.u_mode() && input.chars().any(|c| c.len_utf8() == 4) => self
+            Engine::Re2(_) if self.needs_unit_twin(input) => self
                 .compiled
                 .fallback
                 .get_or_init(|| {
@@ -913,6 +923,9 @@ impl RegexValue {
         // A sticky regexp matches only at index 0.
         if self.flags().contains('y') {
             return Ok(self.match_full(input, 0, true)?.map(|found| found.start16));
+        }
+        if self.needs_unit_twin(input) {
+            return Ok(self.match_full(input, 0, false)?.map(|found| found.start16));
         }
         match self.engine() {
             Engine::Re2(re) => Ok(re
@@ -1187,6 +1200,9 @@ impl RegexValue {
     }
 
     pub fn is_match(&self, input: &str) -> Result<bool, RegexError> {
+        if self.needs_unit_twin(input) {
+            return Ok(self.match_full(input, 0, false)?.is_some());
+        }
         match self.engine() {
             Engine::Re2(re) => Ok(re.is_match(input)),
             Engine::Backtrack(re) => Ok(re.is_match(input)?),
@@ -1345,6 +1361,24 @@ mod tests {
             "x b+a [a-b] $ $3 c-d"
         );
         assert_eq!(pair.replace_first("nothing", "z").unwrap(), "nothing");
+    }
+
+    #[test]
+    fn search_and_is_match_look_inside_a_pair_only_without_u() {
+        let text = "a\u{1F600}b";
+        for (unit, at) in [(0xD83D_u16, 1), (0xDE00, 2)] {
+            let half = crate::wtf16::from_units(&[unit]);
+            let units = RegexValue::new(half.as_str()).unwrap();
+            assert_eq!(units.engine_kind(), EngineKind::Re2);
+            assert_eq!(units.search(text).unwrap(), Some(at));
+            assert!(units.is_match(text).unwrap());
+            let points = RegexValue::with_flags(half.as_str(), "u").unwrap();
+            assert_eq!(points.search(text).unwrap(), None);
+            assert!(!points.is_match(text).unwrap());
+        }
+        let pair = RegexValue::new("\u{1F600}").unwrap();
+        assert_eq!(pair.search(text).unwrap(), Some(1));
+        assert!(pair.is_match(text).unwrap());
     }
 
     #[test]

@@ -410,7 +410,8 @@ impl<'a> Interp<'a> {
                     if let Ok(Value::Str(key)) = unbox_arg(args.get(1).ok_or(RunError::BadToken)?) {
                         let bag = crate::function_expando_bag(handle);
                         return Ok(Value::Bool(
-                            matches!(key.as_ref(), "name" | "length")
+                            (matches!(key.as_ref(), "name" | "length")
+                                && !Self::function_meta_deleted(handle, &key))
                                 || (key.as_ref() != "prototype"
                                     && zun_gc::with_current_heap(|heap| {
                                         heap.dynamic_has_own(bag, &key)
@@ -736,7 +737,13 @@ impl<'a> Interp<'a> {
                             if let Some(d) = self.coerce_ctor_static_descriptor(handle, &key) {
                                 return Ok(Value::Object(d));
                             }
-                            if key != "name" && key != "length" {
+                            // A deleted `name`/`length` has no descriptor. This
+                            // also stops `seed_bag_with_served_property` from
+                            // reviving the old value on a later
+                            // `defineProperty`.
+                            if (key != "name" && key != "length")
+                                || Self::function_meta_deleted(handle, &key)
+                            {
                                 return Ok(Value::Void);
                             }
                             let value = self.function_meta(handle, &key).unwrap_or_else(|| {
@@ -1087,7 +1094,12 @@ impl<'a> Interp<'a> {
                 // expando bag holds.
                 if let Some(Ok(Value::Function(handle))) = args.first().map(unbox_arg) {
                     let bag = crate::function_expando_bag(handle);
-                    let mut names = vec!["length".to_owned(), "name".to_owned()];
+                    // A deleted `name`/`length` is no longer listed.
+                    let mut names: Vec<String> = ["length", "name"]
+                        .into_iter()
+                        .filter(|key| !Self::function_meta_deleted(handle, key))
+                        .map(str::to_owned)
+                        .collect();
                     // A constructible function owns `prototype` too; the
                     // predicate carries node's shape and the reasons.
                     // Not a coerce/built-in constructor: those already answer

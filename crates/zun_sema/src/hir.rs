@@ -205,7 +205,7 @@ impl Ty {
 ///
 /// Read that list as a warning. `Program::functions` and `Program::closures`
 /// are separate vectors with separate numbering, and so are the tables keyed by
-/// them (`Checker::signatures`, `receiver_funcs`, `by_name`, `deleted_fn_meta`,
+/// them (`Checker::signatures`, `receiver_funcs`, `by_name`,
 /// `methods_by_class`). A closure index used as a `functions` index is an
 /// out-of-bounds panic at best; where the consumer uses `.get()` it is a
 /// *silently wrong answer* — the wrong `.name`, the wrong arity, or the wrong

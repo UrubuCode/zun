@@ -339,6 +339,7 @@ fn check_once(
         closure_param_hint: None,
         closure_takes_this: false,
         closure_is_method: false,
+        closure_accessor: None,
         symbol_call_guard: false,
         static_this: HashMap::new(),
         receiver_funcs: HashSet::new(),
@@ -361,7 +362,7 @@ fn check_once(
         arguments_functions: HashSet::new(),
         fn_mutated_globals: HashSet::new(),
         reassigned_fn_names: HashSet::new(),
-        deleted_fn_meta: HashSet::new(),
+        meta_mutated_fn_names: HashSet::new(),
         chain_roots: Vec::new(),
     };
     checker.collect_type_param_names(program);
@@ -745,6 +746,22 @@ fn check_once(
             .into_iter()
             .filter(|name| checker.module_globals.contains(name))
             .collect();
+        // The walk below is only paid for by a program that spells one of the
+        // mutating operations.
+        let user_source = checker
+            .source
+            .get(..prelude_start as usize)
+            .unwrap_or(checker.source);
+        if ["defineProp", "deleteProperty", "Reflect.set", "delete"]
+            .iter()
+            .any(|word| user_source.contains(word))
+        {
+            checker.meta_mutated_fn_names = all_assignment_markers(&checker, program, &user_globals)
+                .iter()
+                .filter_map(|marker| marker.strip_prefix(capture_analysis::META_MUTATED))
+                .map(str::to_owned)
+                .collect();
+        }
     }
 
     let mut functions: Vec<hir::Function> = Vec::new();
@@ -1087,6 +1104,9 @@ struct Checker<'a> {
     /// (`{ m() {} }`). A method owns no `prototype` and is not constructible,
     /// so its closure name carries an `@method` marker.
     closure_is_method: bool,
+    /// Set for the NEXT closure literal: an object-literal accessor, holding
+    /// the `get` / `set` prefix its function name takes.
+    closure_accessor: Option<&'static str>,
     /// Set while lowering the string-key arm of a `recv[key](...)` call whose
     /// key may be a Symbol, so the arm is not split again.
     symbol_call_guard: bool,
@@ -1166,9 +1186,13 @@ struct Checker<'a> {
     fn_mutated_globals: HashSet<String>,
     /// Names of function-valued bindings that are reassigned (dynamic callee).
     reassigned_fn_names: HashSet<String>,
-    /// `(function, "name" | "length")` pairs removed by `Reflect.deleteProperty`:
-    /// later static reads of that metadata see the deleted value.
-    deleted_fn_meta: HashSet<(u32, String)>,
+    /// Identifiers whose function `name` / `length` the program may redefine or
+    /// delete, both being configurable: their reads are not folded.
+    ///
+    /// Flow-insensitive and keyed by spelling. A mutation through an alias (an
+    /// `any` parameter or binding) that is then read through the typed name is
+    /// not seen, and that read still folds.
+    meta_mutated_fn_names: HashSet<String>,
     /// Temps bound by enclosing `OptionalChain` guards (innermost last).
     chain_roots: Vec<ast::Name>,
     /// Every generic type-parameter name declared anywhere in the program
@@ -1432,7 +1456,12 @@ fn all_assignment_markers(
             collect_decorator_markers(checker, decorator, into);
         }
     }
-    by_prelude.retain(|marker| !user_globals.contains(marker_name(marker)));
+    // The prelude cannot name a user binding, so its metadata mutations are
+    // never one of the program's.
+    by_prelude.retain(|marker| {
+        !user_globals.contains(marker_name(marker))
+            && !marker.starts_with(capture_analysis::META_MUTATED)
+    });
     markers.extend(by_prelude);
     markers
 }

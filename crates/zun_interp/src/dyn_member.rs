@@ -94,6 +94,26 @@ impl Interp<'_> {
                         return Ok(ArmFlow::Continue);
                     }
                 }
+                // A deleted `name` / `length` is inherited from
+                // `Function.prototype`.
+                if Self::function_meta_deleted(handle, &name) {
+                    let inherited = self.function_prototype_member(&name).and_then(|member| {
+                        match member {
+                            Value::Any(any) => zun_gc::with_current_heap(|heap| {
+                                Value::unbox_any(any, heap)
+                            }),
+                            other => Some(other),
+                        }
+                    });
+                    push(stack, inherited.unwrap_or_else(|| {
+                        if name == "name" {
+                            Value::Str("".into())
+                        } else {
+                            Value::Float(0.0, zun_il::NumKind::F64)
+                        }
+                    }));
+                    return Ok(ArmFlow::Continue);
+                }
                 if let Some(meta) = self.function_meta(handle, &name) {
                     push(stack, meta);
                     return Ok(ArmFlow::Continue);
@@ -974,10 +994,13 @@ impl Interp<'_> {
                 push(stack, value);
                 return Ok(ArmFlow::Next);
             };
-            // A function's `name` and `length` are read-only, and a typed
+            // A function's built-in `name` and `length` are read-only (one the
+            // script defined answers by its own attributes), and a typed
             // array's `length` is an accessor without a setter: the write is
             // ignored rather than kept as an expando that would then list.
-            let read_only = (function_receiver && matches!(name.as_str(), "name" | "length"))
+            let read_only = (function_receiver
+                && matches!(name.as_str(), "name" | "length")
+                && !zun_gc::with_current_heap(|heap| heap.dynamic_has_own(object, &name)))
                 || (name == "length"
                     && zun_gc::with_current_heap(|heap| {
                         heap.typed_array_element(object).is_some()

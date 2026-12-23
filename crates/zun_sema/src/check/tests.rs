@@ -2268,3 +2268,23 @@ fn any_arithmetic_that_is_not_provably_numeric_is_left_alone() {
     let compare = body_of("function f(a: any, b: number): boolean { return a < (b as any); }");
     assert!(compare.contains("BoxAny"), "{compare}");
 }
+
+#[test]
+fn mutated_function_metadata_is_read_at_run_time() {
+    let main_body = |src: &str| {
+        let hir = check_ok(src);
+        let main = hir.main.expect("main") as usize;
+        format!("{:?}", hir.functions[main].body)
+    };
+    let untouched = main_body("function f(): void {} function main() { print(f.name); }");
+    assert!(!untouched.contains("DynamicGet"), "{untouched}");
+    for mutation in [
+        "Object.defineProperty(f, \"name\", { value: \"g\" });",
+        "Reflect.deleteProperty(f, \"name\");",
+    ] {
+        let body = main_body(&format!(
+            "function f(): void {{}} function main() {{ {mutation} print(f.name); }}"
+        ));
+        assert!(body.contains("DynamicGet"), "{mutation}: {body}");
+    }
+}

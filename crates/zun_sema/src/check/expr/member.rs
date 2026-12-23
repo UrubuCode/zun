@@ -156,6 +156,10 @@ impl Checker<'_> {
                 return expr;
             }
         }
+        let receiver = match object.as_ref() {
+            ast::Expr::Ident(name) => Some(self.text(name).to_string()),
+            _ => None,
+        };
         let object = self.check_expr(cx, object);
         // Special property reads keyed on the checked receiver's type
         // (`.constructor`, `symbol.description`, `.length`/`.size`).
@@ -164,7 +168,7 @@ impl Checker<'_> {
             Err(object) => object,
         };
         // `Function` value metadata (`prototype`, `name`, `length`).
-        let object = match self.field_function_value(object, &fname, span) {
+        let object = match self.field_function_value(object, &fname, receiver.as_deref(), span) {
             Ok(expr) => return expr,
             Err(object) => object,
         };

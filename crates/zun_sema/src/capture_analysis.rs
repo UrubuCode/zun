@@ -168,6 +168,9 @@ pub(super) fn collect_mutated_expr(
     expr: &ast::Expr,
     names: &mut HashSet<String>,
 ) {
+    if let Some(target) = meta_mutation_target(checker, expr) {
+        names.insert(format!("{META_MUTATED}{target}"));
+    }
     match expr {
         ast::Expr::Assign { target, value, .. } => {
             note_assignment(checker, checker.text(target), value, names);
@@ -375,6 +378,66 @@ pub(super) const ASSIGNED_FROM_READ: char = '\u{4}';
 pub(super) const DECLARED: char = '\u{6}';
 /// `\u{7}name`: `name` is declared more than once in the body (shadowing).
 pub(super) const REDECLARED: char = '\u{7}';
+
+/// `\u{5}name`: the script may redefine or delete the `name` / `length` of `name`.
+pub(super) const META_MUTATED: char = '\u{5}';
+
+/// The identifier whose function metadata `expr` may change: the first argument
+/// of the `Object` / `Reflect` calls that define, delete or set a property, or
+/// the receiver of `delete f.name` / `delete f.length`.
+fn meta_mutation_target<'a>(checker: &'a Checker<'_>, expr: &ast::Expr) -> Option<&'a str> {
+    let mutates = |namespace: &str, method: &str| {
+        matches!(
+            (namespace, method),
+            ("Object", "defineProperty" | "defineProperties")
+                | ("Reflect", "defineProperty" | "deleteProperty" | "set")
+        )
+    };
+    let first = |args: &[ast::Expr]| match args.first() {
+        Some(ast::Expr::Ident(target)) => Some(checker.text(target)),
+        _ => None,
+    };
+    match expr {
+        ast::Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => match receiver.as_ref() {
+            ast::Expr::Ident(namespace)
+                if mutates(checker.text(namespace), checker.text(method)) =>
+            {
+                first(args)
+            }
+            _ => None,
+        },
+        ast::Expr::StaticMethodCall {
+            class,
+            method,
+            args,
+            ..
+        } if mutates(checker.text(class), checker.text(method)) => first(args),
+        ast::Expr::Unary {
+            op: ast::UnaryOp::Delete,
+            operand,
+            ..
+        } => {
+            let (object, is_meta) = match operand.as_ref() {
+                ast::Expr::Field { object, field, .. } => {
+                    (object, matches!(checker.text(field), "name" | "length"))
+                }
+                // A computed key may spell either.
+                ast::Expr::Index { object, .. } => (object, true),
+                _ => return None,
+            };
+            match object.as_ref() {
+                ast::Expr::Ident(target) if is_meta => Some(checker.text(target)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
 
 fn note_declaration(name: &str, names: &mut HashSet<String>) {
     if !names.insert(format!("{DECLARED}{name}")) {

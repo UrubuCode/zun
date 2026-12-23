@@ -1,7 +1,9 @@
 //! Declared fields that a script deleted.
 //!
 //! The slot of a declared field stays in the layout of its instance, so a
-//! deletion is a note beside it: a hidden property lists the names.
+//! deletion is a note beside it: a hidden property lists the names. A
+//! function's `name` and `length` are served from metadata and are noted the
+//! same way, on the bag that holds its properties.
 
 use crate::{Heap, Obj};
 
@@ -14,6 +16,17 @@ impl Heap {
 
     /// Note that the declared field `name` is no longer a property of `instance`.
     pub fn delete_field(&mut self, instance: Obj, name: &str) {
+        self.ensure_instance_bag(instance);
+        self.note_deleted(instance, name);
+    }
+
+    /// Note that the built-in property `name` of the dynamic object `bag` is
+    /// gone. Unlike [`Self::delete_field`], this leaves the bag a plain object.
+    pub fn delete_builtin_property(&mut self, bag: Obj, name: &str) {
+        self.note_deleted(bag, name);
+    }
+
+    fn note_deleted(&mut self, instance: Obj, name: &str) {
         if self.field_is_deleted(instance, name) {
             return;
         }
@@ -49,7 +62,6 @@ impl Heap {
                 key
             }
         };
-        self.ensure_instance_bag(instance);
         let list = self.intern_string(list);
         self.dynamic_set_symbol(instance, key, zun_core::Any::string(list));
     }

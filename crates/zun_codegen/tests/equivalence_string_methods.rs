@@ -588,9 +588,12 @@ fn typed_string_conversions_use_native_lowering_when_receiver_is_string() {
 // compiled natively and compared with the interpreter result.
 // ---------------------------------------------------------------------------
 
-const STRING_SRC: &str = "import { replace, padStart, padEnd, indexOf, lastIndexOf, count, substring, repeat } from \"zun:core\";\n\
+const STRING_SRC: &str = "import { replace, padStart, padEnd, indexOf, lastIndexOf, count, substring, repeat, includes, startsWith, endsWith } from \"zun:core\";\n\
      class String {\n\
        extern replace(needle: string, replacement: string): string;\n\
+       extern includes(needle: string): boolean;\n\
+       extern startsWith(prefix: string): boolean;\n\
+       extern endsWith(suffix: string): boolean;\n\
        extern padStart(target: u64, fill: string): string;\n\
        extern padEnd(target: u64, fill: string): string;\n\
        extern indexOf(needle: string): int;\n\
@@ -600,6 +603,8 @@ const STRING_SRC: &str = "import { replace, padStart, padEnd, indexOf, lastIndex
        extern repeat(count: u64): string;\n\
      }\n\
      function doReplace(value: string, needle: string, text: string): string { return value.replace(needle, text); }\n\
+     function doHotReplace(value: string, needle: string, text: string): string { let out: string = value; let i: int = 0; while (i < 200) { out = value.replace(needle, text); i = i + 1; } return out; }\n\
+     function doHotSearch(value: string, needle: string): int { let total: int = 0; let i: int = 0; while (i < 200) { if (value.includes(needle)) { total = total + 1; } if (value.startsWith(needle)) { total = total + 1000; } if (value.endsWith(needle)) { total = total + 1000000; } i = i + 1; } return total; }\n\
      function doPadStart(value: string, target: u64, fill: string): string { return value.padStart(target, fill); }\n\
      function doPadEnd(value: string, target: u64, fill: string): string { return value.padEnd(target, fill); }\n\
      function doIndexOf(value: string, needle: string): int { return value.indexOf(needle); }\n\
@@ -704,4 +709,50 @@ fn substring_swapped_and_out_of_range_arguments() {
     check("doSubstring", &[Str("abcdef"), U64(99), U64(99)], CallRet::Str);
     check("doSubstring", &[Str("abcdef"), U64(3), U64(3)], CallRet::Str);
     check("doSubstring", &[Str("\u{1F600}zun"), U64(2), U64(5)], CallRet::Str);
+}
+
+#[test]
+fn hot_search_and_replace_see_the_halves_of_a_pair() {
+    use CallArg::Str;
+    let module = compile(STRING_SRC);
+    let paired = "a\u{1F600}b";
+    let hi = zun_core::wtf16::from_units(&[0xD83D]);
+    let lo = zun_core::wtf16::from_units(&[0xDE00]);
+    let head = format!("a{hi}");
+    let tail = format!("{lo}b");
+    for (value, needle, expected) in [
+        (paired, hi.as_str(), 200),
+        (paired, lo.as_str(), 200),
+        (paired, head.as_str(), 200_200),
+        (paired, tail.as_str(), 200_000_200),
+        ("\u{1F600}", hi.as_str(), 200_200),
+        ("\u{1F600}", lo.as_str(), 200_000_200),
+        ("abc", "d", 0),
+    ] {
+        let args = [Str(value), Str(needle)];
+        check("doHotSearch", &args, CallRet::Int);
+        assert_eq!(
+            interp_call(&module, "doHotSearch", &args, CallRet::Int),
+            Ok(CallOut::Int(expected)),
+            "{value:?} {needle:?}"
+        );
+    }
+    for needle in [hi.as_str(), lo.as_str()] {
+        check(
+            "doHotReplace",
+            &[Str(paired), Str(needle), Str("[$&]")],
+            CallRet::Str,
+        );
+    }
+    assert_eq!(
+        interp_call(
+            &module,
+            "doHotReplace",
+            &[Str(paired), Str(&hi), Str("X")],
+            CallRet::Str
+        ),
+        Ok(CallOut::Str(zun_core::wtf16::from_units(&[
+            0x61, 0x58, 0xDE00, 0x62
+        ])))
+    );
 }

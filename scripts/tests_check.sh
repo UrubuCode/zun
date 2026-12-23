@@ -101,6 +101,17 @@ export RED GREEN YELLOW NC
 # Patterns a portable cross-runtime fixture must NOT contain: imports from the
 # "zun" module, or globals that only one runtime provides. Such fixtures cannot
 # produce a comparable result across all three and are rejected early.
+#
+# NOT matched here, deliberately: an annotation naming one of Zun's machine
+# numeric types (`i32`, `u8`, …). A machine-typed *field* does make a fixture
+# non-comparable -- Bun and Node erase the annotation and run a different
+# program, one with an untyped field, so the fixture measures a divergence it
+# created itself (`tests/classes/int-field-foreign-write.ts` was exactly that
+# and said so in its own header; it is now
+# `crates/zun_vm/tests/typed_int_slot_refusal.rs`). But a machine-typed *local*
+# is portable and `numeric/bitwise-operand-types.ts` passes with several, so a
+# pattern over the annotation alone rejects a good fixture. Judge a new fixture
+# by hand instead: a machine type on a field belongs in a Rust test.
 export ZUN_ONLY_PATTERNS='(import[[:space:]]+\{[^}]*\}[[:space:]]+from[[:space:]]+["'"'"'"]zun["'"'"'"]|(^|[^A-Za-z_])(Bun|Deno)([^A-Za-z_]|$))'
 export ZUN_BIN FIXTURES_DIR
 
@@ -287,7 +298,12 @@ done
 # and Node answer differently has no correct answer this harness can name, so it
 # is excluded from the fraction (still counted and listed). The fraction asks:
 # "of everything with a comparable answer, how much did Zun get right?"
-reachable=$((TOTAL - diverge_bun_node - upstream))
+#
+# A `rejected` fixture is excluded for the same reason and was not: it is one
+# this harness refused to run at all, so counting it in the denominator charged
+# Zun for a comparison that never happened. (No fixture is rejected today, so
+# this changes no current number.)
+reachable=$((TOTAL - diverge_bun_node - upstream - rejected))
 if [ "$reachable" -gt 0 ]; then
     share=$(awk -v p="$pass" -v r="$reachable" 'BEGIN { printf "%.1f", p * 100 / r }')
 else

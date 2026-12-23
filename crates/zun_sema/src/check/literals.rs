@@ -232,7 +232,18 @@ impl Checker<'_> {
                         &self.source[function.span.start as usize..function.span.end as usize];
                     self.closure_takes_this = body_takes_this(body);
                 }
+                // An accessor is defined like a method (no `prototype`, not
+                // constructible) and SetFunctionName gives it a `get ` / `set `
+                // prefix (ECMA-262 15.4.5).
+                self.closure_is_method = true;
+                self.closure_accessor = Some(if property.kind == ast::PropertyKind::Get {
+                    "get"
+                } else {
+                    "set"
+                });
                 let func = self.check_expr(cx, &property.value);
+                self.closure_is_method = false;
+                self.closure_accessor = None;
                 self.closure_takes_this = false;
                 let accessor_slot = if property.kind == ast::PropertyKind::Get {
                     "get"

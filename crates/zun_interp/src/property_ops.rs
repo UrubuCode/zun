@@ -3145,14 +3145,18 @@ impl Interp<'_> {
             Self::class_expando_bag(token)
         } else if let Ok(Value::Function(handle)) = unbox_arg(first) {
             // `name` and `length` are read-only, and so are the constants of a
-            // coercion constructor (`Number.MAX_VALUE`).
-            if matches!(&key, PropKey::Str(name) if name == "name"
-                || name == "length"
+            // coercion constructor (`Number.MAX_VALUE`). Both are
+            // *configurable*, though, so a script that redefined one owns it
+            // from then on and the write must reach the bag. The bag is taken
+            // before the heap closure: `function_expando_bag` borrows mutably.
+            let bag = crate::function_expando_bag(handle);
+            if matches!(&key, PropKey::Str(name) if ((name == "name" || name == "length")
+                    && !zun_gc::with_current_heap(|heap| heap.dynamic_has_own(bag, name)))
                 || self.coerce_ctor_constant(handle, name).is_some())
             {
                 return Ok(Value::Bool(false));
             }
-            crate::function_expando_bag(handle)
+            bag
         } else {
             let Some(target) = object(first) else {
                 return Ok(Value::Bool(false));
@@ -3768,6 +3772,21 @@ impl Interp<'_> {
     /// The strict-mode `delete obj.key` operator: a `TypeError` when the
     /// property is non-configurable, otherwise `true`.
     pub(crate) fn delete_strict(&mut self, args: &[Value]) -> Result<Value, RunError> {
+        // `delete f.name` / `delete f.length`: both are configurable
+        // (§20.2.4.1, §20.2.4.2), and the deletion is recorded as a tombstone
+        // because the value itself is served from metadata, not from storage.
+        if let Some(Ok(Value::Function(handle))) = args.first().map(unbox_arg) {
+            if let Some(PropKey::Str(name)) = args.get(1).and_then(prop_key) {
+                if matches!(name.as_str(), "name" | "length") {
+                    if !Self::delete_function_property(handle, &name) {
+                        return Err(RunError::Native(format!(
+                            "TypeError: Cannot delete property '{name}' of function"
+                        )));
+                    }
+                    return Ok(Value::Bool(true));
+                }
+            }
+        }
         // A function object keeps its own properties in its expando bag.
         let function_bag = match args.first().map(unbox_arg) {
             Some(Ok(Value::Function(handle))) => Some(super::function_expando_bag(handle)),

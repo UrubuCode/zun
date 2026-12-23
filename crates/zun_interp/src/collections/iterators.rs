@@ -48,16 +48,7 @@ impl<'a> Interp<'a> {
                     Some(Value::Int(limit, _)) => *limit,
                     _ => -1,
                 };
-                let mut pieces: Vec<String> = if separator.is_empty() {
-                    zun_core::wtf16::encode(&value)
-                        .map(|unit| zun_core::wtf16::from_units(&[unit]))
-                        .collect()
-                } else {
-                    value
-                        .split(separator.as_ref())
-                        .map(str::to_string)
-                        .collect()
-                };
+                let mut pieces = zun_core::string_ops::split_on(&value, &separator);
                 if limit >= 0 {
                     pieces.truncate(limit as usize);
                 }

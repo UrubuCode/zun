@@ -605,18 +605,6 @@ impl Checker<'_> {
             .iter()
             .map(|argument| self.check_expr(cx, argument))
             .collect();
-        if method == "deleteProperty" && checked.len() == 2 {
-            if let (Ty::Function(func), ast::Expr::String { value, .. }) = (checked[0].ty, &args[1])
-            {
-                // The positive test: `deleted_fn_meta` is keyed by the
-                // `functions` index space, so only a plain index may enter it.
-                // `func < DYNAMIC_FUNCTION` also admitted a closure index,
-                // which would collide with an unrelated function's key.
-                if self.has_plain_signature(func) && (value == "name" || value == "length") {
-                    self.deleted_fn_meta.insert((func, value.clone()));
-                }
-            }
-        }
         // The optional receivers of `Reflect.get` / `Reflect.set` are honoured by
         // `reflectGetReceiver` / `reflectSetReceiver`.
         let get_receiver = if method == "get" && checked.len() == 3 {

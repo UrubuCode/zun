@@ -61,6 +61,38 @@ impl<'a> Interp<'a> {
         None
     }
 
+    /// Whether the script deleted the built-in `name` / `length` of `handle` and
+    /// defined no property of its own in its place.
+    pub(crate) fn function_meta_deleted(handle: zun_core::FunctionHandle, name: &str) -> bool {
+        let bag = crate::function_expando_bag(handle);
+        zun_gc::with_current_heap(|heap| {
+            heap.field_is_deleted(bag, name) && !heap.dynamic_has_own(bag, name)
+        })
+    }
+
+    /// `[[Delete]]` of a string key on a function value: `false` for a
+    /// non-configurable property. `name` and `length` are served from metadata,
+    /// so their removal is recorded beside the bag.
+    pub(crate) fn delete_function_property(
+        handle: zun_core::FunctionHandle,
+        name: &str,
+    ) -> bool {
+        if name == "prototype" {
+            return false;
+        }
+        let bag = crate::function_expando_bag(handle);
+        zun_gc::with_current_heap_mut(|heap| {
+            if !heap.dynamic_can_delete(bag, name) {
+                return false;
+            }
+            heap.dynamic_delete(bag, name);
+            if matches!(name, "name" | "length") {
+                heap.delete_builtin_property(bag, name);
+            }
+            true
+        })
+    }
+
     /// The `constructor` an ordinary object reads through explicit links: its
     /// own property, else the first holder on a prototype chain a script (or
     /// `new` on a function) installed. `None` leaves the answer to the

@@ -41,6 +41,7 @@ impl Checker<'_> {
             .collect();
         let takes_this = std::mem::take(&mut self.closure_takes_this);
         let is_method = std::mem::take(&mut self.closure_is_method);
+        let accessor = std::mem::take(&mut self.closure_accessor);
         for capture in &captures {
             // Only captures read from the enclosing frame's own locals box a
             // slot there; an inherited capture's `outer_slot` indexes a frame
@@ -331,9 +332,12 @@ impl Checker<'_> {
                 // the synthetic name as a `:<name>` segment placed before every
                 // marker, so the `@this>` / `@rest>` suffix tests all over the
                 // runtime keep matching.
-                let written = match function.written_name {
-                    Some(name) => format!(":{}", self.text(&name)),
-                    None => String::new(),
+                // An accessor's name is its property key behind `get ` / `set `.
+                // Readers cut the segment at `@` or `>`, so the space is safe.
+                let written = match (function.written_name, accessor) {
+                    (Some(name), Some(kind)) => format!(":{kind} {}", self.text(&name)),
+                    (Some(name), None) => format!(":{}", self.text(&name)),
+                    (None, _) => String::new(),
                 };
                 // `@async` / `@generator` make a function expression's brand
                 // readable (`[object GeneratorFunction]`) and tell the runtime

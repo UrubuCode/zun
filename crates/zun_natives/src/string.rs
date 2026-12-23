@@ -73,7 +73,9 @@ fn to_boolean(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, Nativ
 fn contains(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError> {
     match (args.first(), args.get(1)) {
         (Some(NativeArg::Str(value)), Some(NativeArg::Str(needle))) => {
-            Ok(NativeValue::Bool(value.contains(needle)))
+            Ok(NativeValue::Bool(zun_core::string_ops::contains(
+                value, needle,
+            )))
         }
         _ => Err(NativeError("contains: expected two strings".to_string())),
     }
@@ -370,7 +372,9 @@ fn unit_at(value: &str, index: f64) -> Option<u16> {
 fn starts_with(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError> {
     match (args.first(), args.get(1)) {
         (Some(NativeArg::Str(value)), Some(NativeArg::Str(prefix))) => {
-            Ok(NativeValue::Bool(value.starts_with(prefix)))
+            Ok(NativeValue::Bool(zun_core::string_ops::starts_with(
+                value, prefix,
+            )))
         }
         _ => Err(NativeError("startsWith: expected two strings".to_string())),
     }
@@ -379,7 +383,9 @@ fn starts_with(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, Nati
 fn ends_with(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, NativeError> {
     match (args.first(), args.get(1)) {
         (Some(NativeArg::Str(value)), Some(NativeArg::Str(suffix))) => {
-            Ok(NativeValue::Bool(value.ends_with(suffix)))
+            Ok(NativeValue::Bool(zun_core::string_ops::ends_with(
+                value, suffix,
+            )))
         }
         _ => Err(NativeError("endsWith: expected two strings".to_string())),
     }
@@ -555,76 +561,11 @@ fn replace_all(args: &[NativeArg], _: &mut dyn Sink) -> Result<NativeValue, Nati
             Some(NativeArg::Str(value)),
             Some(NativeArg::Str(search)),
             Some(NativeArg::Str(replacement)),
-        ) => {
-            // An empty search inserts the replacement between every UTF-16 code
-            // unit (and at both ends), tearing astral pairs.
-            if search.is_empty() {
-                let units: Vec<u16> = zun_core::wtf16::encode(value).collect();
-                let needs_context = replacement.contains("$`") || replacement.contains("$'");
-                let mut out_units: Vec<u16> = Vec::with_capacity(units.len() * 2 + 1);
-                for at in 0..=units.len() {
-                    let (before, after) = if needs_context {
-                        (
-                            zun_core::wtf16::from_units(&units[..at]),
-                            zun_core::wtf16::from_units(&units[at..]),
-                        )
-                    } else {
-                        (String::new(), String::new())
-                    };
-                    let mut piece = String::new();
-                    zun_core::expand_substitution(
-                        replacement,
-                        &[Some(search)],
-                        &[None],
-                        &before,
-                        &after,
-                        &mut piece,
-                    );
-                    out_units.extend(zun_core::wtf16::encode(&piece));
-                    if let Some(&unit) = units.get(at) {
-                        out_units.push(unit);
-                    }
-                }
-                return Ok(NativeValue::Str(zun_core::wtf16::from_units(&out_units)));
-            }
-            let mut out = String::new();
-            let mut last = 0;
-            let mut from = 0;
-            let mut boundaries: Vec<usize> = Vec::new();
-            if search.is_empty() {
-                boundaries = value.char_indices().map(|(index, _)| index).collect();
-                boundaries.push(value.len());
-            }
-            let mut next_empty = 0;
-            loop {
-                let start = if search.is_empty() {
-                    let Some(&at) = boundaries.get(next_empty) else {
-                        break;
-                    };
-                    next_empty += 1;
-                    at
-                } else {
-                    let Some(at) = value[from..].find(*search) else {
-                        break;
-                    };
-                    from + at
-                };
-                let end = start + search.len();
-                out.push_str(&value[last..start]);
-                zun_core::expand_substitution(
-                    replacement,
-                    &[Some(search)],
-                    &[None],
-                    &value[..start],
-                    &value[end..],
-                    &mut out,
-                );
-                last = end;
-                from = end;
-            }
-            out.push_str(&value[last..]);
-            Ok(NativeValue::Str(out))
-        }
+        ) => Ok(NativeValue::Str(zun_core::string_ops::replace_all(
+            value,
+            search,
+            replacement,
+        ))),
         _ => Err(NativeError(
             "replaceAll: expected a string, search string, and replacement".to_string(),
         )),

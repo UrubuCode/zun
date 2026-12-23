@@ -419,10 +419,15 @@ impl<'a> Interp<'a> {
                         return Ok(Value::Bool(!fixed));
                     }
                 }
-                // A function's own `name`/`length` are configurable, `prototype` is not.
-                if let Ok(Value::Function(_)) = unbox_arg(args.first().ok_or(RunError::BadToken)?) {
+                // A function's own `name`/`length` are configurable, `prototype`
+                // is not. This used to answer `key != "prototype"` and delete
+                // nothing, so `hasOwnProperty(f, "name")` still said `true`
+                // afterwards; the deletion is recorded as a tombstone now.
+                if let Ok(Value::Function(handle)) =
+                    unbox_arg(args.first().ok_or(RunError::BadToken)?)
+                {
                     if let Ok(Value::Str(key)) = unbox_arg(args.get(1).ok_or(RunError::BadToken)?) {
-                        return Ok(Value::Bool(key.as_ref() != "prototype"));
+                        return Ok(Value::Bool(Self::delete_function_property(handle, &key)));
                     }
                 }
                 let object =
