@@ -55,20 +55,25 @@ class __BuiltinPromise {
         return new __zunCtor((res: any, rej: any) => rej(reason));
     }
 
+    // The combinators build with the receiver, so a subclass gets its own type.
     static all(items: any): any {
-        return Promise.all(items);
+        const __zunCtor: any = this;
+        return __zunPromiseStatic("all", __zunCtor, items);
     }
 
     static allSettled(items: any): any {
-        return Promise.allSettled(items);
+        const __zunCtor: any = this;
+        return __zunPromiseStatic("allSettled", __zunCtor, items);
     }
 
     static race(items: any): any {
-        return Promise.race(items);
+        const __zunCtor: any = this;
+        return __zunPromiseStatic("race", __zunCtor, items);
     }
 
     static any(items: any): any {
-        return Promise.any(items);
+        const __zunCtor: any = this;
+        return __zunPromiseStatic("any", __zunCtor, items);
     }
 }
 
@@ -356,6 +361,206 @@ function __zunMapGroupBy(items: any, callback: any): Map<any, any> {
         index = index + 1;
     }
     return groups;
+}
+
+// The Promise combinators over a source that is not statically an array
+// (ECMAScript 27.2.4): the source is drained through the iteration protocol
+// before the call returns, and an abrupt GetIterator or `next()` rejects the
+// result instead of throwing (IfAbruptRejectPromise). `for...of` does not close
+// an iterator whose `next()` threw. `list` is statically an array, so the calls
+// below reach the native combinators directly.
+function __zunPromiseAllOf(items: any): Promise<any> {
+    const list: any[] = [];
+    try {
+        for (const item of items) {
+            list.push(item);
+        }
+    } catch (e) {
+        return Promise.reject(e);
+    }
+    return Promise.all(list);
+}
+
+function __zunPromiseAllSettledOf(items: any): Promise<any> {
+    const list: any[] = [];
+    try {
+        for (const item of items) {
+            list.push(item);
+        }
+    } catch (e) {
+        return Promise.reject(e);
+    }
+    return Promise.allSettled(list);
+}
+
+function __zunPromiseRaceOf(items: any): Promise<any> {
+    const list: any[] = [];
+    try {
+        for (const item of items) {
+            list.push(item);
+        }
+    } catch (e) {
+        return Promise.reject(e);
+    }
+    return Promise.race(list);
+}
+
+function __zunPromiseAnyOf(items: any): Promise<any> {
+    const list: any[] = [];
+    try {
+        for (const item of items) {
+            list.push(item);
+        }
+    } catch (e) {
+        return Promise.reject(e);
+    }
+    return Promise.any(list);
+}
+
+// The Promise statics reached with an explicit receiver: the function values
+// (`Promise.all.call(C, items)`) and the inherited statics of a subclass.
+// `Promise` itself takes the native path; any other constructor goes through
+// NewPromiseCapability(C).
+function __zunPromiseStatic(kind: string, C: any, arg: any): any {
+    if (C === Promise) {
+        if (kind === "resolve") {
+            return Promise.resolve(arg);
+        }
+        if (kind === "reject") {
+            return Promise.reject(arg);
+        }
+        if (kind === "all") {
+            return __zunPromiseAllOf(arg);
+        }
+        if (kind === "allSettled") {
+            return __zunPromiseAllSettledOf(arg);
+        }
+        if (kind === "race") {
+            return __zunPromiseRaceOf(arg);
+        }
+        return __zunPromiseAnyOf(arg);
+    }
+    if (typeof C !== "function") {
+        throw new TypeError("Promise static called on a non-constructor");
+    }
+    // PromiseResolve: a promise already built by `C` is returned as it is.
+    if (kind === "resolve" && arg instanceof Promise) {
+        const own: any = arg;
+        if (own.constructor === C) {
+            return own;
+        }
+    }
+    const cap: any = __zunPromiseCapability(C);
+    if (kind === "resolve") {
+        cap.resolve(arg);
+    } else if (kind === "reject") {
+        cap.reject(arg);
+    } else {
+        __zunPromiseCombine(kind, C, cap, arg);
+    }
+    return cap.promise;
+}
+
+function __zunPromiseCapability(C: any): any {
+    const cap: any = {};
+    cap.resolve = undefined;
+    cap.reject = undefined;
+    const executor = (resolve: any, reject: any): void => {
+        if (cap.resolve !== undefined || cap.reject !== undefined) {
+            throw new TypeError("Promise executor has already been invoked with non-undefined arguments");
+        }
+        cap.resolve = resolve;
+        cap.reject = reject;
+    };
+    const promise: any = new C(executor);
+    if (typeof cap.resolve !== "function" || typeof cap.reject !== "function") {
+        throw new TypeError("Promise resolve or reject function is not callable");
+    }
+    cap.promise = promise;
+    return cap;
+}
+
+// PerformPromise{All,AllSettled,Race,Any}: `resolve` is read once and called
+// once per entry. `for...of` closes the source when the body throws and leaves
+// it open when `next()` threw; either way the capability is rejected.
+function __zunPromiseCombine(kind: string, C: any, cap: any, items: any): void {
+    try {
+        const promiseResolve: any = C.resolve;
+        if (typeof promiseResolve !== "function") {
+            throw new TypeError("Promise resolve is not a function");
+        }
+        const values: any[] = [];
+        // One extra count is held while the source is still being drained.
+        const state: any = {};
+        state.remaining = 1;
+        let index = 0;
+        for (const item of items) {
+            const next: any = promiseResolve.call(C, item);
+            if (kind === "race") {
+                next.then(cap.resolve, cap.reject);
+            } else {
+                values.push(undefined);
+                state.remaining = state.remaining + 1;
+                __zunPromiseElement(kind, cap, state, values, index, next);
+            }
+            index = index + 1;
+        }
+        if (kind !== "race") {
+            __zunPromiseCountDown(kind, cap, state, values);
+        }
+    } catch (e) {
+        cap.reject(e);
+    }
+}
+
+// Subscribe one entry. Its two element functions share one "already called"
+// flag, so the entry contributes at most once.
+function __zunPromiseElement(kind: string, cap: any, state: any, values: any[], index: number, next: any): void {
+    const once: any = {};
+    once.done = false;
+    const onFulfilled = (value: any): void => {
+        if (once.done) {
+            return;
+        }
+        once.done = true;
+        if (kind === "allSettled") {
+            values[index] = { status: "fulfilled", value: value };
+        } else {
+            values[index] = value;
+        }
+        __zunPromiseCountDown(kind, cap, state, values);
+    };
+    const onRejected = (reason: any): void => {
+        if (once.done) {
+            return;
+        }
+        once.done = true;
+        if (kind === "allSettled") {
+            values[index] = { status: "rejected", reason: reason };
+        } else {
+            values[index] = reason;
+        }
+        __zunPromiseCountDown(kind, cap, state, values);
+    };
+    if (kind === "all") {
+        next.then(onFulfilled, cap.reject);
+    } else if (kind === "any") {
+        next.then(cap.resolve, onRejected);
+    } else {
+        next.then(onFulfilled, onRejected);
+    }
+}
+
+function __zunPromiseCountDown(kind: string, cap: any, state: any, values: any[]): void {
+    state.remaining = state.remaining - 1;
+    if (state.remaining !== 0) {
+        return;
+    }
+    if (kind === "any") {
+        cap.reject(new AggregateError(values, "All promises were rejected"));
+    } else {
+        cap.resolve(values);
+    }
 }
 
 // `Error.prototype.toString.call(value)`: the generic ToString of any object

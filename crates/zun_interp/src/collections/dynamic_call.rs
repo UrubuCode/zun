@@ -569,8 +569,19 @@ impl<'a> Interp<'a> {
                         .and_then(|token| self.builtin_static(token, &member))
                     {
                         let call_args = args[2..].to_vec();
+                        // The `Promise` statics are generic over `this`, so the
+                        // constructor they were called through is passed on.
+                        let is_promise_static = handle
+                            .builtin_method()
+                            .and_then(crate::intrinsic_meta::static_method_at)
+                            .is_some_and(|(class, ..)| class == "Promise");
+                        let this = if is_promise_static {
+                            receiver_concrete.clone()
+                        } else {
+                            Value::Void
+                        };
                         let result = if handle.builtin_method().is_some() {
-                            self.invoke_builtin_with_this(handle, Value::Void, call_args)?
+                            self.invoke_builtin_with_this(handle, this, call_args)?
                         } else {
                             self.invoke_function_value(handle, call_args)?
                         };

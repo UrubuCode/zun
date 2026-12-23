@@ -834,6 +834,14 @@ const STATIC_METHODS: &[(&str, &[(&str, u32, &str)])] = &[
     // Run by the prelude's `__zunMapGroupBy`, as the direct call is.
     ("Map", &[("groupBy", 2, "")]),
     ("Proxy", &[("revocable", 2, "proxyRevocable")]),
+    // Generic over `this`: run by the prelude's `__zunPromiseStatic`.
+    (
+        "Promise",
+        &[
+            ("all", 1, ""), ("allSettled", 1, ""), ("any", 1, ""), ("race", 1, ""),
+            ("resolve", 1, ""), ("reject", 1, ""),
+        ],
+    ),
 ];
 
 /// The static methods every typed-array constructor carries.

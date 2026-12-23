@@ -109,6 +109,15 @@ impl Interp<'_> {
             let rid = self.free_function_rid("__zunMapGroupBy").ok_or(RunError::BadToken)?;
             return self.call(rid, vec![arg(0), arg(1)], None);
         }
+        if class == "Promise" {
+            let rid = self.free_function_rid("__zunPromiseStatic").ok_or(RunError::BadToken)?;
+            // A plain function receiver rides in a function cell, as the
+            // arguments do. Boxing never collects, so `_this` cannot move.
+            let receiver = zun_gc::with_current_heap_mut(|heap| _this.box_any_cell(heap))
+                .unwrap_or_else(zun_core::Any::void);
+            let kind = Value::Str(name.into());
+            return self.call(rid, vec![kind, Value::Any(receiver), arg(0)], None);
+        }
         if class == "Array" {
             return self.call_array_static(name, _this, count, &arg);
         }

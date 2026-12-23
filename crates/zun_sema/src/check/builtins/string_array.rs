@@ -416,9 +416,31 @@ impl Checker<'_> {
         };
         let mut arg = self.check_expr(cx, arg_expr);
         if arg_ty == Ty::Array {
+            // `any` is assignable to every type but says nothing about the
+            // value, so it takes the iteration path as well.
+            let needs_drain = !arg.ty.is_error()
+                && (arg.ty == Ty::Any || !self.is_assignable(arg.ty, Ty::Array));
+            let helper = match method {
+                "all" => "__zunPromiseAllOf",
+                "allSettled" => "__zunPromiseAllSettledOf",
+                "race" => "__zunPromiseRaceOf",
+                _ => "__zunPromiseAnyOf",
+            };
+            if needs_drain {
+                if let Some(&func) = self.by_name.get(helper) {
+                    return hir::Expr {
+                        kind: hir::ExprKind::Call {
+                            func,
+                            args: vec![Self::box_to_any(arg)],
+                        },
+                        ty: Ty::Promise,
+                        span,
+                    };
+                }
+            }
             if !arg.ty.is_error() && !self.is_assignable(arg.ty, Ty::Array) {
-                // Any other iterable (Set, Map, string, ...) is normalized through
-                // `Array.from` before reaching the array-only combinator intrinsic.
+                // Without the prelude helper, any other iterable is normalized
+                // through `Array.from` before reaching the array-only intrinsic.
                 let Some((from_id, _)) = zun_natives::resolve("array", "arrayFrom") else {
                     self.error(span, "missing Array intrinsic `arrayFrom`");
                     return self.poison(span);
