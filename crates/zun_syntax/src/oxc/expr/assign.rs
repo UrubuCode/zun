@@ -175,6 +175,34 @@ fn store_assignment_value(
     value: Box<Expr>,
 ) -> Result<Expr, String> {
     let span = |span: oxc_span::Span| Span::new(span.start, span.end);
+    // §13.3.7 MakeSuperPropertyReference: `super.x = v` looks the property up
+    // from the home object's prototype and stores on `this`.
+    let super_key = match &assignment.left {
+        AssignmentTarget::StaticMemberExpression(member)
+            if matches!(member.object, Expression::Super(_)) =>
+        {
+            Some((
+                Expr::String {
+                    value: member.property.name.to_string(),
+                    span: span(member.property.span),
+                },
+                span(member.span),
+            ))
+        }
+        AssignmentTarget::ComputedMemberExpression(member)
+            if matches!(member.object, Expression::Super(_)) =>
+        {
+            Some((
+                convert_expression(source, &member.expression)?,
+                span(member.span),
+            ))
+        }
+        _ => None,
+    };
+    if let Some((key, at)) = super_key {
+        return super::super::runtime_class::super_member_write(key, *value, at)
+            .ok_or_else(|| "`super` is only valid inside a method of a named class".to_string());
+    }
     match &assignment.left {
         AssignmentTarget::AssignmentTargetIdentifier(identifier)
             if is_immutable_self_name(identifier.name.as_str()) =>

@@ -244,13 +244,9 @@ impl Checker<'_> {
         // off `this`, and a base getter is called directly (not virtually) with
         // `this`, so an overriding getter can build on the one it replaces.
         if self.text(class_name) == "super" {
-            if let (Some(class), Some(this_slot)) = (cx.this_class, cx.lookup("this")) {
+            // Also from an arrow inside the method, where `this` is a capture.
+            if let (Some(class), Some(this_expr)) = (cx.this_class, Self::this_receiver(cx, span)) {
                 if let Some(base) = self.classes[class as usize].base {
-                    let this_expr = hir::Expr {
-                        ty: cx.locals[this_slot as usize],
-                        kind: hir::ExprKind::Local(this_slot),
-                        span,
-                    };
                     if let Some((field_slot, ty)) = self.field_of(base, fname) {
                         return Some(hir::Expr {
                             kind: hir::ExprKind::FieldGet {

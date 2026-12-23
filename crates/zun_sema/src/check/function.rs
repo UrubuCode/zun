@@ -275,6 +275,16 @@ impl Checker<'_> {
                     if is_super_call {
                         break;
                     }
+                    // `super()` may also run from a nested arrow or a nested
+                    // statement; once one is written ahead of this use, the
+                    // TDZ cannot be decided statically.
+                    let so_far = self
+                        .source
+                        .get(f.body.span.start as usize..expr.span().end as usize)
+                        .unwrap_or("");
+                    if writes_super_call(so_far) {
+                        break;
+                    }
                     let text = &self.source[expr.span().start as usize..expr.span().end as usize];
                     if text
                         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
@@ -284,6 +294,20 @@ impl Checker<'_> {
                         break;
                     }
                 }
+                // §10.2.2 [[Construct]] also says a derived constructor that
+                // completes without having run `super()` throws when its
+                // `this` is read back. That was implemented here and reverted:
+                // the test has to be "this body contains no `super()`", and a
+                // *synthesized* constructor -- the one a derived class with
+                // only field initializers gets -- writes no `super()` in the
+                // source even though the implicit constructor is
+                // `constructor(...args) { super(...args) }`, which does call
+                // it. It cost three fixtures
+                // (`field-initializers-through-dynamic-construction`,
+                // `fields-of-promise-regexp-symbol-bigint` and
+                // `class-fields-and-init-order`, all on `class X extends Y {
+                // f = … }`) to gain one line. Deciding it properly needs the
+                // run-time initialised flag, not a scan of the text.
                 if this_before_super {
                     if let Some(&class_idx) = self.classes_by_name.get("ReferenceError") {
                         let message = ast::Expr::String {
@@ -434,4 +458,13 @@ impl Checker<'_> {
             span,
         }
     }
+}
+
+/// Whether `text` writes a `super(...)` call (not a `super.member`).
+fn writes_super_call(text: &str) -> bool {
+    text.match_indices("super").any(|(at, word)| {
+        let before = text[..at].chars().next_back();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
+            && text[at + word.len()..].trim_start().starts_with('(')
+    })
 }

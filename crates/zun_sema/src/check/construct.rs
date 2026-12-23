@@ -42,6 +42,28 @@ impl Checker<'_> {
         new
     }
 
+    /// The receiver `super` is lowered through: `this` is a local in the method
+    /// itself and a *capture* in a closure written inside it. `cx.lookup` only
+    /// answers for locals, so every `super` form has to read both.
+    pub(in crate::check) fn this_receiver(cx: &FunctionCx, span: Span) -> Option<hir::Expr> {
+        if let Some(slot) = cx.lookup("this") {
+            return Some(hir::Expr {
+                ty: cx.locals[slot as usize],
+                kind: hir::ExprKind::Local(slot),
+                span,
+            });
+        }
+        cx.captures.get("this").map(|capture| hir::Expr {
+            kind: hir::ExprKind::CaptureLoad {
+                environment_slot: capture.environment_slot,
+                ty: capture.ty,
+                mode: capture.mode,
+            },
+            ty: capture.ty,
+            span,
+        })
+    }
+
     /// Lower `super.method(args)` (`method = Some(name)`) and `super(args)`
     /// (`method = None`, constructor chaining). Both become a *direct*
     /// (non-virtual) call to the base class's implementation with `this` as the
@@ -106,29 +128,14 @@ impl Checker<'_> {
         } else {
             None
         };
-        // `this` is a local in the method itself and a *capture* in a closure
-        // written inside it. `cx.lookup` only answers for locals, so reading it
-        // through the capture is what lets a closure reach `super` -- the same
-        // two-way read `check_new_target` uses, and for the same reason: both
-        // are lowered through the receiver. Without it an arrow that named
-        // `super` was rejected as "not supported inside a closure" while the
-        // identical call directly in the method compiled.
-        let this_expr = match native_shell.or_else(|| cx.lookup("this")) {
-            Some(this_slot) => hir::Expr {
-                ty: cx.locals[this_slot as usize],
-                kind: hir::ExprKind::Local(this_slot),
+        let this_expr = match native_shell {
+            Some(shell) => hir::Expr {
+                ty: cx.locals[shell as usize],
+                kind: hir::ExprKind::Local(shell),
                 span,
             },
-            None => match cx.captures.get("this") {
-                Some(capture) => hir::Expr {
-                    kind: hir::ExprKind::CaptureLoad {
-                        environment_slot: capture.environment_slot,
-                        ty: capture.ty,
-                        mode: capture.mode,
-                    },
-                    ty: capture.ty,
-                    span,
-                },
+            None => match Self::this_receiver(cx, span) {
+                Some(receiver) => receiver,
                 None => {
                     self.error(span, "`super` is not supported inside a closure");
                     return self.poison(span);

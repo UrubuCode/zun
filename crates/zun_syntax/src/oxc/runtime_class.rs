@@ -535,6 +535,17 @@ pub(super) fn runtime_super_member_read(key: Expr, span: Span) -> Option<Expr> {
     })
 }
 
+/// `super.name = value` / `super[key] = value`, in a run-time class member or
+/// a static one. `None` outside both.
+pub(super) fn super_member_write(key: Expr, value: Expr, span: Span) -> Option<Expr> {
+    let this = crate::ast::synthetic_ident("this");
+    let (home, receiver) = match runtime_super() {
+        Some(home) => (home_object(home, span), this_expr(this.span)),
+        None => (super::class::super_home_object(span)?, Expr::Ident(this)),
+    };
+    Some(helper_call("__zunSuperSet", vec![home, key, value, receiver], span))
+}
+
 thread_local! {
     /// For each function being converted (arrows share their enclosing one's
     /// entry), whether it keeps its `new.target` in [`NEW_TARGET_LOCAL`].

@@ -303,6 +303,14 @@ fn convert_computed_field(
         .as_expression()
         .ok_or_else(|| vec!["OXC adapter requires an expression computed field key".to_owned()])?;
     let key = convert_expression(source, key_expression).map_err(|error| vec![error])?;
+    // §15.7.10 ClassFieldDefinitionEvaluation: the name goes through
+    // ToPropertyKey when the class is defined, so a `toString` runs once
+    // there and not again for every instance.
+    let key = Expr::Call {
+        callee: crate::ast::synthetic_ident("__zunPropertyKey"),
+        args: vec![key],
+        span: member_span,
+    };
     let value = match property.value.as_ref() {
         Some(expression) => convert_expression(source, expression).map_err(|error| vec![error])?,
         None => Expr::Unary {

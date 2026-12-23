@@ -161,3 +161,93 @@ fn a_declared_field_shadows_an_inherited_method() {
         &["field", "field", "method"],
     );
 }
+
+#[test]
+fn super_in_an_arrow_reads_through_the_captured_this() {
+    agrees(
+        "super in arrow",
+        r#"class Base {
+             tag: string = "base";
+             get label(): string { return "label:" + this.tag; }
+             greet(): string { return "greet:" + this.tag; }
+           }
+           class Derived extends Base {
+             read(): string {
+               const f = () => super.label + "|" + super.greet();
+               return f();
+             }
+           }
+           console.log(new Derived().read());"#,
+        &["label:base|greet:base"],
+    );
+}
+
+#[test]
+fn a_super_property_write_stores_on_the_receiver() {
+    agrees(
+        "super write",
+        r#"class Base {
+             tag: string = "base";
+             set label(v: string) { this.tag = "set(" + v + ")"; }
+           }
+           (Base.prototype as any).plain = "proto";
+           class Derived extends Base {
+             write(): string { super.label = "A"; return this.tag; }
+             plainWrite(): string {
+               super["plain"] = "own";
+               return (this as any).plain + "," + (Base.prototype as any).plain;
+             }
+             refused(): string {
+               try { super["plain"] = "x"; return "no-throw"; }
+               catch (e: any) { return e.constructor.name; }
+             }
+           }
+           console.log(new Derived().write());
+           console.log(new Derived().plainWrite());
+           const frozen = new Derived();
+           Object.freeze(frozen);
+           console.log(frozen.refused());"#,
+        &["set(A)", "own,proto", "TypeError"],
+    );
+}
+
+#[test]
+fn super_may_be_called_from_an_arrow_in_the_constructor() {
+    agrees(
+        "arrow super",
+        r#"class Base { tag: string = "base"; constructor() {} }
+           class Derived extends Base {
+             constructor() {
+               const go = () => { super(); };
+               go();
+               this.tag = "arrow";
+             }
+           }
+           console.log(new Derived().tag);"#,
+        &["arrow"],
+    );
+}
+
+// A test for §10.2.2's "a derived constructor that completes without
+// running `super()` throws" belongs here, and was written, but the check
+// behind it was reverted: see the comment in
+// `zun_sema/src/check/function.rs`. Deciding it needs the run-time
+// initialised flag rather than a scan of the constructor's text, which
+// cannot tell a synthesized constructor (it does call `super`) from an
+// explicit one that does not. Restore this test with that work.
+
+#[test]
+fn a_computed_field_name_is_converted_when_the_class_is_defined() {
+    agrees(
+        "computed field key",
+        r#"const log: string[] = [];
+           const key = { toString(): string { log.push("toString"); return "coerced"; } };
+           class Timed { [key as any]: string = "value"; }
+           console.log(log.join());
+           const a: any = new Timed();
+           const b: any = new Timed();
+           console.log(log.join());
+           console.log(a.coerced + b.coerced);"#,
+        &["toString", "toString", "valuevalue"],
+    );
+}

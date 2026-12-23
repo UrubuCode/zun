@@ -143,6 +143,21 @@ function __zunSuperCall(cls: any, allocated: any, args: any[], init: any): any {
     return made;
 }
 
+// ToPropertyKey (§7.1.19) for a computed class field name.
+function __zunPropertyKey(key: any): any {
+    return typeof key === "symbol" ? key : String(key);
+}
+
+// `super[key] = value` in any class member: [[Set]] starts at the home
+// object's prototype with `this` as the receiver. Class code is strict, so a
+// refused write is a TypeError.
+function __zunSuperSet(home: any, key: any, value: any, receiver: any): any {
+    if (!Reflect.set(home, key, value, receiver)) {
+        throw new TypeError("Cannot assign to read only property '" + String(key) + "' of object");
+    }
+    return value;
+}
+
 // The `this` a derived run-time constructor returns: reading it before
 // `super()` has run is a ReferenceError, as in ECMAScript.
 function __zunDerivedThis(self: any): any {
