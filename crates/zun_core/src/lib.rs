@@ -9,6 +9,7 @@ mod arrays;
 mod bigint;
 mod byte_buffer;
 mod collection_iterators;
+pub mod compression;
 mod date_value;
 mod dynamic_object;
 mod error_value;

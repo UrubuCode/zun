@@ -68,6 +68,7 @@ fn resolve_route(id: u32) -> Option<Route> {
         .or_else(|| managed_new_target_builtin(id))
         .or_else(|| managed_typed_array_any_builtin(id))
         .or_else(|| managed_array_ext_builtin(id))
+        .or_else(|| managed_compression_builtin(id))
         .or_else(|| managed_number_builtin(id))?;
     let intercept = crate::property_ops::COLLECTION_METHODS
         .iter()
@@ -939,6 +940,14 @@ pub(crate) fn managed_brand_builtin(id: u32) -> Option<&'static str> {
     ["hasPrivateBrand"]
         .into_iter()
         .find(|&name| zun_natives::resolve("brand", name).map(|(candidate, _)| candidate) == Some(id))
+}
+
+/// Recognize the `compression` intrinsics, serviced on the interpreter floor
+/// because their input and output bytes live on the managed heap.
+pub(crate) fn managed_compression_builtin(id: u32) -> Option<&'static str> {
+    ["compressionChunk", "compressionCompress", "compressionDecompress"]
+        .into_iter()
+        .find(|&name| zun_natives::resolve("compression", name).map(|(candidate, _)| candidate) == Some(id))
 }
 
 /// Recognize the `sharedBuffer` intrinsics, serviced on the interpreter floor

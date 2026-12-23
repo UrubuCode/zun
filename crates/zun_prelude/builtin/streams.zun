@@ -6,6 +6,10 @@
 //     finds the queue empty, and `desiredSize` is not modelled.
 //   * `write` calls are serialized on a promise chain; `abort` and `locked`
 //     bookkeeping are minimal. Byte streams and BYOB readers are absent.
+//   * The compression streams emit their whole output as one chunk on close,
+//     so corrupt input is reported there rather than on the failing write.
+
+import { compression as streamCompression } from "zun:core";
 
 class ReadableStreamDefaultController {
     stream: any;
@@ -347,5 +351,157 @@ class TransformStream {
                 return undefined;
             },
         });
+    }
+}
+
+// Encoding Standard: an empty output is never enqueued by either text stream.
+class TextEncoderStream {
+    readable: any;
+    writable: any;
+
+    constructor() {
+        const encoder: any = new TextEncoder();
+        const inner: any = new TransformStream({
+            transform(chunk: any, controller: any): void {
+                const bytes: any = encoder.encode(String(chunk));
+                if (bytes.length > 0) {
+                    controller.enqueue(bytes);
+                }
+            },
+        });
+        this.readable = inner.readable;
+        this.writable = inner.writable;
+    }
+
+    get encoding(): string {
+        return "utf-8";
+    }
+
+    get [Symbol.toStringTag](): string {
+        return "TextEncoderStream";
+    }
+}
+
+class TextDecoderStream {
+    readable: any;
+    writable: any;
+    decoder: any;
+
+    constructor(label: any = undefined, options: any = null) {
+        const decoder: any = new TextDecoder(label, options);
+        this.decoder = decoder;
+        const inner: any = new TransformStream({
+            transform(chunk: any, controller: any): void {
+                let text: string = "";
+                try {
+                    // `decode()` reads a missing argument as empty input, but a
+                    // missing chunk is not a BufferSource.
+                    if (chunk === undefined) {
+                        throw new TypeError("The chunk must be an ArrayBuffer or ArrayBufferView");
+                    }
+                    text = decoder.decode(chunk, { stream: true });
+                } catch (e) {
+                    controller.error(e);
+                    throw e;
+                }
+                if (text.length > 0) {
+                    controller.enqueue(text);
+                }
+            },
+            flush(controller: any): void {
+                let text: string = "";
+                try {
+                    text = decoder.decode();
+                } catch (e) {
+                    controller.error(e);
+                    throw e;
+                }
+                if (text.length > 0) {
+                    controller.enqueue(text);
+                }
+            },
+        });
+        this.readable = inner.readable;
+        this.writable = inner.writable;
+    }
+
+    get encoding(): string {
+        return this.decoder.encoding;
+    }
+
+    get fatal(): boolean {
+        return this.decoder.fatal;
+    }
+
+    get ignoreBOM(): boolean {
+        return this.decoder.ignoreBOM;
+    }
+
+    get [Symbol.toStringTag](): string {
+        return "TextDecoderStream";
+    }
+}
+
+// The transform shared by the two compression streams: chunks are copied as
+// they arrive and the codec runs once over all of them on close.
+function __zunCompressionTransform(format: any, inflate: boolean): any {
+    const name: string = String(format);
+    if (name !== "gzip" && name !== "deflate" && name !== "deflate-raw") {
+        throw new TypeError("Unsupported compression format: '" + name + "'");
+    }
+    const chunks: any[] = [];
+    return new TransformStream({
+        transform(chunk: any, controller: any): void {
+            try {
+                chunks.push(streamCompression.compressionChunk(chunk));
+            } catch (e) {
+                controller.error(e);
+                throw e;
+            }
+        },
+        flush(controller: any): void {
+            let out: any;
+            try {
+                out = inflate
+                    ? streamCompression.compressionDecompress(name, chunks)
+                    : streamCompression.compressionCompress(name, chunks);
+            } catch (e) {
+                controller.error(e);
+                throw e;
+            }
+            if (out.length > 0) {
+                controller.enqueue(out);
+            }
+        },
+    });
+}
+
+class CompressionStream {
+    readable: any;
+    writable: any;
+
+    constructor(format?: any) {
+        const inner: any = __zunCompressionTransform(format, false);
+        this.readable = inner.readable;
+        this.writable = inner.writable;
+    }
+
+    get [Symbol.toStringTag](): string {
+        return "CompressionStream";
+    }
+}
+
+class DecompressionStream {
+    readable: any;
+    writable: any;
+
+    constructor(format?: any) {
+        const inner: any = __zunCompressionTransform(format, true);
+        this.readable = inner.readable;
+        this.writable = inner.writable;
+    }
+
+    get [Symbol.toStringTag](): string {
+        return "DecompressionStream";
     }
 }

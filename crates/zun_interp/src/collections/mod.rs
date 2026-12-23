@@ -39,6 +39,7 @@ mod string_num;
 
 mod bigint;
 mod buffer;
+mod compression;
 mod class_decorator;
 mod error_own;
 mod generator;
@@ -885,6 +886,9 @@ impl<'a> Interp<'a> {
             "objectToStringTag" => self.col_object_descriptor(name, args),
             "instanceofClass" => self.col_object_descriptor(name, args),
             "hasPrivateBrand" => self.col_object_descriptor(name, args),
+            "compressionChunk" | "compressionCompress" | "compressionDecompress" => {
+                self.col_compression(name, args)
+            }
             "serialize" => self.col_object_descriptor(name, args),
             "deserialize" => self.col_object_descriptor(name, args),
             _ => Err(RunError::BadToken),

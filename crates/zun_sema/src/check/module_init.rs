@@ -614,6 +614,10 @@ const PLATFORM_CLASSES: &[&str] = &[
     "ReadableStream",
     "WritableStream",
     "TransformStream",
+    "TextEncoderStream",
+    "TextDecoderStream",
+    "CompressionStream",
+    "DecompressionStream",
 ];
 
 impl Checker<'_> {

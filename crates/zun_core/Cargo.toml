@@ -10,5 +10,6 @@ description = "Frozen runtime contracts and intrinsic identifiers for the Zun co
 workspace = true
 
 [dependencies]
+flate2.workspace = true
 regex.workspace = true
 zun_regex = { workspace = true }

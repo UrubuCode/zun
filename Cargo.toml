@@ -43,6 +43,7 @@ sha2 = "0.10"
 object = "0.39"
 target-lexicon = "0.13"
 ureq = "2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 zun_common = { path = "crates/zun_common", version = "0.0.0" }
 zun_core = { path = "crates/zun_core", version = "0.0.0" }
 zun_metadata = { path = "crates/zun_metadata", version = "0.0.0" }

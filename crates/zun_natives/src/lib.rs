@@ -37,6 +37,7 @@ macro_rules! unavailable_stub {
 
 mod array_ext;
 pub use array_ext::array_null_receiver_message;
+mod compression;
 mod array_methods;
 pub use array_methods::{array_method, ArrayHandling, ArrayMethod};
 mod boolean;
@@ -479,6 +480,10 @@ pub static MODULES: &[Module] = &[
     // rid instead of `this.constructor.__classDesc`. Appended last so every
     // existing dispatch id stays stable.
     new_target::MODULE,
+    // The DEFLATE codecs of the compression streams. Appended at the very end:
+    // dispatch ids are positions, so inserting a group anywhere else would
+    // silently renumber every later native.
+    compression::MODULE,
 ];
 
 /// `print(value)` — the implicit builtin (no import). Id 0 by construction.
@@ -935,18 +940,19 @@ mod tests {
         // appended after the previous last (`classShape`, then one read per
         // element kind plus the index coercion, then the host hooks, then
         // `newTarget`).
-        let [.., reads, hooks, target] = MODULES else {
+        let [.., reads, hooks, target, compression] = MODULES else {
             panic!("modules");
         };
         assert_eq!(
-            (reads.name, hooks.name, target.name),
-            ("typedArrayAny", "hostHooks", "newTarget")
+            (reads.name, hooks.name, target.name, compression.name),
+            ("typedArrayAny", "hostHooks", "newTarget", "compression")
         );
         assert_eq!(reads.functions.len(), 13, "12 reads and `numberToIndex`");
         let before: usize = MODULES.iter().map(|m| m.functions.len()).sum::<usize>()
             - reads.functions.len()
             - hooks.functions.len()
-            - target.functions.len();
+            - target.functions.len()
+            - compression.functions.len();
         let (first, f) = resolve("typedArrayAny", reads.functions[0].name).unwrap();
         assert_eq!(first as usize, before);
         assert_eq!(f.ret, NativeTy::Opaque);
@@ -958,6 +964,11 @@ mod tests {
         assert_eq!(
             class_of as usize,
             before + reads.functions.len() + hooks.functions.len()
+        );
+        let (chunk, _) = resolve("compression", compression.functions[0].name).unwrap();
+        assert_eq!(
+            chunk as usize,
+            before + reads.functions.len() + hooks.functions.len() + target.functions.len()
         );
     }
 

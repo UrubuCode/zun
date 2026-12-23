@@ -1921,6 +1921,10 @@ const PLATFORM_SLOT_CLASSES: &[&str] = &[
     "Response",
     "TextEncoder",
     "TextDecoder",
+    "TextEncoderStream",
+    "TextDecoderStream",
+    "CompressionStream",
+    "DecompressionStream",
     // Its `name` and `message` are WebIDL attributes, so the slots backing them
     // (`nameOverride`, `messageText`) must not be own properties either.
     "DOMException",
