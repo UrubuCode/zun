@@ -12,6 +12,13 @@ const WEBIDL_TAGGED_CLASSES: &[&str] = &[
     "Headers",
     "FormData",
     "URLSearchParams",
+    "URL",
+    "EventTarget",
+    "Event",
+    "CustomEvent",
+    "MessageEvent",
+    "AbortController",
+    "AbortSignal",
     // Not `WeakMap` / `WeakSet` / `WeakRef` / `FinalizationRegistry`: those are
     // realm base types backed by native storage rather than typed class
     // instances, so a class-chain lookup never reaches them -- and a WeakMap and
@@ -1603,10 +1610,7 @@ impl<'a> Interp<'a> {
                                 {
                                     return None;
                                 }
-                                WEBIDL_TAGGED_CLASSES
-                                    .iter()
-                                    .find(|name| self.class_chain_has_name(obj.typedef_rid(), name))
-                                    .map(|name| (*name).to_string())
+                                self.webidl_chain_tag(obj.typedef_rid())
                             })
                             // A subclass of a builtin keeps the builtin's
                             // brand: its chain reaches a `__Builtin<Name>`
@@ -1913,6 +1917,11 @@ const PLATFORM_SLOT_CLASSES: &[&str] = &[
     "TextEncoder",
     "TextDecoder",
 ];
+
+/// Whether a class of this name carries its own name as its builtin tag.
+pub(super) fn is_webidl_tagged(name: &str) -> bool {
+    WEBIDL_TAGGED_CLASSES.contains(&name)
+}
 
 impl Interp<'_> {
     /// Whether the class `rid` is a platform interface whose declared fields

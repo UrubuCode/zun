@@ -117,6 +117,31 @@ impl<'a> Interp<'a> {
 
 impl<'a> Interp<'a> {
     /// True when the class `rid` or one of its bases is named `name`.
+    /// The WebIDL interface brand of the class `rid`, taken from the nearest
+    /// class in its chain that has one.
+    ///
+    /// Scanning the table instead would answer with whichever entry it listed
+    /// first, so a `CustomEvent` whose chain also reaches `Event` could brand
+    /// itself `[object Event]`.
+    pub(crate) fn webidl_chain_tag(&self, rid: u32) -> Option<String> {
+        let mut current = rid;
+        for _ in 0..256 {
+            if current == 0 {
+                return None;
+            }
+            let ty = self.module.tables.type_defs.get(current as usize - 1)?;
+            let name = self.module.strings.get(ty.name);
+            if super::object_descriptor::is_webidl_tagged(name) {
+                return Some(name.to_owned());
+            }
+            if ty.base.is_null() || ty.base.table() != Some(zun_metadata::TableKind::TypeDef) {
+                return None;
+            }
+            current = ty.base.rid();
+        }
+        None
+    }
+
     pub(crate) fn class_chain_has_name(&self, rid: u32, name: &str) -> bool {
         let mut current = rid;
         for _ in 0..256 {

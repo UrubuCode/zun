@@ -175,6 +175,14 @@ class EventTarget {
             throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
         }
         let event = candidate as Event;
+        // DOM §2.9 step 1: an event already in flight cannot be re-dispatched.
+        // Without the flag a listener that re-dispatches its own event recursed
+        // without bound.
+        if (event.dispatching) {
+            throw new Error(
+                "The event \"" + event.type + "\" is already being dispatched",
+            );
+        }
         // Snapshot so listeners added during dispatch do not run this round.
         let matching: Array = [];
         let i: u64 = 0;
@@ -189,6 +197,8 @@ class EventTarget {
         event.target = this;
         event.currentTarget = this;
         event.eventPhase = 2;
+        event.dispatching = true;
+        try {
         let j: u64 = 0;
         let m: u64 = matching.length;
         while (j < m) {
@@ -218,9 +228,14 @@ class EventTarget {
                 Reflect.apply(entry.box, this, [event]);
             }
         }
-        event.currentTarget = null;
-        event.eventPhase = 0;
-        event.immediatePropagationStopped = false;
+        } finally {
+            // A listener's exception propagates, so the in-flight state has to
+            // be cleared here or the event could never be dispatched again.
+            event.dispatching = false;
+            event.currentTarget = null;
+            event.eventPhase = 0;
+            event.immediatePropagationStopped = false;
+        }
         return !event.defaultPrevented;
     }
 }

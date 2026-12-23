@@ -705,6 +705,19 @@ impl Interp<'_> {
             .get((rid as usize).wrapping_sub(1))
             .map(|def| self.module.strings.get(def.name).to_owned())
             .filter(|name| crate::intrinsic_meta::is_error_family(name));
+        // WebIDL §3.7.6: an interface attribute is an *enumerable*,
+        // configurable accessor on the interface prototype object. An
+        // ECMAScript class accessor is non-enumerable (ClassDefinitionEvaluation),
+        // which is what every prelude class got, so `for…in` and
+        // `getOwnPropertyDescriptor` disagreed with the platform for `Event`,
+        // `URL`, `AbortSignal` and the rest.
+        let webidl_class = self.platform_internal_slots(rid)
+            || self
+                .module
+                .tables
+                .type_defs
+                .get((rid as usize).wrapping_sub(1))
+                .is_some_and(|def| self.module.strings.get(def.name) == "DOMException");
         zun_gc::with_current_heap_mut(|heap| {
             let proto = heap.alloc_dynamic();
             let any = zun_core::Any::object(proto.addr() as usize);
@@ -744,7 +757,7 @@ impl Interp<'_> {
                 if error_class.is_some() && matches!(name.as_str(), "name" | "errorName" | "stack") {
                     continue;
                 }
-                heap.dynamic_define_accessor(proto, name, get, set, false, true);
+                heap.dynamic_define_accessor(proto, name, get, set, webidl_class, true);
             }
             if let Some(class) = &error_class {
                 crate::intrinsic_meta::define_error_prototype_fields(heap, proto, class);

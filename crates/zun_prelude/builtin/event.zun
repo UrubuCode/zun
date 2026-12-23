@@ -24,8 +24,14 @@ class Event {
     static AT_TARGET: number = 2;
     static BUBBLING_PHASE: number = 3;
 
-    type: string;
+    // WebIDL §3.7.6 puts an interface attribute on the prototype as an
+    // enumerable, configurable accessor, so `type` cannot be a field: a field is
+    // an own data property and `getOwnPropertyDescriptor(Event.prototype,
+    // "type")` was `undefined`. The storage keeps a different name.
+    typeName: string;
     init: any;
+    // DOM §2.9: an event already being dispatched cannot be re-dispatched.
+    dispatching: boolean = false;
     defaultPrevented: boolean = false;
     propagationStopped: boolean = false;
     immediatePropagationStopped: boolean = false;
@@ -42,8 +48,12 @@ class Event {
         if (type === undefined) {
             throw new TypeError("The \"type\" argument must be specified");
         }
-        this.type = String(type);
+        this.typeName = String(type);
         this.init = init;
+    }
+
+    get type(): string {
+        return this.typeName;
     }
 
     get bubbles(): boolean {
