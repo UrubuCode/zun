@@ -304,6 +304,11 @@ thread_local! {
     /// (`const C = class {}`), consumed by the class-expression converter.
     static CLASS_NAME_HINT: std::cell::RefCell<Option<Span>> =
         const { std::cell::RefCell::new(None) };
+    /// The property key that names an anonymous class expression written as an
+    /// object-literal value (`{ Member: class {} }`). Unlike
+    /// `CLASS_NAME_HINT` it binds nothing: it is only the `name`.
+    static CLASS_KEY_NAME: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 thread_local! {

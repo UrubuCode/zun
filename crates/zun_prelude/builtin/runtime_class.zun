@@ -165,6 +165,15 @@ function __zunDerivedReturn(value: any, cell: any): any {
     return __zunDerivedThis(cell[0]);
 }
 
+// What `return value` answers in the constructor of a base class: an object
+// replaces the instance, anything else is ignored (`undefined` keeps it).
+function __zunBaseReturn(value: any): any {
+    if (value !== null && (typeof value === "object" || typeof value === "function")) {
+        return value;
+    }
+    return undefined;
+}
+
 // Whether `allocated` is the object `new` hands a constructor of `cls`: one
 // that inherits from the class's prototype (the class or a subclass is being
 // instantiated), or a fresh empty object (`Reflect.construct` with an

@@ -215,8 +215,26 @@ fn convert_heritage(
             "OXC adapter: a class-expression base did not hoist to a class".into(),
         ]);
     }
-    let value = convert_expression(source, expression).map_err(|error| vec![error])?;
     let span = Span::new(expression.span().start, expression.span().end);
+    // `class C extends C {}`: the heritage is evaluated while the class
+    // binding is uninitialized, so the definition throws.
+    if let Expression::Identifier(identifier) = expression {
+        CLASS_TRAILING.with(|cells| {
+            cells.borrow_mut().push(Stmt::Throw {
+                value: Expr::New {
+                    class: crate::ast::synthetic_ident("ReferenceError"),
+                    args: vec![Expr::String {
+                        value: format!("Cannot access '{}' before initialization", identifier.name),
+                        span,
+                    }],
+                    span,
+                },
+                span,
+            })
+        });
+        return Ok(None);
+    }
+    let value = convert_expression(source, expression).map_err(|error| vec![error])?;
     let n = COMPUTED_FIELD_COUNTER.with(|counter| {
         let n = counter.get();
         counter.set(n + 1);
@@ -717,7 +735,14 @@ fn convert_method(
         }
         return Err(vec!["OXC adapter requires class method bodies".into()]);
     };
-    let function = build_method_function(source, method, body, name_span)?;
+    let mut function = build_method_function(source, method, body, name_span)?;
+    if method.kind == MethodDefinitionKind::Constructor {
+        super::runtime_class::return_constructed(
+            &mut function.body.statements,
+            class_declaration.heritage.is_some(),
+            Span::new(method.span.start, method.span.end),
+        );
+    }
     if install_runtime_computed_method(source, class_declaration, method, &computed_key)? {
         return Ok(());
     }

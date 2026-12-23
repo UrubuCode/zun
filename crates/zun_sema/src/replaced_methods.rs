@@ -58,11 +58,57 @@ impl Checker<'_> {
             .map(|field| self.text(&field.name))
             .collect();
         let own = &self.source[..self.source.len().min(self.prelude_start as usize)];
-        let found: HashSet<String> = assigned_members(own)
+        let mut found: HashSet<String> = assigned_members(own)
             .filter(|name| methods.contains(name) && !fields.contains(name))
             .map(str::to_string)
             .collect();
+        found.extend(self.shadowed_methods(program));
         self.replaced_methods = found;
+    }
+
+    /// Names a program class chain declares both as an instance field and as a
+    /// method. The field is an own property and shadows the method, which the
+    /// vtable cannot say, so these resolve by name too — also through a
+    /// receiver typed as the base that only knows the method.
+    fn shadowed_methods(&self, program: &ast::Program) -> HashSet<String> {
+        let mut shadowed = HashSet::new();
+        for (index, class) in program.classes.iter().enumerate() {
+            if class.span.start >= self.prelude_start {
+                continue;
+            }
+            let mut chain = vec![index];
+            let mut walk = self.classes[index].base;
+            // Bounded, as above.
+            for _ in 0..program.classes.len() {
+                let Some(current) = walk.map(|base| base as usize) else {
+                    break;
+                };
+                chain.push(current);
+                walk = self.classes[current].base;
+            }
+            // A prelude field is an implementation detail, not a JS property.
+            let fields = chain
+                .iter()
+                .map(|&at| &program.classes[at])
+                .filter(|class| class.span.start < self.prelude_start)
+                .flat_map(|class| &class.fields)
+                .filter(|field| !field.is_static);
+            for field in fields {
+                let name = self.text(&field.name);
+                let is_method = chain
+                    .iter()
+                    .flat_map(|&at| &program.classes[at].methods)
+                    .any(|method| {
+                        !method.is_static
+                            && method.accessor.is_none()
+                            && self.text(&method.name) == name
+                    });
+                if is_method && name != "constructor" && !name.starts_with('#') {
+                    shadowed.insert(name.to_string());
+                }
+            }
+        }
+        shadowed
     }
 
     /// Whether `name` on an instance of `class` is a method the program

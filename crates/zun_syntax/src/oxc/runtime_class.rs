@@ -79,6 +79,35 @@ pub(super) struct RuntimeSuper {
     init: Option<Name>,
     /// Whether the member is the constructor (so `new.target` is defined).
     in_ctor: bool,
+    /// Whether `class` is a one-element cell holding the home object (see
+    /// [`RuntimeSuper::object_literal`]).
+    in_cell: bool,
+}
+
+impl RuntimeSuper {
+    /// The meaning of `super` in a method of an object literal: its home
+    /// object is the literal itself, so the lookup starts at the literal's
+    /// prototype. The methods are created before the literal exists, so it is
+    /// reached through a cell (as `this` is in a derived constructor, see
+    /// [`this_expr`]): a closure captures the cell and sees the later write.
+    pub(super) fn object_literal(cell: Name) -> Self {
+        Self {
+            class: cell,
+            is_static: true,
+            ctor_this: None,
+            init: None,
+            in_ctor: false,
+            in_cell: true,
+        }
+    }
+}
+
+/// Convert a member function with `home` as the meaning of its `super`.
+pub(super) fn with_member_home<T>(home: RuntimeSuper, convert: impl FnOnce() -> T) -> T {
+    NEXT_RUNTIME_SUPER.with(|next| next.set(Some(home)));
+    let converted = convert();
+    NEXT_RUNTIME_SUPER.with(|next| next.set(None));
+    converted
 }
 
 thread_local! {
@@ -277,41 +306,71 @@ fn this_cell_read(cell: Name, span: Span) -> Expr {
 /// Make every `return` of a derived constructor answer the object `super(...)`
 /// made, unless it returns an object of its own.
 fn return_derived_this(statements: &mut [Stmt], cell: Name, whole: Span) {
+    for_each_return(statements, &mut |value| {
+        let this = this_cell_read(cell, whole);
+        *value = Some(match value.take() {
+            None => helper_call("__zunDerivedThis", vec![this], whole),
+            Some(value) => {
+                let cell = Expr::Ident(cell);
+                helper_call("__zunDerivedReturn", vec![value, cell], whole)
+            }
+        });
+    });
+}
+
+/// ECMAScript `[[Construct]]` for the `return value` statements of a static
+/// class's constructor: an object replaces the instance. In a base class any
+/// other value is ignored; in a derived one `undefined` is, and the rest is a
+/// TypeError. Every other value the constructor can then answer is
+/// `undefined`, which keeps the instance.
+pub(super) fn return_constructed(statements: &mut [Stmt], derived: bool, whole: Span) {
+    for_each_return(statements, &mut |value| {
+        *value = value.take().map(|value| {
+            if derived {
+                let this = Expr::ArrayLiteral {
+                    elements: vec![crate::ast::ArrayElement::Expr(Expr::Ident(
+                        crate::ast::synthetic_ident("this"),
+                    ))],
+                    span: whole,
+                };
+                helper_call("__zunDerivedReturn", vec![value, this], whole)
+            } else {
+                helper_call("__zunBaseReturn", vec![value], whole)
+            }
+        });
+    });
+}
+
+/// Visit every `return` of a function body, not of the functions inside it.
+fn for_each_return(statements: &mut [Stmt], visit: &mut dyn FnMut(&mut Option<Expr>)) {
     for statement in statements {
         let block = match statement {
             Stmt::Return { value, .. } => {
-                let this = this_cell_read(cell, whole);
-                *value = Some(match value.take() {
-                    None => helper_call("__zunDerivedThis", vec![this], whole),
-                    Some(value) => {
-                        let cell = Expr::Ident(cell);
-                        helper_call("__zunDerivedReturn", vec![value, cell], whole)
-                    }
-                });
+                visit(value);
                 continue;
             }
             Stmt::If { then_block, else_block, .. } => {
                 if let Some(block) = else_block {
-                    return_derived_this(&mut block.statements, cell, whole);
+                    for_each_return(&mut block.statements, visit);
                 }
                 then_block
             }
             Stmt::Switch { cases, .. } => {
                 for case in cases {
-                    return_derived_this(&mut case.body.statements, cell, whole);
+                    for_each_return(&mut case.body.statements, visit);
                 }
                 continue;
             }
             Stmt::Labeled { statement, .. } => {
-                return_derived_this(std::slice::from_mut(statement.as_mut()), cell, whole);
+                for_each_return(std::slice::from_mut(statement.as_mut()), visit);
                 continue;
             }
             Stmt::Try { body, catches, finally, .. } => {
                 for catch in catches {
-                    return_derived_this(&mut catch.body.statements, cell, whole);
+                    for_each_return(&mut catch.body.statements, visit);
                 }
                 if let Some(block) = finally {
-                    return_derived_this(&mut block.statements, cell, whole);
+                    for_each_return(&mut block.statements, visit);
                 }
                 body
             }
@@ -322,7 +381,7 @@ fn return_derived_this(statements: &mut [Stmt], cell: Name, whole: Span) {
             | Stmt::ForIn { body, .. } => body,
             _ => continue,
         };
-        return_derived_this(&mut block.statements, cell, whole);
+        for_each_return(&mut block.statements, visit);
     }
 }
 
@@ -374,7 +433,9 @@ pub(super) fn predeclared_class_binding(name: Name, span: Span) -> Stmt {
 /// The home object of the member being converted: the base's prototype for
 /// an instance member, the base constructor for a static one.
 fn home_object(home: RuntimeSuper, span: Span) -> Expr {
-    let subject = if home.is_static {
+    let subject = if home.in_cell {
+        this_cell_read(home.class, span)
+    } else if home.is_static {
         Expr::Ident(home.class)
     } else {
         Expr::Field {
@@ -957,6 +1018,7 @@ fn convert_members(
         ctor_this: None,
         init: None,
         in_ctor: false,
+        in_cell: false,
     };
     let static_home = RuntimeSuper {
         is_static: true,

@@ -74,6 +74,9 @@ pub(super) fn convert_class_expression(
     class_expression: &oxc_ast::ast::Class<'_>,
 ) -> Result<Expr, String> {
     let hint = CLASS_NAME_HINT.with(|cell| cell.borrow_mut().take());
+    let key_name = CLASS_KEY_NAME
+        .with(|cell| cell.borrow_mut().take())
+        .unwrap_or_default();
     // A class that is a value at run time -- its base is one, or it is
     // produced per call of the enclosing function -- is not hoisted: it is
     // lowered in place to the closure form (see `runtime_class`).
@@ -97,7 +100,7 @@ pub(super) fn convert_class_expression(
                 .get(binding.start as usize..binding.end as usize)
                 .unwrap_or_default()
                 .to_string(),
-            (None, None) => String::new(),
+            (None, None) => key_name,
         };
         return super::super::runtime_class::convert_runtime_class(source, class_expression, &name);
     }
@@ -110,9 +113,11 @@ pub(super) fn convert_class_expression(
         (_, Some(id)) => Span::new(id.span.start, id.span.end),
         (Some(binding), None) => binding,
         // An anonymous class nobody binds is keyed by its source offset so
-        // that two of them never collide; the key has an empty display name
-        // (the part before `#`), as `(class {}).name` is `""`.
-        (None, None) => crate::ast::synthetic_ident(&format!("#{}", class_expression.span.start)).span,
+        // that two of them never collide; the display name is the part before
+        // `#`: the property key that holds it, or `""` as for `(class {})`.
+        (None, None) => {
+            crate::ast::synthetic_ident(&format!("{key_name}#{}", class_expression.span.start)).span
+        }
     };
     if let Some(id) = class_expression.id.as_ref() {
         IMMUTABLE_SELF_NAMES.with(|names| names.borrow_mut().push(id.name.to_string()));

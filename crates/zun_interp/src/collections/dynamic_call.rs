@@ -1484,7 +1484,20 @@ impl<'a> Interp<'a> {
                         heap.is_dynamic_object(namespace) && !heap.is_instance_bag(namespace)
                     })
                 {
-                    if let Some(replacement) = self.replaced_method(namespace, &member) {
+                    // A declared field is an own property: it shadows the
+                    // method of the same name, whatever it holds.
+                    let shadows = self.instance_method_rid(namespace, &member).is_some()
+                        && self
+                            .instance_field_map(namespace.typedef_rid())
+                            .is_some_and(|fields| fields.contains_key(&*member));
+                    let replacement = match shadows {
+                        true => self.instance_member_get(namespace, &member)?,
+                        false => None,
+                    };
+                    // A deleted field uncovers the method again.
+                    let replacement =
+                        replacement.or_else(|| self.replaced_method(namespace, &member));
+                    if let Some(replacement) = replacement {
                         let Some(handle) = super::callback_handle(&replacement) else {
                             if let Some(result) = self.inherited_object_method(args) {
                                 return result;

@@ -250,11 +250,11 @@ impl Checker<'_> {
             }
             return result;
         }
-        let field_tys: Vec<Ty> = self
+        let (field_tys, static_slots): (Vec<Ty>, Vec<bool>) = self
             .full_fields(class_idx)
             .into_iter()
-            .map(|(_, ty, _, _)| ty)
-            .collect();
+            .map(|(_, ty, is_static, _)| (ty, is_static))
+            .unzip();
         let mut args: Vec<hir::Expr> = args.iter().map(|a| self.check_expr(cx, a)).collect();
         let initializers = self.full_initializers(class_idx);
         if args.len() < field_tys.len() {
@@ -263,6 +263,11 @@ impl Checker<'_> {
                 .skip(args.len())
                 .take(field_tys.len() - args.len())
             {
+                // A static initializer ran at class definition, not here.
+                if static_slots[args.len()] {
+                    args.push(Self::unset_slot_value(field_tys[args.len()], span));
+                    continue;
+                }
                 let Some(initializer) = initializer else {
                     break;
                 };

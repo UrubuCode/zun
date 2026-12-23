@@ -492,6 +492,48 @@ default_count: 0,
         default_args::run_all_before(extra, call)
     }
 
+    /// What a slot of an instance holds when no initializer runs for it: the
+    /// typed zero, or `undefined` for an `any` slot.
+    pub(in crate::check) fn unset_slot_value(field_ty: Ty, span: Span) -> hir::Expr {
+        match field_ty {
+            Ty::Int(_) | Ty::Float(_) => hir::Expr {
+                kind: hir::ExprKind::Number(0.0),
+                ty: Ty::F64,
+                span,
+            },
+            Ty::Boolean => hir::Expr {
+                kind: hir::ExprKind::Boolean(false),
+                ty: Ty::Boolean,
+                span,
+            },
+            Ty::String => hir::Expr {
+                kind: hir::ExprKind::String(String::new()),
+                ty: Ty::String,
+                span,
+            },
+            // `undefined`: a missing key on an empty dynamic object.
+            Ty::Any => hir::Expr {
+                kind: hir::ExprKind::DynamicGet {
+                    object: Box::new(hir::Expr {
+                        kind: hir::ExprKind::DynamicObjectLiteral {
+                            entries: Vec::new(),
+                        },
+                        ty: Ty::DynamicObject,
+                        span,
+                    }),
+                    name: "undefined".to_string(),
+                },
+                ty: Ty::Any,
+                span,
+            },
+            other => hir::Expr {
+                kind: hir::ExprKind::Null,
+                ty: other,
+                span,
+            },
+        }
+    }
+
     /// Lower `new C(args)` for a class that declares `constructor(...)`.
     /// Fields are allocated at their default initializer (or the typed zero);
     /// the constructor then runs with `this` = the instance. Arguments are
@@ -509,65 +551,32 @@ default_count: 0,
         let fields = self.full_fields(class_idx);
         let initializers = self.full_initializers(class_idx);
         let mut defaults: Vec<hir::Expr> = Vec::with_capacity(fields.len());
-        for (slot, (_, field_ty, _, _)) in fields.iter().enumerate() {
+        for (slot, (_, field_ty, is_static, _)) in fields.iter().enumerate() {
             let field_ty = *field_ty;
             // A typed field declared without an initializer (`id: number;`) carries the
-            // implicit `void 0`; it takes the type's zero value instead.
+            // implicit `void 0`; it takes the type's zero value instead. A static
+            // slot lives in the class, not the instance: its initializer (and the
+            // synthetic one of a `static {}` block) ran at class definition.
             let initializer = initializers
                 .get(slot)
                 .and_then(|init| init.as_ref())
                 .filter(|init| {
-                    field_ty == Ty::Any
-                        || !matches!(
-                            init.as_ref(),
-                            ast::Expr::Unary {
-                                op: ast::UnaryOp::Void,
-                                ..
-                            }
-                        )
+                    !*is_static
+                        && (field_ty == Ty::Any
+                            || !matches!(
+                                init.as_ref(),
+                                ast::Expr::Unary {
+                                    op: ast::UnaryOp::Void,
+                                    ..
+                                }
+                            ))
                 });
             let mut value = match initializer {
                 Some(init) => {
                     let init = init.clone();
                     self.check_expr(cx, &init)
                 }
-                None => match field_ty {
-                    Ty::Int(_) | Ty::Float(_) => hir::Expr {
-                        kind: hir::ExprKind::Number(0.0),
-                        ty: Ty::F64,
-                        span,
-                    },
-                    Ty::Boolean => hir::Expr {
-                        kind: hir::ExprKind::Boolean(false),
-                        ty: Ty::Boolean,
-                        span,
-                    },
-                    Ty::String => hir::Expr {
-                        kind: hir::ExprKind::String(String::new()),
-                        ty: Ty::String,
-                        span,
-                    },
-                    // `undefined`: a missing key on an empty dynamic object.
-                    Ty::Any => hir::Expr {
-                        kind: hir::ExprKind::DynamicGet {
-                            object: Box::new(hir::Expr {
-                                kind: hir::ExprKind::DynamicObjectLiteral {
-                                    entries: Vec::new(),
-                                },
-                                ty: Ty::DynamicObject,
-                                span,
-                            }),
-                            name: "undefined".to_string(),
-                        },
-                        ty: Ty::Any,
-                        span,
-                    },
-                    other => hir::Expr {
-                        kind: hir::ExprKind::Null,
-                        ty: other,
-                        span,
-                    },
-                },
+                None => Self::unset_slot_value(field_ty, span),
             };
             coerce_numeric_literal(&mut value, field_ty);
             defaults.push(value);
