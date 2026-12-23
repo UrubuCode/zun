@@ -1431,6 +1431,11 @@ impl<'a> Interp<'a> {
                     }) {
                         // A `constructor` record stands for its class value.
                         "function"
+                    } else if crate::Interp::is_function_prototype(obj) {
+                        // §20.2.3: `Function.prototype` is itself a built-in
+                        // function object, even though zun keeps it an ordinary
+                        // object so the chain can compare it by address.
+                        "function"
                     } else {
                         "object"
                     }

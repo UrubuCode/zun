@@ -1756,10 +1756,37 @@ impl Interp<'_> {
 
     /// The call `args[0][args[1]](...)` when only `Object.prototype` has the
     /// method; `None` when it has none of that name.
+    /// Whether `receiver[member]` is `%Function.prototype%`: the receiver is
+    /// the realm's `Function` constructor and the member is `prototype`.
+    fn member_is_function_prototype(receiver: &Value, member: &str) -> bool {
+        if member != "prototype" {
+            return false;
+        }
+        let Value::Any(any) = receiver else {
+            return false;
+        };
+        let Some(token) = any.as_class_descriptor() else {
+            return false;
+        };
+        zun_gc::with_current_heap_mut(|heap| {
+            let global = heap.global_object();
+            heap.dynamic_get(global, "Function")
+                .and_then(|value| value.as_class_descriptor())
+                == Some(token)
+        })
+    }
+
     pub(super) fn inherited_object_method(&mut self, args: &[Value]) -> Option<Result<Value, RunError>> {
         let Some(Value::Str(name)) = args.get(1) else {
             return None;
         };
+        // §20.2.3: `Function.prototype` is itself a built-in function object.
+        // It accepts any arguments and returns `undefined`, so a call through
+        // it is not the "is not a function" error every caller of this helper
+        // falls back to.
+        if Self::member_is_function_prototype(args.first()?, name) {
+            return Some(Ok(Value::Any(zun_core::Any::void())));
+        }
         let receiver = unbox_arg(args.first()?).ok()?;
         let receiver = zun_gc::with_current_heap(|heap| unbox_function_box(receiver, heap));
         if !self.inherits_object_method(&receiver, name) {

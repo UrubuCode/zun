@@ -452,7 +452,31 @@ impl Interp<'_> {
                 Some(false),
                 Some(false),
             );
+            // §20.2.3: the Function prototype object is itself a built-in
+            // function object -- it accepts any arguments, returns `undefined`,
+            // has no [[Construct]], `length` 0 and `name` "". It stays an
+            // ordinary object here because the whole engine compares it by
+            // address as a prototype-chain link; the three observable
+            // consequences are answered at their own boundaries, and these two
+            // properties are the specified own ones.
+            let empty = zun_core::Any::string(heap.intern_string(""));
+            heap.dynamic_define_data(proto, "length", zun_core::Any::float(0.0), false, false, true);
+            heap.dynamic_define_data(proto, "name", empty, false, false, true);
             proto
+        })
+    }
+
+    /// Whether `obj` is `%Function.prototype%`, without creating it.
+    ///
+    /// Compared by address against the realm global's slot: the singleton
+    /// builder above would allocate it, and this runs on `typeof` and on every
+    /// "is not a function" path.
+    pub(crate) fn is_function_prototype(obj: zun_gc::Obj) -> bool {
+        zun_gc::with_current_heap_mut(|heap| {
+            let global = heap.global_object();
+            heap.dynamic_get(global, "$Function.prototype")
+                .and_then(|a| a.as_object())
+                .is_some_and(|address| address == obj.addr() as usize)
         })
     }
 
@@ -3935,14 +3959,37 @@ impl Interp<'_> {
         let tag = Self::builtin_method_meta(ctor_kind, "name")
             .map(|value| value.display())
             .unwrap_or_default();
+        // Both are built outside the heap closure: each takes the heap itself.
+        let function_prototype = Self::function_prototype_singleton();
+        let shared_prototype = (ctor_kind == BUILTIN_GENFN_CTOR)
+            .then(|| Self::iterator_prototype_object(7));
         zun_gc::with_current_heap_mut(|heap| {
             let global = heap.global_object();
             if let Some(address) = heap.dynamic_get(global, &key).and_then(|any| any.as_object()) {
                 return unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
             }
             let proto = heap.alloc_dynamic();
+            // §27.3.3: `%GeneratorFunction.prototype%` and its siblings have
+            // `%Function.prototype%` as their [[Prototype]]. The doc comment
+            // above has always said so, but nothing linked them, so they sat
+            // directly on `Object.prototype`.
+            heap.dynamic_set_prototype(
+                proto,
+                Some(zun_core::Any::object(
+                    function_prototype.addr() as usize
+                )),
+            );
             let handle = zun_core::FunctionHandle::new_builtin_method(ctor_kind);
             heap.dynamic_set_method(proto, "constructor", handle);
+            // §27.3.3.2 also gives this object a `prototype` of its own (the
+            // shared `%GeneratorPrototype%`), but defining it here shadows the
+            // per-function `prototype` of a generator *method*: a class-owned
+            // method never materialises its own, so the chain lookup would
+            // answer the shared level instead and
+            // `Bag.range.prototype === Object.getPrototypeOf(bag.range())`
+            // stopped holding. It waits for a function value to own its
+            // prototype.
+            let _ = shared_prototype;
             let brand = zun_core::Any::string(heap.intern_string(tag));
             heap.dynamic_define_symbol(
                 proto,

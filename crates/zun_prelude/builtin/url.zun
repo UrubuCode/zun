@@ -7,10 +7,14 @@
 //   setters), toString, toJSON, URL.canParse, URL.parse
 //
 // Simplifications (documented, not defects):
-//   * No IDNA/punycode and no IPv4/IPv6 canonicalization: hosts are
-//     percent-decoded, lower-cased and checked against the forbidden host code
-//     points; bracketed IPv6 literals are only shape-checked.
-//   * No Windows drive-letter quirks for `file:` URLs.
+//   * No IDNA/punycode: domains are percent-decoded, lower-cased and checked
+//     against the forbidden host code points. IPv4 and bracketed IPv6 literals
+//     are parsed and canonicalized as the URL Standard describes.
+//   * Windows drive letters in `file:` URLs are only handled in the path ("C|"
+//     becomes "C:", and ".." does not remove the drive). A relative reference
+//     does not inherit the base's drive letter (the "file state" and "file
+//     slash state" rules), and a drive letter in the host position is not moved
+//     into the path.
 //   * `searchParams` is live: it is linked to the URL through `owner`.
 //
 // Self-contained over the `zun:core` string natives; uses `URLSearchParams`.
@@ -179,24 +183,304 @@ class URL {
         return c == "/" || (special && c == "\\");
     }
 
+    // Value of an ASCII hex digit code unit, or -1.
+    static hexValue(c: number): number {
+        if (c >= 48 && c <= 57) {
+            return c - 48;
+        }
+        if (c >= 65 && c <= 70) {
+            return c - 55;
+        }
+        if (c >= 97 && c <= 102) {
+            return c - 87;
+        }
+        return -1;
+    }
+
+    // "IPv4 number parser": "0x" prefix is hex, another leading "0" is octal,
+    // otherwise decimal. -1 on failure. Values too large for any IPv4 address
+    // are clamped to 2^32 so that they stay out of range.
+    static ipv4Number(part: string): number {
+        if (part.length == 0) {
+            return -1;
+        }
+        let radix = 10;
+        let i = 0;
+        if (part.length >= 2 && part.charCodeAt(0) == 48) {
+            const x = part.charCodeAt(1);
+            if (x == 120 || x == 88) {
+                radix = 16;
+                i = 2;
+            } else {
+                radix = 8;
+                i = 1;
+            }
+        }
+        // A bare "0x" leaves nothing to read and is the number 0.
+        let value = 0;
+        while (i < part.length) {
+            const digit = URL.hexValue(part.charCodeAt(i));
+            if (digit < 0 || digit >= radix) {
+                return -1;
+            }
+            value = value * radix + digit;
+            if (value > 4294967296) {
+                value = 4294967296;
+            }
+            i++;
+        }
+        return value;
+    }
+
+    // "Ends in a number checker": decides whether a domain is read as IPv4.
+    static endsInNumber(host: string): boolean {
+        const parts = host.split(".");
+        let count = parts.length;
+        if (parts[count - 1] == "") {
+            if (count == 1) {
+                return false;
+            }
+            count--;
+        }
+        const last: string = parts[count - 1];
+        let digits = last.length > 0;
+        for (let i = 0; i < last.length; i++) {
+            const c = last.charCodeAt(i);
+            if (c < 48 || c > 57) {
+                digits = false;
+                break;
+            }
+        }
+        return digits || URL.ipv4Number(last) >= 0;
+    }
+
+    // "IPv4 parser" followed by the "IPv4 serializer"; null on failure.
+    static parseIpv4(host: string): any {
+        const parts = host.split(".");
+        let count = parts.length;
+        if (count > 1 && parts[count - 1] == "") {
+            count--;
+        }
+        if (count > 4) {
+            return null;
+        }
+        const numbers: number[] = [];
+        for (let i = 0; i < count; i++) {
+            const n = URL.ipv4Number(parts[i]);
+            if (n < 0) {
+                return null;
+            }
+            numbers.push(n);
+        }
+        for (let i = 0; i < count - 1; i++) {
+            if (numbers[i] > 255) {
+                return null;
+            }
+        }
+        // The last number fills all the remaining octets: below 256^(5-count).
+        let limit = 1;
+        for (let i = 0; i < 5 - count; i++) {
+            limit = limit * 256;
+        }
+        let address = numbers[count - 1];
+        if (address >= limit) {
+            return null;
+        }
+        let scale = 16777216;
+        for (let i = 0; i < count - 1; i++) {
+            address += numbers[i] * scale;
+            scale = scale / 256;
+        }
+        let out = "";
+        let divisor = 16777216;
+        for (let i = 0; i < 4; i++) {
+            if (i > 0) {
+                out += ".";
+            }
+            out += String(Math.floor(address / divisor) % 256);
+            divisor = divisor / 256;
+        }
+        return out;
+    }
+
+    // "IPv6 parser" over the text between the brackets: eight 16-bit pieces, or
+    // null on failure.
+    static parseIpv6(input: string): any {
+        const address: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
+        const len = input.length;
+        let pieceIndex = 0;
+        let compress = -1;
+        let p = 0;
+        // A leading ":" is only valid as part of "::".
+        if (p < len && input.charCodeAt(p) == 58) {
+            if (p + 1 >= len || input.charCodeAt(p + 1) != 58) {
+                return null;
+            }
+            p += 2;
+            pieceIndex++;
+            compress = pieceIndex;
+        }
+        while (p < len) {
+            if (pieceIndex == 8) {
+                return null;
+            }
+            // Second ":" of a "::": compression is allowed once.
+            if (input.charCodeAt(p) == 58) {
+                if (compress >= 0) {
+                    return null;
+                }
+                p++;
+                pieceIndex++;
+                compress = pieceIndex;
+                continue;
+            }
+            // Up to four hex digits.
+            let value = 0;
+            let length = 0;
+            while (length < 4 && p < len && URL.hexValue(input.charCodeAt(p)) >= 0) {
+                value = value * 16 + URL.hexValue(input.charCodeAt(p));
+                p++;
+                length++;
+            }
+            if (p < len && input.charCodeAt(p) == 46) {
+                // Embedded IPv4: re-read the digits as decimal; it fills the
+                // next two pieces and must end the address.
+                if (length == 0 || pieceIndex > 6) {
+                    return null;
+                }
+                p -= length;
+                let seen = 0;
+                while (p < len) {
+                    let octet = -1;
+                    if (seen > 0) {
+                        if (input.charCodeAt(p) != 46 || seen >= 4) {
+                            return null;
+                        }
+                        p++;
+                    }
+                    if (p >= len || input.charCodeAt(p) < 48 || input.charCodeAt(p) > 57) {
+                        return null;
+                    }
+                    while (p < len && input.charCodeAt(p) >= 48 && input.charCodeAt(p) <= 57) {
+                        const digit = input.charCodeAt(p) - 48;
+                        if (octet < 0) {
+                            octet = digit;
+                        } else if (octet == 0) {
+                            return null;
+                        } else {
+                            octet = octet * 10 + digit;
+                        }
+                        if (octet > 255) {
+                            return null;
+                        }
+                        p++;
+                    }
+                    address[pieceIndex] = address[pieceIndex] * 256 + octet;
+                    seen++;
+                    if (seen == 2 || seen == 4) {
+                        pieceIndex++;
+                    }
+                }
+                if (seen != 4) {
+                    return null;
+                }
+                break;
+            }
+            // A piece ends at ":" (not a trailing one) or at the end of input.
+            if (p < len) {
+                if (input.charCodeAt(p) != 58) {
+                    return null;
+                }
+                p++;
+                if (p >= len) {
+                    return null;
+                }
+            }
+            address[pieceIndex] = value;
+            pieceIndex++;
+        }
+        if (compress >= 0) {
+            // Move the pieces that followed "::" to the end.
+            let swaps = pieceIndex - compress;
+            pieceIndex = 7;
+            while (pieceIndex != 0 && swaps > 0) {
+                const other = compress + swaps - 1;
+                const held = address[other];
+                address[other] = address[pieceIndex];
+                address[pieceIndex] = held;
+                pieceIndex--;
+                swaps--;
+            }
+        } else if (pieceIndex != 8) {
+            return null;
+        }
+        return address;
+    }
+
+    // Lower-case hex of a 16-bit piece, without leading zeros.
+    static hexPiece(value: number): string {
+        const digits = "0123456789abcdef";
+        let out = digits.charAt(value % 16);
+        let rest = Math.floor(value / 16);
+        while (rest > 0) {
+            out = digits.charAt(rest % 16) + out;
+            rest = Math.floor(rest / 16);
+        }
+        return out;
+    }
+
+    // "IPv6 serializer": the first longest run of two or more zero pieces is
+    // written as "::".
+    static serializeIpv6(pieces: any): string {
+        let compress = -1;
+        let longest = 1;
+        let runStart = -1;
+        for (let i = 0; i < 8; i++) {
+            if (pieces[i] == 0) {
+                if (runStart < 0) {
+                    runStart = i;
+                }
+                if (i - runStart + 1 > longest) {
+                    longest = i - runStart + 1;
+                    compress = runStart;
+                }
+            } else {
+                runStart = -1;
+            }
+        }
+        let out = "";
+        let skipping = false;
+        for (let i = 0; i < 8; i++) {
+            if (skipping) {
+                if (pieces[i] == 0) {
+                    continue;
+                }
+                skipping = false;
+            }
+            if (i == compress) {
+                out += i == 0 ? "::" : ":";
+                skipping = true;
+                continue;
+            }
+            out += URL.hexPiece(pieces[i]);
+            if (i != 7) {
+                out += ":";
+            }
+        }
+        return out;
+    }
+
     // Parses a host; null when it is invalid.
     static parseHost(raw: string, special: boolean): any {
         if (raw.charAt(0) == "[") {
             if (raw.charAt(raw.length - 1) != "]") {
                 return null;
             }
-            const inner = raw.substring(1, raw.length - 1);
-            if (inner.indexOf(":") < 0) {
+            const pieces: any = URL.parseIpv6(raw.substring(1, raw.length - 1));
+            if (pieces === null) {
                 return null;
             }
-            for (let i = 0; i < inner.length; i++) {
-                const c = inner.charCodeAt(i);
-                const ok = (c >= 48 && c <= 58) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c == 46;
-                if (!ok) {
-                    return null;
-                }
-            }
-            return raw.toLowerCase();
+            return "[" + URL.serializeIpv6(pieces) + "]";
         }
         const forbidden = " #/:<>?@[\\]^|";
         if (!special) {
@@ -224,12 +508,28 @@ class URL {
                 return null;
             }
         }
+        // A domain whose last label is a number is an IPv4 address.
+        if (URL.endsInNumber(decoded)) {
+            return URL.parseIpv4(decoded);
+        }
         return decoded;
+    }
+
+    // "Windows drive letter": an ASCII alpha then ":" (or "|" unless a
+    // normalized drive letter is required).
+    static isDriveLetter(s: string, normalized: boolean): boolean {
+        if (s.length != 2) {
+            return false;
+        }
+        const c = s.charCodeAt(0);
+        const alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        const mark = s.charCodeAt(1);
+        return alpha && (mark == 58 || (!normalized && mark == 124));
     }
 
     // Normalises a path. `raw` starts with "/" (absolute) or is a relative path
     // merged onto `stack` (the base path's directory segments).
-    static buildPath(raw: string, special: boolean, stack: any): string {
+    static buildPath(raw: string, special: boolean, stack: any, isFile: boolean): string {
         let text = raw;
         if (special) {
             text = URL.fwd(text);
@@ -245,7 +545,9 @@ class URL {
             const dot2 = lower == ".." || lower == ".%2e" || lower == "%2e." || lower == "%2e%2e";
             const dot1 = lower == "." || lower == "%2e";
             if (dot2) {
-                if (stack.length > 0) {
+                // "Shorten a url's path" keeps a file URL's drive letter.
+                const drive = isFile && stack.length == 1 && URL.isDriveLetter(stack[0], true);
+                if (stack.length > 0 && !drive) {
                     stack.pop();
                 }
                 if (last) {
@@ -256,7 +558,12 @@ class URL {
                     stack.push("");
                 }
             } else {
-                stack.push(URL.pct(p, URL.pathSet()));
+                // Path state: a leading drive letter is normalized to "X:".
+                let segment: string = p;
+                if (isFile && stack.length == 0 && URL.isDriveLetter(p, false)) {
+                    segment = p.charAt(0) + ":";
+                }
+                stack.push(URL.pct(segment, URL.pathSet()));
             }
         }
         return "/" + stack.join("/");
@@ -390,7 +697,7 @@ class URL {
                         this.hostText = String(host) == "localhost" ? "" : String(host);
                     }
                 }
-                this.path = pathText.length == 0 ? "/" : URL.buildPath(pathText.charAt(0) == "/" ? pathText : "/" + pathText, true, []);
+                this.path = pathText.length == 0 ? "/" : URL.buildPath(pathText.charAt(0) == "/" ? pathText : "/" + pathText, true, [], true);
             } else if (special) {
                 let i = 0;
                 while (i < rest.length && URL.isSlash(rest.charAt(i), true)) {
@@ -404,7 +711,7 @@ class URL {
                     return false;
                 }
                 const pathText = rest.substring(j);
-                this.path = pathText.length == 0 ? "/" : URL.buildPath(pathText, true, []);
+                this.path = pathText.length == 0 ? "/" : URL.buildPath(pathText, true, [], this.scheme == "file");
             } else if (rest.substring(0, 2) == "//") {
                 const slash = rest.indexOf("/", 2);
                 const authority = slash < 0 ? rest.substring(2) : rest.substring(2, slash);
@@ -412,9 +719,9 @@ class URL {
                     return false;
                 }
                 const pathText = slash < 0 ? "" : rest.substring(slash);
-                this.path = pathText.length == 0 ? "" : URL.buildPath(pathText, false, []);
+                this.path = pathText.length == 0 ? "" : URL.buildPath(pathText, false, [], this.scheme == "file");
             } else if (rest.charAt(0) == "/") {
-                this.path = URL.buildPath(rest, false, []);
+                this.path = URL.buildPath(rest, false, [], this.scheme == "file");
             } else {
                 this.opaque = true;
                 this.path = URL.pct(rest, "");
@@ -470,10 +777,10 @@ class URL {
                 return false;
             }
             const pathText = rest.substring(j);
-            this.path = pathText.length == 0 ? (special ? "/" : "") : URL.buildPath(pathText, special, []);
+            this.path = pathText.length == 0 ? (special ? "/" : "") : URL.buildPath(pathText, special, [], this.scheme == "file");
             this.query = qry;
         } else if (URL.isSlash(c0, special)) {
-            this.path = URL.buildPath(rest, special, []);
+            this.path = URL.buildPath(rest, special, [], this.scheme == "file");
             this.query = qry;
         } else if (rest.length == 0) {
             this.path = base.path;
@@ -483,7 +790,7 @@ class URL {
             if (baseSegs.length > 0) {
                 baseSegs.pop();
             }
-            this.path = URL.buildPath(rest, special, baseSegs);
+            this.path = URL.buildPath(rest, special, baseSegs, this.scheme == "file");
             this.query = qry;
         }
         this.fragment = frag;
@@ -731,7 +1038,7 @@ class URL {
         if (text.charAt(0) != "/") {
             text = "/" + text;
         }
-        this.path = URL.buildPath(text, special, []);
+        this.path = URL.buildPath(text, special, [], this.scheme == "file");
     }
 
     get search(): string {
