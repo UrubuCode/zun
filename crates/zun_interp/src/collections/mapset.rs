@@ -6,6 +6,24 @@
 use super::*;
 
 impl<'a> Interp<'a> {
+    /// Build a `Map` / `Set` with a prelude `for...of` helper, for the
+    /// constructions the natives below cannot express: they call back into the
+    /// program and have to close the source on an abrupt completion.
+    fn collection_from_helper(
+        &mut self,
+        helper: &str,
+        source: zun_gc::Obj,
+    ) -> Result<Value, RunError> {
+        let rid = self.free_function_rid(helper).ok_or_else(|| {
+            RunError::Native("TypeError: value is not iterable".to_string())
+        })?;
+        let source = Value::Any(zun_core::Any::object(source.addr() as usize));
+        // `call` roots its arguments for the duration of the call.
+        let built = self.call(rid, vec![source], None)?;
+        let built = object(&built).ok_or(RunError::BadToken)?;
+        Ok(Value::Any(zun_core::Any::object(built.addr() as usize)))
+    }
+
     #[inline]
     pub(super) fn col_mapset(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
@@ -15,8 +33,8 @@ impl<'a> Interp<'a> {
             }
             "mapFrom" => {
                 // `new Map(iterable)` where the iterable is an ARRAY of
-                // `[key, value]` pairs. Arbitrary iterator-protocol objects are
-                // deferred; only the array form is accepted here.
+                // `[key, value]` pairs. An entry that is not an array sends the
+                // whole construction to the prelude helper.
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let target = zun_gc::with_current_heap_mut(|heap| heap.alloc_map());
@@ -33,13 +51,14 @@ impl<'a> Interp<'a> {
                     let pair = entry
                         .as_object()
                         .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
-                        .ok_or_else(|| {
-                            RunError::Native(
-                                "TypeError: Iterator value is not an entry object".into(),
-                            )
-                        })?;
+                        .filter(|pair| {
+                            zun_gc::with_current_heap(|heap| heap.array_len(*pair)).is_some()
+                        });
+                    let Some(pair) = pair else {
+                        return self.collection_from_helper("__zunMapFrom", source.get());
+                    };
                     let key = zun_gc::with_current_heap(|heap| heap.array_get(pair, 0))
-                        .ok_or(RunError::BadToken)?;
+                        .unwrap_or_else(zun_core::Any::void);
                     let value = zun_gc::with_current_heap(|heap| heap.array_get(pair, 1))
                         .unwrap_or_else(zun_core::Any::void);
                     zun_gc::with_current_heap_mut(|heap| heap.map_insert(target.get(), key, value));
@@ -354,6 +373,13 @@ impl<'a> Interp<'a> {
                 // only the array form is accepted here.
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                // §24.2.1.1 would read `Set.prototype.add` here and use it as
+                // the adder. Not done: a patched `add` is invisible to the
+                // engine in the first place -- `installed_builtin_method`
+                // reports none even at a typed `s.add(1)` call site, while the
+                // same mechanism does see a patched `get` or `has`. Routing
+                // this path through the prelude helper would therefore be dead
+                // code. The gap is `add` itself and belongs with it.
                 let target = zun_gc::with_current_heap_mut(|heap| heap.alloc_set());
                 let length = zun_gc::with_current_heap(|heap| heap.array_len(source))
                     .ok_or(RunError::BadToken)?;
@@ -381,6 +407,7 @@ impl<'a> Interp<'a> {
                     let empty = zun_gc::with_current_heap_mut(|heap| heap.alloc_set());
                     return Ok(Value::Any(zun_core::Any::object(empty.addr() as usize)));
                 }
+                // No replaced-adder branch here either; see `setFrom`.
                 let target = zun_gc::with_current_heap_mut(|heap| heap.alloc_set());
                 // String: intern each code point and add it. Interned strings
                 // are referenced by a stable id, so no rooting dance is needed.
@@ -530,19 +557,8 @@ impl<'a> Interp<'a> {
                         })
                         .collect::<Result<_, _>>()?
                 } else {
-                    // An arbitrary user `[Symbol.iterator]` iterable yielding
-                    // `[key, value]` pair arrays: drive the protocol.
-                    let target = self.drive_iterable(source, target, |heap, map, value| {
-                        if let Some(pair) = value
-                            .as_object()
-                            .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
-                        {
-                            let key = heap.array_get(pair, 0).unwrap_or_else(zun_core::Any::void);
-                            let val = heap.array_get(pair, 1).unwrap_or_else(zun_core::Any::void);
-                            heap.map_insert(map, key, val);
-                        }
-                    })?;
-                    return Ok(Value::Any(zun_core::Any::object(target.addr() as usize)));
+                    // An arbitrary user `[Symbol.iterator]` iterable.
+                    return self.collection_from_helper("__zunMapFrom", source);
                 };
                 let length = elements.len();
                 let staged = zun_gc::with_current_heap_mut(|heap| {
@@ -553,7 +569,8 @@ impl<'a> Interp<'a> {
                     staged
                 });
                 // Keep-alive: `map_insert` can grow the table (allocating) while the staged array
-                // is still read.
+                // is still read. The source is needed again by the helper.
+                zun_gc::root!(source = source);
                 zun_gc::root!(staged = staged);
                 zun_gc::root!(target = target);
                 for index in 0..length {
@@ -563,13 +580,14 @@ impl<'a> Interp<'a> {
                     let pair = entry
                         .as_object()
                         .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
-                        .ok_or_else(|| {
-                            RunError::Native(
-                                "TypeError: Iterator value is not an entry object".into(),
-                            )
-                        })?;
+                        .filter(|pair| {
+                            zun_gc::with_current_heap(|heap| heap.array_len(*pair)).is_some()
+                        });
+                    let Some(pair) = pair else {
+                        return self.collection_from_helper("__zunMapFrom", source.get());
+                    };
                     let key = zun_gc::with_current_heap(|heap| heap.array_get(pair, 0))
-                        .ok_or(RunError::BadToken)?;
+                        .unwrap_or_else(zun_core::Any::void);
                     let value = zun_gc::with_current_heap(|heap| heap.array_get(pair, 1))
                         .unwrap_or_else(zun_core::Any::void);
                     zun_gc::with_current_heap_mut(|heap| heap.map_insert(target.get(), key, value));

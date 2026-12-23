@@ -77,8 +77,17 @@ class __BuiltinMap {
 
     constructor(iterable?: any) {
         if (iterable !== undefined && iterable !== null) {
+            // AddEntriesFromIterable: the adder is read once and checked before
+            // the source is iterated; a bad entry closes the source.
+            const adder: any = (this as any).set;
+            if (typeof adder !== "function") {
+                throw new TypeError("Map constructor: 'set' is not a function");
+            }
             for (const entry of iterable) {
-                this.set(entry[0], entry[1]);
+                if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) {
+                    throw new TypeError("Iterator value is not an entry object");
+                }
+                adder.call(this, entry[0], entry[1]);
             }
         }
     }
@@ -139,8 +148,12 @@ class __BuiltinSet {
 
     constructor(iterable?: any) {
         if (iterable !== undefined && iterable !== null) {
+            const adder: any = (this as any).add;
+            if (typeof adder !== "function") {
+                throw new TypeError("Set constructor: 'add' is not a function");
+            }
             for (const value of iterable) {
-                this.add(value);
+                adder.call(this, value);
             }
         }
     }
@@ -296,6 +309,30 @@ function __zunWeakMapFrom(items: any): WeakMap<any, any> {
         map.set(entry[0], entry[1]);
     }
     return map;
+}
+
+// `new Map(iterable)` for a source the natives cannot read directly (a user
+// iterable, or entries that are not arrays): each entry is read through ordinary
+// property access, and `for...of` closes the source on an abrupt completion.
+function __zunMapFrom(items: any): Map<any, any> {
+    const map = new Map<any, any>();
+    for (const entry of items) {
+        if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) {
+            throw new TypeError("Iterator value is not an entry object");
+        }
+        map.set(entry[0], entry[1]);
+    }
+    return map;
+}
+
+// `new Set(iterable)` while the program has replaced `Set.prototype.add`: the
+// call by name reaches the replacement.
+function __zunSetFrom(items: any): Set<any> {
+    const set = new Set<any>();
+    for (const value of items) {
+        (set as any).add(value);
+    }
+    return set;
 }
 
 // `Map.groupBy(items, callback)`: group by the callback's key (SameValueZero),

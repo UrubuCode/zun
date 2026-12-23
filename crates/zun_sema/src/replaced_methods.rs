@@ -2,8 +2,8 @@
 //! `S.prototype.connect = fn`, `Object.defineProperty(S.prototype, "m", ...)`).
 //!
 //! A typed call goes through the vtable, which an assignment does not change.
-//! The names of the program's own methods that appear as the target of one are
-//! collected here, and every access to them is then resolved by name at run
+//! The names of the program's own methods (and of the `Map` / `Set` methods its
+//! subclasses inherit) that appear as the target of one are collected here, and every access to them is then resolved by name at run
 //! time. Only the name is compared: telling which object is assigned to needs
 //! the types, and a call resolved by name is never wrong, only slower.
 
@@ -13,11 +13,35 @@ use zun_syntax::ast;
 
 impl Checker<'_> {
     pub(super) fn collect_replaced_methods(&mut self, program: &ast::Program) {
+        // A program class that extends `Map` or `Set` inherits the methods of
+        // the prelude base, so those are replaceable too.
+        let mut bases: HashSet<usize> = HashSet::new();
+        for (index, class) in program.classes.iter().enumerate() {
+            if class.span.start >= self.prelude_start {
+                continue;
+            }
+            let mut walk = self.classes[index].base;
+            // Bounded: a cyclic `extends` chain is diagnosed elsewhere.
+            for _ in 0..program.classes.len() {
+                let Some(current) = walk.map(|base| base as usize) else {
+                    break;
+                };
+                let name = self.text(&program.classes[current].name);
+                if matches!(name, "__BuiltinMap" | "__BuiltinSet") {
+                    bases.insert(current);
+                    break;
+                }
+                walk = self.classes[current].base;
+            }
+        }
         let methods: HashSet<&str> = program
             .classes
             .iter()
-            .filter(|class| class.span.start < self.prelude_start)
-            .flat_map(|class| &class.methods)
+            .enumerate()
+            .filter(|(index, class)| {
+                class.span.start < self.prelude_start || bases.contains(index)
+            })
+            .flat_map(|(_, class)| &class.methods)
             .filter(|method| !method.is_static && method.accessor.is_none())
             .map(|method| self.text(&method.name))
             .filter(|name| *name != "constructor" && !name.starts_with('#'))
