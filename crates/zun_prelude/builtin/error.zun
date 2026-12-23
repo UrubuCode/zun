@@ -141,7 +141,14 @@ class Error {
     toString(): string {
         const name = this.nameUndefined ? "Error" : this.name;
         // Through `any`: a subclass may declare `get message()`.
-        const message = String((this as any).message);
+        //
+        // §20.5.3.4 step 5: an undefined `msg` becomes the empty string, so
+        // `(e as any).message = undefined` gives "Error", not
+        // "Error: undefined". This used to hold by accident -- a dynamic
+        // `undefined` into the typed `message` slot stored "" -- and stopped
+        // holding once such a write began recording the real value.
+        const raw = (this as any).message;
+        const message = raw === undefined ? "" : String(raw);
         if (message == "") {
             return name;
         }

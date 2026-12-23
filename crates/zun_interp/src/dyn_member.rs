@@ -352,7 +352,7 @@ impl Interp<'_> {
         // `constructor`) answers from the value and its prototype chain.
         if name == "constructor" {
             if let Value::Object(obj) = &concrete {
-                if let Some(found) = Self::native_chain_constructor(*obj) {
+                if let Some(found) = self.native_chain_constructor(*obj) {
                     push(stack, Value::Any(found));
                     return Ok(ArmFlow::Continue);
                 }

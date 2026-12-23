@@ -908,7 +908,7 @@ impl<'a> Interp<'a> {
             return self.proxy_dynamic_get(object, name);
         }
         if name == "constructor" {
-            if let Some(found) = Self::native_chain_constructor(object) {
+            if let Some(found) = self.native_chain_constructor(object) {
                 return Ok(Value::Any(found));
             }
             if let Some(found) = self.explicit_constructor(object)? {

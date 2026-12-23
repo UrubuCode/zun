@@ -82,6 +82,20 @@ impl Checker<'_> {
         let ast::Expr::Ident(name) = expr else {
             unreachable!()
         };
+        // §10.2.2: `this` read ahead of `super()` throws a ReferenceError.
+        // The read stays as the (never reached) value, so it keeps its type.
+        if cx.this_dead_zone == Some(self.super_calls) && self.text(name) == "this" {
+            if let Some(throw) = self.this_before_super_error(expr.span()) {
+                return hir::Expr {
+                    ty: read.ty,
+                    span: read.span,
+                    kind: hir::ExprKind::Sequence {
+                        effect: Box::new(throw),
+                        value: Box::new(read),
+                    },
+                };
+            }
+        }
         // A function of sloppy code called with no receiver has the global
         // object for `this`.
         if !self.sloppy_source || cx.this_class.is_some() || self.text(name) != "this" {

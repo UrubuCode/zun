@@ -110,7 +110,7 @@ impl<'a> Interp<'a> {
         let Some(helper) = helper else {
             return Ok(result);
         };
-        if Self::native_chain_constructor(receiver).is_none() {
+        if self.native_chain_constructor(receiver).is_none() {
             return Ok(result);
         }
         let Some(rid) = self.free_function_rid(helper) else {
@@ -189,12 +189,23 @@ impl<'a> Interp<'a> {
     /// prototype: an own data property first (`arr.constructor = ...`), then
     /// the first holder on the chain. `None` for a plain native, which answers
     /// from its built-in class.
-    pub(crate) fn native_chain_constructor(object: zun_gc::Obj) -> Option<zun_core::Any> {
+    pub(crate) fn native_chain_constructor(&self, object: zun_gc::Obj) -> Option<zun_core::Any> {
+        // A *typed* class instance has no explicit prototype link: its class
+        // prototype is reached through `instance_class_prototype`, not through
+        // `dynamic_prototype`. Without this first hop the walk below ended at
+        // once, so `class RegSub extends RegExp` never reported a constructor
+        // and §22.2.6.14 never consulted its `@@species`.
+        // Answering the class descriptor outright for a typed instance was
+        // tried here and reverted: it did NOT make §22.2.6.14 consult
+        // `RegSub[@@species]` (the one line it was aimed at), and it broke
+        // `classes-over-runtime-classes`, `constructor-of-builtin-values`
+        // and `proxies-in-the-prototype-chain`. Measured 296 -> 294 of 304.
+        let start = self.instance_class_prototype(object).unwrap_or(object);
         zun_gc::with_current_heap_mut(|heap| {
             if !is_native_carrier_value(heap, object) {
                 return None;
             }
-            let mut holder = object;
+            let mut holder = start;
             for _ in 0..256 {
                 // A function-valued property (a run-time class's
                 // `prototype.constructor`) lives in the function slot.

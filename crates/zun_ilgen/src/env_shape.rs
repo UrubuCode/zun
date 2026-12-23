@@ -116,9 +116,10 @@ pub(crate) enum CellRep {
 /// `zun_codegen::eligible::field_jit_ok` admits only Num, Bool, Object and
 /// String, so a typed environment alone does not make a closure-creating method
 /// Tier 1 eligible; that is gated elsewhere and is not what this chooses for.
-/// What it chooses for is Tier 0 correctness: `newobj` validates `slot_fit` and
-/// throws on `undefined` into an unboxed slot, where the dictionary stored it
-/// silently.
+/// What it chooses for is correctness in both tiers: an unboxed slot has no
+/// encoding for `undefined` and keeps the kind's own coercion instead (NaN for
+/// a float), which a typed `ldfld` is then committed to, where the dictionary
+/// stored the `undefined` itself.
 fn slot_kind(capture: &hir::Capture) -> Option<u8> {
     // A by-cell slot holds a reference to the cell object, whatever the
     // binding's own type is. `null`/`undefined` is the zero address in a
@@ -139,7 +140,7 @@ fn slot_kind(capture: &hir::Capture) -> Option<u8> {
             // so definite assignment does not constrain it.
             zun_il::JitKind::Object | zun_il::JitKind::Array => kind,
             // Num, Bool and String slots answer `NoRepresentation` for
-            // `null`/`undefined` and `newobj` throws. Only a binding sema
+            // `null`/`undefined` and keep a coercion of it. Only a binding sema
             // proved assigned may have one.
             _ if !capture.may_be_absent => kind,
             _ => FIELD_ANY,

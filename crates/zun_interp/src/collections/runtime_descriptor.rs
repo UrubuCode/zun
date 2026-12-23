@@ -239,8 +239,12 @@ impl<'a> Interp<'a> {
                 }
                 let name = self.module.strings.get(field.name).to_string();
                 let layout = self.types.get_field(field_rid).ok_or(RunError::BadToken)?;
+                // By name: `Object.keys`/`values`/`entries` and `JSON.stringify`
+                // read this, so a foreign `null` in a typed slot is listed as
+                // `null` -- and listed **once**, because the store that put it
+                // there no longer also writes an expando of the same name.
                 let value = zun_gc::with_current_heap(|heap| {
-                    crate::value::load_field(layout.kind, obj, layout.slot, heap)
+                    crate::value::load_field_by_name(layout.kind, obj, layout.slot, heap)
                 });
                 if Self::is_deleted_field(obj, &name, layout.kind, &value) {
                     continue;

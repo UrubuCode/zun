@@ -806,6 +806,48 @@ impl<'a> Interp<'a> {
                                 return Ok(Value::Any(boxed));
                             }
                         }
+                        // §10.1.8.1 step 3: `class C extends proxy` reads an
+                        // inherited static through the proxy's `[[Get]]`. One
+                        // `get` and one call; a chain of proxies is finite.
+                        Some(InheritedStatic::Proxy(proxy)) => {
+                            use crate::collections::proxy::trap::RootedValue;
+                            zun_gc::root!(proxy = proxy);
+                            zun_gc::root!(function = *handle);
+                            let operands: Vec<RootedValue> = args[2..]
+                                .iter()
+                                .map(|arg| RootedValue::new(arg.clone()))
+                                .collect();
+                            let receiver = zun_gc::with_current_heap_mut(|heap| {
+                                Value::Function(function.get()).box_any_cell(heap)
+                            })
+                            .ok_or(RunError::BadToken)?;
+                            let key = crate::property_ops::PropKey::Str(member.to_string());
+                            let found =
+                                self.proxy_get(proxy.get(), &key, Value::Any(receiver))?;
+                            if let Value::Function(method) = unbox_arg(&found)? {
+                                let call_values = operands
+                                    .iter()
+                                    .map(|operand| unbox_arg(&operand.get()))
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                let call_args = self.with_this_value(
+                                    method,
+                                    Value::Function(function.get()),
+                                    call_values,
+                                );
+                                let result = self.invoke_function_value(method, call_args)?;
+                                let boxed =
+                                    zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
+                                        .unwrap_or_else(zun_core::Any::void);
+                                return Ok(Value::Any(boxed));
+                            }
+                            if self.function_prototype_member(&member).is_none() {
+                                let message = format!("{member} is not a function");
+                                return Err(match self.new_error_object("TypeError", &message) {
+                                    Some(object) => RunError::Thrown(Value::Object(object)),
+                                    None => RunError::BadToken,
+                                });
+                            }
+                        }
                         Some(InheritedStatic::Class(class)) => {
                             // §23.1.2: `Array.from` and `Array.of` construct
                             // `this`, which is the inheriting function.

@@ -2557,7 +2557,9 @@ impl Interp<'_> {
         if let Some(count) = declared {
             return f64::from(count);
         }
-        self.class_constructor(rid)
+        // §15.7.14: the implicit constructor of a class that writes none has
+        // `length` 0, so a base's parameters are not looked at.
+        self.declared_constructor(rid)
             .and_then(|mrid| {
                 let method = self.module.tables.method_defs.get((mrid as usize).wrapping_sub(1))?;
                 let body = zun_module::read_body(&self.module.code, method.body_offset).ok()?;
@@ -2574,26 +2576,37 @@ impl Interp<'_> {
         let mut current = Some(rid);
         for _ in 0..256 {
             let r = current?;
+            if let Some(mrid) = self.declared_constructor(r) {
+                return Some(mrid);
+            }
             let def = self
                 .module
                 .tables
                 .type_defs
                 .get((r as usize).wrapping_sub(1))?;
-            for mrid in def.method_start..def.method_end {
-                let method = self
-                    .module
-                    .tables
-                    .method_defs
-                    .get((mrid as usize).wrapping_sub(1))?;
-                if !method.is_static && self.module.strings.get(method.name) == "constructor" {
-                    return Some(mrid);
-                }
-            }
             current = (def.base.table() == Some(zun_metadata::TableKind::TypeDef)
                 && !def.base.is_null())
             .then(|| def.base.rid());
         }
         None
+    }
+
+    /// MethodDef rid of the instance `constructor` class `rid` itself declares.
+    fn declared_constructor(&self, rid: u32) -> Option<u32> {
+        let def = self
+            .module
+            .tables
+            .type_defs
+            .get((rid as usize).wrapping_sub(1))?;
+        (def.method_start..def.method_end).find(|&mrid| {
+            self.module
+                .tables
+                .method_defs
+                .get((mrid as usize).wrapping_sub(1))
+                .is_some_and(|method| {
+                    !method.is_static && self.module.strings.get(method.name) == "constructor"
+                })
+        })
     }
 
     /// `Class.name = value` through a class value: store into the static field

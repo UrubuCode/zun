@@ -376,10 +376,14 @@ pub struct Capture {
     /// caller omitted keeps the `null` sentinel its default prologue tests for
     /// (`zun_interp::metadata`), so `function mk(k: number) { return () => k }`
     /// reached through `(mk as any)()` reads back `undefined` today — which is
-    /// also what node answers. An unboxed `f64` slot cannot hold that: `newobj`
-    /// validates `slot_fit` and *throws* on `undefined`, so typing that slot
-    /// would turn a performance change into a TypeError. Such a capture gets an
-    /// `any` slot instead.
+    /// also what node answers. An unboxed `f64` slot cannot hold that: a store
+    /// it has no representation for writes the kind's own coercion
+    /// (`zun_interp::value::foreign_slot_coercion`, NaN for `undefined`), and a
+    /// capture is read back through a **typed** `ldfld`, which is committed to
+    /// that coercion in both tiers. So typing the slot would turn a performance
+    /// change into `NaN` where node answers `undefined` (and, before the
+    /// coercion existed, into a TypeError). Such a capture gets an `any` slot
+    /// instead.
     ///
     /// The flag is a property of the binding, not of one frame, so an inherited
     /// capture carries the answer of the binding it re-reads and parent and

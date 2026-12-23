@@ -2025,7 +2025,7 @@ impl Interp<'_> {
                         for i in 0..field_count {
                             let kind = self.field_kind_at(field_start + i as u32)?;
                             let value = &stack[base + i];
-                            if value::slot_fit(kind, value, h) != value::SlotFit::Fits {
+                            if value::slot_refuses(kind, value, h) {
                                 return Ok(Some((i as u32, value::unboxed_slot_value(value, h))));
                             }
                         }
@@ -2045,7 +2045,7 @@ impl Interp<'_> {
                         for i in 0..field_count {
                             let kind = self.field_kind_at(field_start + i as u32)?;
                             let stored = value::store_field(kind, obj, i, &stack[base + i], h);
-                            debug_assert!(stored, "every argument fit its slot above");
+                            debug_assert!(stored, "no argument was refused above");
                         }
                         Ok::<_, RunError>(obj)
                     })?;

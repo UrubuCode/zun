@@ -61,6 +61,7 @@ impl Checker<'_> {
             number_arrays: HashSet::new(),
             number_elements: HashSet::new(),
             typed_elements: HashSet::new(),
+            this_dead_zone: None,
         };
         // For a method, slot 0 is the implicit `this`; the declared params
         // follow it. For a free function, the params occupy every slot.
@@ -244,7 +245,52 @@ impl Checker<'_> {
                 span: f.name.span,
             }))]
         } else {
-            let mut body = self.check_block(&mut cx, &f.body);
+            // §10.2.2 [[Construct]]: the `this` of a derived constructor is
+            // uninitialised until `super()` has bound it. Only what source
+            // order alone decides is enforced; see `check_ident`.
+            let derived_constructor = cx.is_constructor
+                && !f.is_static
+                && this_class.is_some_and(|c| self.classes[c as usize].base.is_some());
+            let super_statements: Vec<usize> = f
+                .body
+                .statements
+                .iter()
+                .enumerate()
+                .filter(|(_, statement)| {
+                    matches!(statement, ast::Stmt::Expr(ast::Expr::Call { callee, .. }) if self.text(callee) == "super")
+                })
+                .map(|(at, _)| at)
+                .collect();
+            let super_calls_before = self.super_calls;
+            // With `super(...)` only nested (an arrow, a branch), statements
+            // the adapter adds at the head of the body also use `this`.
+            cx.this_dead_zone = (derived_constructor && !super_statements.is_empty())
+                .then_some(super_calls_before);
+            let mut body = match super_statements.get(1) {
+                // §9.1.1.3.1 BindThisValue: a second `super()` runs the base
+                // constructor again and then throws a ReferenceError.
+                Some(&second) if derived_constructor => {
+                    let span = f.body.span;
+                    let mut block = f.body.clone();
+                    block.statements.insert(
+                        second + 1,
+                        ast::Stmt::Throw {
+                            value: ast::Expr::New {
+                                class: ast::synthetic_ident("ReferenceError"),
+                                args: vec![ast::Expr::String {
+                                    value: "Super constructor may only be called once".to_string(),
+                                    span,
+                                }],
+                                span,
+                            },
+                            span,
+                        },
+                    );
+                    self.check_block(&mut cx, &block)
+                }
+                _ => self.check_block(&mut cx, &f.body),
+            };
+            cx.this_dead_zone = None;
             if let Some((shell, this_slot)) = native_ctor_this {
                 let shell_ty = cx.locals[shell as usize];
                 body.insert(
@@ -261,68 +307,15 @@ impl Checker<'_> {
             }
             self.rewrite_boxed_lets(&mut body, &cx.boxed);
             boxed_locals::box_parameters(&mut body, &cx.boxed, &cx.locals, param_tys.len());
-            // A derived constructor that touches `this` in a top-level
-            // statement before its `super(...)` call throws a ReferenceError.
-            if cx.is_constructor
-                && this_class.is_some_and(|c| self.classes[c as usize].base.is_some())
+            // §10.2.2 [[Construct]]: completing without any `super()` throws
+            // when `this` is read back. The count is of calls the checker
+            // saw, so a synthesized `super(...)` and one in an arrow count.
+            if derived_constructor
+                && self.super_calls == super_calls_before
+                && !matches!(body.last(), Some(hir::Stmt::Return(_) | hir::Stmt::Throw(_)))
             {
-                let mut this_before_super = false;
-                for statement in &f.body.statements {
-                    let ast::Stmt::Expr(expr) = statement else {
-                        continue;
-                    };
-                    let is_super_call = matches!(expr, ast::Expr::Call { callee, .. } if self.text(callee) == "super");
-                    if is_super_call {
-                        break;
-                    }
-                    // `super()` may also run from a nested arrow or a nested
-                    // statement; once one is written ahead of this use, the
-                    // TDZ cannot be decided statically.
-                    let so_far = self
-                        .source
-                        .get(f.body.span.start as usize..expr.span().end as usize)
-                        .unwrap_or("");
-                    if writes_super_call(so_far) {
-                        break;
-                    }
-                    let text = &self.source[expr.span().start as usize..expr.span().end as usize];
-                    if text
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                        .any(|word| word == "this")
-                    {
-                        this_before_super = true;
-                        break;
-                    }
-                }
-                // §10.2.2 [[Construct]] also says a derived constructor that
-                // completes without having run `super()` throws when its
-                // `this` is read back. That was implemented here and reverted:
-                // the test has to be "this body contains no `super()`", and a
-                // *synthesized* constructor -- the one a derived class with
-                // only field initializers gets -- writes no `super()` in the
-                // source even though the implicit constructor is
-                // `constructor(...args) { super(...args) }`, which does call
-                // it. It cost three fixtures
-                // (`field-initializers-through-dynamic-construction`,
-                // `fields-of-promise-regexp-symbol-bigint` and
-                // `class-fields-and-init-order`, all on `class X extends Y {
-                // f = … }`) to gain one line. Deciding it properly needs the
-                // run-time initialised flag, not a scan of the text.
-                if this_before_super {
-                    if let Some(&class_idx) = self.classes_by_name.get("ReferenceError") {
-                        let message = ast::Expr::String {
-                            value: "Must call super constructor in derived class before accessing 'this' or returning from derived constructor".to_string(),
-                            span: f.name.span,
-                        };
-                        let thrown = self.check_error_new(
-                            &mut cx,
-                            class_idx,
-                            "ReferenceError",
-                            std::slice::from_ref(&message),
-                            f.name.span,
-                        );
-                        body.insert(0, hir::Stmt::Throw(thrown));
-                    }
+                if let Some(throw) = self.this_before_super_error(f.name.span) {
+                    body.push(hir::Stmt::Expr(throw));
                 }
             }
             body
@@ -458,13 +451,4 @@ impl Checker<'_> {
             span,
         }
     }
-}
-
-/// Whether `text` writes a `super(...)` call (not a `super.member`).
-fn writes_super_call(text: &str) -> bool {
-    text.match_indices("super").any(|(at, word)| {
-        let before = text[..at].chars().next_back();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
-            && text[at + word.len()..].trim_start().starts_with('(')
-    })
 }

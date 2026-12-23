@@ -348,8 +348,10 @@ impl<'a> Interp<'a> {
             if !Self::object_has_slot(object, layout.slot) {
                 return None;
             }
+            // `name`/`message` by name, as `errors::thrown_text` reads them off
+            // a dynamic object: a foreign `null` is not the text of either.
             match zun_gc::with_current_heap(|heap| {
-                crate::value::load_field(layout.kind, object, layout.slot, heap)
+                crate::value::load_field_by_name(layout.kind, object, layout.slot, heap)
             }) {
                 Value::Str(text) => Some(text.to_string()),
                 _ => None,

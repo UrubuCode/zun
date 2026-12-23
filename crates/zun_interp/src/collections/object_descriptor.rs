@@ -788,6 +788,12 @@ impl<'a> Interp<'a> {
                         _ => Ok(Value::Void),
                     };
                 }
+                // A class record, which is what a `Proxy` holds for a class
+                // target, owns the statics its class declares (§15.7.14). The
+                // class-value paths below only see the bare descriptor.
+                if let Some(found) = self.class_record_own_descriptor(args) {
+                    return Ok(found);
+                }
                 // A property a script defined on a class value lives in its bag.
                 if let Some(token) = args.first().and_then(Self::class_token_of) {
                     let bag = Self::class_expando_bag(token);
@@ -1956,6 +1962,41 @@ impl Interp<'_> {
     /// `class_symbol_methods` also records instance methods and the entries a
     /// subclass inherits, so the method must be static and must not be the
     /// very method the base class answers with.
+    /// The descriptor of the static `args[1]` of the user class whose record is
+    /// `args[0]`, `undefined` when the class declares none. `None` leaves the
+    /// answer to the class-value paths: not a user class record, or a property
+    /// a script stored on the class.
+    fn class_record_own_descriptor(&self, args: &[Value]) -> Option<Value> {
+        let Some(Value::Object(record)) = args.first() else {
+            return None;
+        };
+        let token = zun_gc::with_current_heap(|heap| heap.dynamic_class_descriptor(*record))?
+            .as_class_descriptor()?;
+        let rid = self.user_class_rid(token)?;
+        let bag = Self::class_expando_peek(token);
+        let found = match args.get(1).and_then(crate::property_ops::prop_key)? {
+            crate::property_ops::PropKey::Str(key) => {
+                let stored = bag.is_some_and(|bag| {
+                    zun_gc::with_current_heap(|heap| heap.dynamic_has_own(bag, &key))
+                });
+                if stored {
+                    return None;
+                }
+                self.class_own_descriptor(rid, &key)
+            }
+            crate::property_ops::PropKey::Sym(symbol) => {
+                if bag.is_some_and(|bag| Self::bag_has_own_symbol(bag, symbol))
+                    || !self.class_declares_static_symbol(rid, symbol)
+                {
+                    return None;
+                }
+                let handle = *self.class_symbol_methods.get(&(rid, symbol.get()))?;
+                Some(Self::data_descriptor_object(Value::Function(handle), true, true))
+            }
+        };
+        Some(found.map_or(Value::Void, Value::Object))
+    }
+
     fn class_declares_static_symbol(&self, rid: u32, symbol: zun_core::SymbolId) -> bool {
         let Some(handle) = self.class_symbol_methods.get(&(rid, symbol.get())) else {
             return false;

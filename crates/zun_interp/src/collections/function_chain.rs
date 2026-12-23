@@ -17,6 +17,9 @@ pub(crate) enum InheritedStatic {
     /// On a class the chain reaches (the payload is its class descriptor):
     /// the class's own lookup rules take over from there.
     Class(zun_core::Any),
+    /// On a proxy the chain reaches: its `[[Get]]` answers (§10.1.8.1 step 3),
+    /// with the inheriting function as the receiver.
+    Proxy(zun_gc::Obj),
 }
 
 impl<'a> Interp<'a> {
@@ -50,6 +53,9 @@ impl<'a> Interp<'a> {
                 return Some(InheritedStatic::Class(link));
             }
             let parent = zun_gc::with_current_heap(|heap| Value::unbox_any(link, heap))?;
+            if let Value::Object(object) = parent {
+                return Self::is_proxy(object).then_some(InheritedStatic::Proxy(object));
+            }
             let Value::Function(parent) = parent else {
                 return None;
             };

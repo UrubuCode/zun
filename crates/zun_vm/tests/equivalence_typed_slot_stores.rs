@@ -24,9 +24,15 @@
 //! Slot families this file does **not** touch, because their behaviour is
 //! shipped and belongs to its own change: a float slot coerces through
 //! ToNumber (a string becomes `NaN`), a boolean slot collapses every non-`true`
-//! value to `false`, a string slot coerces through ToString on the dynamic
-//! route, and `null`/`undefined` into an unboxed slot still throws on the typed
-//! route while landing on an expando on the dynamic one.
+//! value to `false`, and a string slot coerces through ToString on the dynamic
+//! route.
+//!
+//! `null`/`undefined` into an unboxed slot was the fourth of those and is since
+//! its own change: the slot takes the kind's own coercion on every route and
+//! the foreign value is recorded beside it, so a by-name read answers `null`
+//! and the typed read answers the coercion. Integer slots were deliberately
+//! left out of it and keep the `TypeError` this file asserts. See
+//! `foreign_typed_slot_record.rs`.
 //!
 //! The last two fixtures carry the cross-tier claim: a hot loop whose store
 //! goes through `stdyn`, which Tier 1 lowers to `zun_jit_dyn_access` and the

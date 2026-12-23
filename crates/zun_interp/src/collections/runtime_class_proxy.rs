@@ -209,9 +209,7 @@ impl<'a> Interp<'a> {
                 .filter(|(i, value)| {
                     !matches!(value, Value::Void) || kinds[*i] == crate::value::FIELD_ANY
                 })
-                .find(|(i, value)| {
-                    crate::value::slot_fit(kinds[*i], value, h) != crate::value::SlotFit::Fits
-                })
+                .find(|(i, value)| crate::value::slot_refuses(kinds[*i], value, h))
                 .map(|(i, value)| (i as u32, crate::value::unboxed_slot_value(value, h)))
         });
         if let Some((index, offered)) = misfit {
@@ -225,7 +223,7 @@ impl<'a> Interp<'a> {
                 // A typed slot without a value stays zeroed.
                 if !matches!(value, Value::Void) || kinds[i] == crate::value::FIELD_ANY {
                     let stored = crate::value::store_field(kinds[i], obj, i, value, h);
-                    debug_assert!(stored, "every value fit its slot above");
+                    debug_assert!(stored, "no value was refused above");
                 }
             }
             obj

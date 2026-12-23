@@ -744,15 +744,40 @@ o.x                          // 1       -- the slot        (node: "text" for bot
 - **OPEN (two answers for one property)** — `define_property_native` writes
   into the object's dynamic property map, so after
   `Object.defineProperty(instance, "<declared field>", …)` a dynamic read
-  answers the descriptor's value and a typed `ldfld` answers the slot. The same
-  split exists for every store `instance_member_set` refuses
-  (`unboxed_field_rejects`: `null`/`undefined` into any unboxed slot, a
-  non-string into a string slot), whose comment already records it as "a layout
-  divergence, recorded, and strictly better than an abort".
-- **OPEN (silently dropped write)** — the refusal path makes
-  `(o as any).f = null` on `class P { f: number = 1 }` leave the slot at `1`:
-  the write is reported as handled by the expando while the typed read still
-  answers the old value. node answers `null`.
+  answers the descriptor's value and a typed `ldfld` answers the slot. This
+  half stays open: `defineProperty` still writes a bag entry beside the slot,
+  so it can still list a declared field twice.
+
+  The other half is **FIXED** (coerced slot plus recorded foreign value, see
+  below): `instance_member_set` no longer answers `Unhandled` for
+  `SlotFit::NoRepresentation`, so `null`/`undefined` into an unboxed slot no
+  longer creates an expando at all, and the non-string-into-a-string-slot case
+  is a `TypeError` rather than a second answer.
+- **FIXED (silently dropped write)** — `(o as any).f = null` on
+  `class P { f: number = 1 }` used to leave the slot at `1` and report the
+  write as handled by an expando. The slot now takes the kind's own coercion
+  (`0`) and the foreign `null` is recorded in the heap's `any_fields` side
+  table beside it, so every **by-name** read — `(o as any).f`, `Object.keys` /
+  `values` / `entries`, `JSON.stringify`, a structured clone, a decorator's
+  `access.get` — answers `null` as node does, through the single helper
+  `zun_interp::value::load_field_by_name`. The **typed** read still answers the
+  coercion: a compiled typed read loads an SSA value of a static kind and there
+  is no general deopt, so making Tier 0 alone consult the record would break
+  interp/JIT equivalence. Integer slots keep their `TypeError`.
+
+  Two consequences of the expando going away, both of which were recorded here
+  as separate defects: a declared field is no longer **listed twice** by
+  `object_own_entries` (the slot's entry plus a bag key of the same name), and
+  the record is no longer **immune to invalidation** — it is validated against
+  the slot on every read, so a later typed store supersedes it without the
+  compiled raw store paying anything.
+
+  What still diverges from node: the typed read (node has one read, and answers
+  `null`), and a later typed store of *exactly* the coerced value (`u.age = 0`
+  after a foreign `null`), which leaves the record live where node answers `0`.
+  Closing the second would mean dropping the record on every typed store, which
+  a compiled raw store cannot do — so Tier 0 alone would, and the tiers would
+  stop agreeing. Pinned in `crates/zun_vm/tests/foreign_typed_slot_record.rs`.
 
 Both routes are in the dynamic property floor
 (`zun_interp::collections::object_descriptor`, `Interp::instance_member_set`),
@@ -804,6 +829,15 @@ reports whether the slot took the value, so none of them can abort).
   `null`/`undefined` in an unboxed slot still throws on the typed route while
   falling through to an expando on the dynamic one. Those three remain
   incoherent on purpose; each is its own representation decision.
+
+  **The third of those is since resolved** (see "two answers for one property"
+  above): `null`/`undefined` in an unboxed non-integer slot now takes the
+  kind's own coercion on *every* route and records the foreign value in the
+  heap's `any_fields` side table, which by-name reads consult through
+  `value::load_field_by_name`. No expando, so no duplicate key and no record
+  that survives a later typed store. The integer slots keep the `TypeError`,
+  and the first two coercions are unchanged — `(h as any).n = 'text'` on a
+  `number` field is still `NaN` where node stores the string.
 - `tests/classes/int-field-foreign-write.ts` is a `zun_diverge` fixture now,
   not a `zun_error`: node stores the string, Zun refuses it.
 

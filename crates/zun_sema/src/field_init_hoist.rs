@@ -190,6 +190,47 @@ fn restores_literals(source: &str, classes: &[ast::Class], class: &ast::Class) -
     false
 }
 
+/// The fields with a literal default that an earlier initializer of `class`
+/// reads off `this`. §15.7.14 defines fields in order, so such a read is
+/// `undefined`, which neither a default stored at allocation nor a typed slot
+/// can answer.
+fn read_before_defined(source: &str, class: &ast::Class) -> Vec<Span> {
+    let is_identifier = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let reads = |text: &str, name: &str| {
+        // An arrow or function reads only once it is called.
+        !text.contains("=>")
+            && !text.contains("function")
+            && ["this.", "this as any)."].iter().any(|receiver| {
+                text.match_indices(receiver).any(|(at, _)| {
+                    text[at + receiver.len()..]
+                        .strip_prefix(name)
+                        .is_some_and(|rest| !rest.starts_with(is_identifier))
+                })
+            })
+    };
+    let text_of = |span: Span| source.get(span.start as usize..span.end as usize);
+    class
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(at, field)| {
+            !field.is_static
+                && !field.is_private
+                && field.decorators.is_empty()
+                && field.initializer.as_deref().is_some_and(is_literal_default)
+                && text_of(field.name.span).is_some_and(|name| {
+                    class.fields[..*at]
+                        .iter()
+                        .filter(|earlier| !earlier.is_static)
+                        .filter_map(|earlier| earlier.initializer.as_deref())
+                        .filter_map(|init| text_of(init.span()))
+                        .any(|text| reads(text, name))
+                })
+        })
+        .map(|(_, field)| field.name.span)
+        .collect()
+}
+
 /// Parameters of the nearest constructor up `class`'s base chain (empty when
 /// no ancestor declares one). `None` when the chain cannot be resolved
 /// statically or the constructor takes a rest parameter, which `super(...)`
@@ -264,8 +305,26 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
         let mut statements: Vec<ast::Stmt> = Vec::new();
         let of_prelude = of_prelude(class);
         let restores = !of_prelude && restores_literals(source, &program.classes, class);
+        let early = if of_prelude {
+            Vec::new()
+        } else {
+            read_before_defined(source, class)
+        };
         for field in &mut class.fields {
-            let moves = moves_to_constructor(source, of_prelude, field);
+            let read_early = early.contains(&field.name.span);
+            if read_early {
+                // An empty type annotation is `any`: the slot has to hold
+                // `undefined` until the constructor reaches the field.
+                field.ty = ast::TypeAnnotation {
+                    name: ast::Name {
+                        span: Span::new(field.name.span.start, field.name.span.start),
+                    },
+                    is_array: false,
+                    array_depth: 0,
+                    nullable: false,
+                };
+            }
+            let moves = read_early || moves_to_constructor(source, of_prelude, field);
             if !moves && !(restores && is_restorable(field)) {
                 continue;
             }

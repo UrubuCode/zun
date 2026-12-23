@@ -286,6 +286,7 @@ fn check_once(
         replaced_statics: HashSet::new(),
         widened_lets: widened_lets.clone(),
         prelude_start: source.rfind(PRELUDE_MARK).map_or(u32::MAX, |at| at as u32),
+        super_calls: 0,
         hidden_prelude_functions: HashMap::new(),
         user_functions: HashMap::new(),
         retyped_lets: HashSet::new(),
@@ -969,6 +970,8 @@ struct ClassInfo {
 struct Checker<'a> {
     /// Where the prelude starts in `source` (`u32::MAX` without one).
     prelude_start: u32,
+    /// How many `super(...)` constructor calls have been checked so far.
+    super_calls: u32,
     /// Whether the program names BigInt anywhere (see `dynamic_arithmetic`).
     mentions_bigint: bool,
     /// Whether the program may change a prototype link at run time, so that an
@@ -1254,6 +1257,9 @@ struct FunctionCx {
     this_class: Option<u32>,
     /// True while checking a class `constructor` body (where `super(...)` is legal).
     is_constructor: bool,
+    /// In a derived constructor, the [`Checker::super_calls`] count at its
+    /// start: while it is unchanged, `this` is in its dead zone (§10.2.2).
+    this_dead_zone: Option<u32>,
     /// True while checking the synthetic top-level `<main>` body, where a
     /// `let`/`const` declaration binds a module global (stored via `globalSet`)
     /// rather than a frame local.

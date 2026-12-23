@@ -536,7 +536,7 @@ impl Interp<'_> {
                     let holder = st.node(node);
                     fields.retain(|(name, slot, kind)| {
                         let value = zun_gc::with_current_heap(|heap| {
-                            value::load_field(*kind, holder, *slot, heap)
+                            value::load_field_by_name(*kind, holder, *slot, heap)
                         });
                         !Self::is_deleted_field(holder, name, *kind, &value)
                     });
@@ -545,8 +545,10 @@ impl Interp<'_> {
                     for (name, slot, kind) in fields {
                         write_bytes(&mut st.out, name.as_bytes());
                         let holder = st.node(node);
+                        // A clone of a program class is a plain object of its
+                        // public properties, so each is read by name.
                         let value = zun_gc::with_current_heap(|heap| {
-                            value::load_field(kind, holder, slot, heap)
+                            value::load_field_by_name(kind, holder, slot, heap)
                         });
                         if matches!(value, Value::Function(_)) {
                             return Err(RunError::Native(
@@ -564,8 +566,12 @@ impl Interp<'_> {
                 write_uvarint(&mut st.out, layout.len() as u64);
                 for (slot, kind) in layout {
                     let holder = st.node(node);
+                    // By name as well: the deserializer writes each value back
+                    // through `value::store_field`, which re-derives the slot's
+                    // coercion, so a recorded foreign value survives the clone
+                    // instead of being flattened into that coercion here.
                     let value = zun_gc::with_current_heap(|heap| {
-                        value::load_field(kind, holder, slot, heap)
+                        value::load_field_by_name(kind, holder, slot, heap)
                     });
                     self.ser_value(&value, st)?;
                 }

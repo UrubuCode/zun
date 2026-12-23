@@ -1325,3 +1325,73 @@ fn a_proxy_over_a_bare_object_has_no_primitive_value() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// A proxy where a function or a class is expected
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_callable_proxy_is_an_array_callback_and_binds() {
+    let out = lines(
+        r#"function sum(a: number, b: number): number { return a + b; }
+        const double: any = new Proxy((x: number) => x * 2, {});
+        const nested: any = new Proxy(double, {});
+        const plain: any = new Proxy(sum, {});
+        console.log([1, 2, 3].map(double as any).join("|"), [1, 2].map(nested as any).join("|"));
+        console.log(plain.bind(null, 10)(5));"#,
+    );
+    assert_eq!(out, ["2|4|6 2|4", "15"]);
+}
+
+#[test]
+fn a_class_over_a_proxy_reads_statics_through_the_get_trap() {
+    let out = lines(
+        r#"class Base {
+            static kind = "BASE";
+            static make(): string { return "made"; }
+        }
+        const log: string[] = [];
+        const P: any = new Proxy(Base, {
+            get(t: any, k: any, r: any): any { log.push(String(k)); return Reflect.get(t, k, r); },
+        });
+        class Derived extends P {}
+        console.log((Derived as any).kind, (Derived as any).make());
+        console.log(log.join(","));"#,
+    );
+    assert_eq!(out, ["BASE made", "prototype,kind,make"]);
+}
+
+#[test]
+fn a_trapless_construct_takes_the_prototype_of_a_function_new_target() {
+    let out = lines(
+        r#"function Base(this: any) { this.v = 1; }
+        function Other(this: any) {}
+        const P: any = new Proxy(Base as any, {});
+        const made: any = Reflect.construct(P, [], Other as any);
+        console.log(made.v, made instanceof (Other as any), made instanceof (Base as any));"#,
+    );
+    assert_eq!(out, ["1 true false"]);
+}
+
+#[test]
+fn instanceof_a_proxied_bound_class_uses_the_inherited_prototype() {
+    let out = lines(
+        r#"class Animal {}
+        class Dog extends Animal {}
+        const bound: any = (Dog as any).bind(null);
+        console.log(new Dog() instanceof (new Proxy(bound, {}) as any));"#,
+    );
+    assert_eq!(out, ["true"]);
+}
+
+#[test]
+fn a_typed_proxy_call_passes_undefined_as_this() {
+    let out = lines(
+        r#"function f(): number { return 1; }
+        const p = new Proxy(f, {
+            apply(t: any, thisArg: any, args: any): any { return String(thisArg); },
+        });
+        console.log(p());"#,
+    );
+    assert_eq!(out, ["undefined"]);
+}

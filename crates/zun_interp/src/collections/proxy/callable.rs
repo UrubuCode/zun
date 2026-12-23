@@ -92,7 +92,10 @@ impl Interp<'_> {
                 );
             }
         }
-        let Some(wanted) = prototype.get() else {
+        let inherited = prototype
+            .get()
+            .or_else(|| self.bound_class_inherited_prototype(root));
+        let Some(wanted) = inherited else {
             return Err(self.proto_type_error(
                 "Function has non-object prototype in instanceof check",
             ));
@@ -115,6 +118,17 @@ impl Interp<'_> {
             }
         }
         Ok(Value::Bool(self.proto_chain_contains(start, wanted.get())?))
+    }
+
+    /// `Get(B, "prototype")` where `B` is a bound class: it owns no
+    /// `prototype`, but its `[[Prototype]]` is the class's base (§10.4.1.3
+    /// BoundFunctionCreate), so the read finds the base's.
+    fn bound_class_inherited_prototype(&self, target: zun_gc::Obj) -> Option<zun_gc::Obj> {
+        let handle = zun_gc::with_current_heap(|heap| heap.boxed_function(target))?;
+        let rid = self.user_class_rid(Self::bound_target_class(handle)?)?;
+        let def = self.module.tables.type_defs.get((rid as usize).wrapping_sub(1))?;
+        (def.base.table() == Some(zun_metadata::TableKind::TypeDef) && !def.base.is_null())
+            .then(|| self.class_prototype_object(def.base.rid()))
     }
 
     /// `proxy.call(..)`, `proxy.apply(..)` and `proxy.bind(..)` where the read

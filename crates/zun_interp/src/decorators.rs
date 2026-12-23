@@ -188,8 +188,9 @@ impl Interp<'_> {
                 return Err(RunError::BadToken);
             }
             let kind = self.field_kind_at(field_start + slot)?;
+            // Handed to user code, so it is the value JS sees for the field.
             let initial = zun_gc::with_current_heap(|heap| {
-                crate::value::load_field(kind, instance.get(), slot as usize, heap)
+                crate::value::load_field_by_name(kind, instance.get(), slot as usize, heap)
             });
             let result = self.invoke_function_value(transform, vec![initial])?;
             let result = match result {
@@ -388,8 +389,9 @@ impl Interp<'_> {
             return Err(RunError::BadToken);
         }
         let kind = self.field_kind_at(field_start + slot as u32)?;
+        // A decorator's `access.get` is a reflective read: by name.
         let value = zun_gc::with_current_heap(|heap| {
-            crate::value::load_field(kind, target, slot as usize, heap)
+            crate::value::load_field_by_name(kind, target, slot as usize, heap)
         });
         zun_gc::with_current_heap_mut(|heap| value.box_any(heap))
             .map(Value::Any)

@@ -201,6 +201,7 @@ pub fn construct_namespace_class(
     // Read each field value out first (no managed allocation), then mirror them
     // into a fresh dynamic object. Reading before the `alloc_dynamic` below keeps
     // the instance pointer valid across the only allocation on this path.
+    // Each field is mirrored under its own name, so it is read by name.
     let values: Vec<(String, Value)> = zun_gc::with_current_heap(|heap| {
         fields
             .iter()
@@ -208,7 +209,7 @@ pub fn construct_namespace_class(
             .map(|(slot, (name, kind))| {
                 (
                     name.clone(),
-                    crate::value::load_field(*kind, instance, slot, heap),
+                    crate::value::load_field_by_name(*kind, instance, slot, heap),
                 )
             })
             .collect()
@@ -323,7 +324,7 @@ fn resync_snapshot_fields(scope: &ModuleScope, wrapper: zun_gc::Obj, instance: z
             .map(|(slot, (name, kind))| {
                 (
                     name.clone(),
-                    crate::value::load_field(*kind, instance, slot, heap),
+                    crate::value::load_field_by_name(*kind, instance, slot, heap),
                 )
             })
             .collect()

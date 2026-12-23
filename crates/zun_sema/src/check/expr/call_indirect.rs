@@ -137,11 +137,8 @@ impl Checker<'_> {
                     ty: Ty::Array,
                     span,
                 };
-                let this_arg = hir::Expr {
-                    kind: hir::ExprKind::Null,
-                    ty: Ty::Any,
-                    span,
-                };
+                // §13.3.6.2: a call without a receiver passes `undefined`.
+                let this_arg = default_args::missing_arg(Ty::Any, span);
                 let Some((id, _)) = zun_natives::resolve("collections", "proxyApply") else {
                     self.error(span, "missing `proxyApply` intrinsic");
                     return Some(self.poison(span));

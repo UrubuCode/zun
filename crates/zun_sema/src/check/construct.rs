@@ -98,6 +98,121 @@ impl Checker<'_> {
         args: &[ast::Expr],
         span: Span,
     ) -> hir::Expr {
+        if method.is_some() {
+            return self.check_super_dispatch(cx, method, args, span);
+        }
+        let call = match self.check_super_spread(cx, args, span) {
+            Some(call) => call,
+            None => self.check_super_dispatch(cx, None, args, span),
+        };
+        // Counted after the arguments: `super(this.x)` is still too early.
+        self.super_calls += 1;
+        call
+    }
+
+    /// The call that throws the ReferenceError of an unbound `this`, or
+    /// `None` in a compilation without the prelude.
+    pub(in crate::check) fn this_before_super_error(&self, span: Span) -> Option<hir::Expr> {
+        let &func = self.by_name.get("__zunThisBeforeSuper")?;
+        Some(hir::Expr {
+            kind: hir::ExprKind::Call {
+                func,
+                args: Vec::new(),
+            },
+            ty: Ty::Any,
+            span,
+        })
+    }
+
+    /// `super(a, ...xs)` whose spread reaches into the base constructor's
+    /// declared parameters (§13.3.8.1 ArgumentListEvaluation). The list is
+    /// built once and the parameters read out of it. `None` when the direct
+    /// call already handles the shape, or when a parameter it would fill is
+    /// typed (a dynamic element cannot fill a typed slot).
+    fn check_super_spread(
+        &mut self,
+        cx: &mut FunctionCx,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> Option<hir::Expr> {
+        let first_spread = args
+            .iter()
+            .position(|arg| matches!(arg, ast::Expr::Spread { .. }))?;
+        let base = self.classes[cx.this_class? as usize].base?;
+        let func = self.method_of(base, "constructor")?;
+        let signature = &self.signatures[func as usize];
+        // `params` and `rest_param` both count the receiver.
+        let rest = signature.rest_param.is_some();
+        let fixed = signature
+            .rest_param
+            .unwrap_or(signature.params.len())
+            .checked_sub(1)?;
+        if rest && first_spread >= fixed {
+            return None;
+        }
+        if signature.params.iter().skip(1).take(fixed).any(|ty| *ty != Ty::Any) {
+            return None;
+        }
+        let elements = args
+            .iter()
+            .map(|arg| match arg {
+                ast::Expr::Spread { expr, .. } => ast::ArrayElement::Spread((**expr).clone()),
+                other => ast::ArrayElement::Expr(other.clone()),
+            })
+            .collect();
+        let mut list = self.check_expr(cx, &ast::Expr::ArrayLiteral { elements, span });
+        self.box_function_array_elements(&mut list);
+        let list_ty = list.ty;
+        let name = "__zunSuperArgs";
+        let slot = cx.declare(name, list_ty);
+        let read = || Box::new(ast::Expr::Ident(ast::synthetic_ident(name)));
+        let number = |value: usize| ast::Expr::Number {
+            value: value as f64,
+            span,
+        };
+        let mut forwarded: Vec<ast::Expr> = (0..fixed)
+            .map(|index| ast::Expr::Index {
+                object: read(),
+                index: Box::new(number(index)),
+                span,
+            })
+            .collect();
+        if rest {
+            forwarded.push(ast::Expr::Spread {
+                expr: Box::new(ast::Expr::MethodCall {
+                    receiver: read(),
+                    method: ast::synthetic_ident("slice"),
+                    args: vec![number(fixed)],
+                    span,
+                }),
+                span,
+            });
+        }
+        let call = self.check_super_dispatch(cx, None, &forwarded, span);
+        Some(hir::Expr {
+            ty: call.ty,
+            span,
+            kind: hir::ExprKind::Sequence {
+                effect: Box::new(hir::Expr {
+                    kind: hir::ExprKind::Assign {
+                        slot,
+                        value: Box::new(list),
+                    },
+                    ty: list_ty,
+                    span,
+                }),
+                value: Box::new(call),
+            },
+        })
+    }
+
+    fn check_super_dispatch(
+        &mut self,
+        cx: &mut FunctionCx,
+        method: Option<&ast::Name>,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> hir::Expr {
         if cx.this_class.is_none() {
             if let (Some(class), Some(method)) = (self.cur_static_class, method) {
                 return self.check_static_super_call(cx, class, method, args, span);

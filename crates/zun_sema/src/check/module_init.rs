@@ -58,6 +58,7 @@ impl Checker<'_> {
             finally_depth: 0,
             number_arrays: HashSet::new(),
             number_elements: HashSet::new(),
+            this_dead_zone: None,
             typed_elements: HashSet::new(),
         };
         self.collect_mutated_names(&block.statements, &mut cx.mutated_names);

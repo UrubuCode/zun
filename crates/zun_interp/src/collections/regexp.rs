@@ -111,7 +111,7 @@ impl<'a> Interp<'a> {
             _ => return Ok(None),
         };
         if self.regexp_user_exec(regex)?.is_none()
-            && !(kind == 3 && Self::native_chain_constructor(regex).is_some())
+            && !(kind == 3 && self.native_chain_constructor(regex).is_some())
         {
             return Ok(None);
         }

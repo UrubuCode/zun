@@ -228,13 +228,73 @@ fn super_may_be_called_from_an_arrow_in_the_constructor() {
     );
 }
 
-// A test for §10.2.2's "a derived constructor that completes without
-// running `super()` throws" belongs here, and was written, but the check
-// behind it was reverted: see the comment in
-// `zun_sema/src/check/function.rs`. Deciding it needs the run-time
-// initialised flag rather than a scan of the constructor's text, which
-// cannot tell a synthesized constructor (it does call `super`) from an
-// explicit one that does not. Restore this test with that work.
+#[test]
+fn a_derived_constructor_has_no_this_until_super_returns() {
+    agrees(
+        "this before super",
+        r#"class Base { tag: string = "base"; }
+           const kind = (make: () => any) => {
+             try { make(); return "no-throw"; } catch (e: any) { return e.constructor.name; }
+           };
+           class Early extends Base {
+             constructor() {
+               let seen = "read";
+               try { seen += (this as any).tag; } catch (e: any) { seen = e.constructor.name; }
+               super();
+               this.tag = seen;
+             }
+           }
+           class Twice extends Base { constructor() { super(); super(); } }
+           class Never extends Base { constructor() {} }
+           class Replaced extends Base { constructor() { return { tag: "r" } as any; } }
+           class Fields extends Base { other: string = "f"; }
+           console.log(new Early().tag);
+           console.log(kind(() => new Twice()));
+           console.log(kind(() => new Never()));
+           console.log((new Replaced() as any).tag);
+           console.log(new Fields().other);"#,
+        &["ReferenceError", "ReferenceError", "ReferenceError", "r", "f"],
+    );
+}
+
+#[test]
+fn the_implicit_constructor_has_no_length() {
+    agrees(
+        "implicit length",
+        r#"class Base { constructor(a: any, b: any) {} }
+           class Derived extends Base {}
+           console.log(Base.length + "," + Derived.length);"#,
+        &["2,0"],
+    );
+}
+
+#[test]
+fn a_spread_super_fills_the_declared_parameters() {
+    agrees(
+        "super spread",
+        r#"class Base {
+             seen: string;
+             constructor(a: any, b: any, ...rest: any[]) { this.seen = [a, b].concat(rest).join(); }
+           }
+           class Forward extends Base { constructor(...args: any[]) { super(...args); } }
+           console.log(new Forward("x", "y", "z").seen);"#,
+        &["x,y,z"],
+    );
+}
+
+#[test]
+fn a_field_read_before_its_definition_is_undefined() {
+    agrees(
+        "later field",
+        r#"class Scope {
+             early: string = "" + String((this as any).late);
+             late: string = "last";
+           }
+           const scope = new Scope();
+           console.log(scope.early + "," + scope.late);"#,
+        &["undefined,last"],
+    );
+}
 
 #[test]
 fn a_computed_field_name_is_converted_when_the_class_is_defined() {

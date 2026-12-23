@@ -307,6 +307,126 @@ pub fn load_field(kind: u8, obj: zun_gc::Obj, slot: usize, heap: &zun_gc::Heap) 
     decode_field(kind, obj.field(slot), heap)
 }
 
+/// Read a field the way a **by-name** (dynamic) access sees it: the foreign
+/// value a store the slot could not represent recorded, while the slot still
+/// holds that store's coercion, and [`load_field`] otherwise.
+///
+/// **The one place that decides it**, the way [`slot_fit`] is the one place
+/// that decides a store. Every by-name consumer goes through here --
+/// `instance_member_get`, the own-entries reflection behind `Object.keys` and
+/// `JSON.stringify`, the structured clone, the namespace mirror, a decorator's
+/// `access.get`, the thrown-error text -- so one typed slot never answers two
+/// different things to two reflective readers.
+///
+/// Tier 0's typed `LoadField` deliberately does **not** come here. A compiled
+/// typed read cannot: the loaded SSA value has a static kind and there is no
+/// general deopt, so consulting the record in Tier 0 alone would break the
+/// interp/JIT equivalence invariant. The typed read yields the coercion in both
+/// tiers; that is the commitment a typed slot makes.
+///
+/// The record is validated against the slot rather than invalidated by the
+/// store that supersedes it. That is what lets a JIT-compiled typed store stay
+/// a raw store: it writes the slot, the slot no longer holds the coercion, and
+/// the record is stale on the next read. The residual is a later typed store of
+/// *exactly* the coerced value (`u.age = 0` after a foreign `null`), which
+/// leaves the record live; node answers the new value there.
+pub fn load_field_by_name(kind: u8, obj: zun_gc::Obj, slot: usize, heap: &zun_gc::Heap) -> Value {
+    if kind != FIELD_ANY {
+        if let Some(foreign) = heap
+            .load_any_field(obj, slot)
+            .and_then(|record| Value::unbox_any(record, heap))
+            // A record is always one of these two, because they are the only
+            // values a slot answers `NoRepresentation` for. Checked rather than
+            // assumed: this is a shared table, and a row that is not a record
+            // must fall through to the slot, not be handed out as one.
+            .filter(|foreign| matches!(foreign, Value::Null | Value::Void))
+        {
+            if let Some(coerced) = foreign_slot_coercion(kind, &foreign) {
+                if slot_holds_coercion(obj.field(slot), &coerced, heap) {
+                    return foreign;
+                }
+            }
+        }
+    }
+    load_field(kind, obj, slot, heap)
+}
+
+/// Whether the raw slot still holds `coerced`, the coercion a recorded foreign
+/// store wrote into it.
+///
+/// Compared on the slot's own representation, not on [`Value`] equality: the
+/// coercion of `undefined` into a float slot is NaN, which is never equal to
+/// itself, and a string slot holds an intern handle whose text has to be read
+/// back. `false` for anything else, which is every kind that cannot hold a
+/// record in the first place.
+///
+/// The field kind is not a parameter: the coerced value carries it (the
+/// coercion for an `f32` slot is tagged `F32`).
+fn slot_holds_coercion(raw: u64, coerced: &Value, heap: &zun_gc::Heap) -> bool {
+    match coerced {
+        Value::Float(f, zun_il::NumKind::F32) => raw == u64::from((*f as f32).to_bits()),
+        Value::Float(f, _) => raw == f.to_bits(),
+        Value::Bool(b) => (raw != 0) == *b,
+        Value::Str(text) => {
+            heap.try_string(raw as u32).map(zun_core::ZStr::as_str) == Some(text.as_str())
+        }
+        _ => false,
+    }
+}
+
+/// The value a typed slot of `kind` holds after a store it has no
+/// representation for: the kind's own coercion of the foreign value.
+///
+/// Total over what reaches it. [`SlotFit::NoRepresentation`] is answered for
+/// `null` and `undefined` and for nothing else, so the arms below are the
+/// ECMAScript conversions of those two: ToNumber (`null` is 0, `undefined` is
+/// NaN), ToBoolean (both false) and ToString (`"null"`, `"undefined"` -- which
+/// is what node's `+` sees, and the reason the slot must not keep
+/// [`encode_field`]'s `_ => 0`, an intern handle naming some unrelated string).
+///
+/// `None` for a kind that refuses instead: the machine integers, whose exact
+/// width and arithmetic the whole program depends on.
+pub fn foreign_slot_coercion(kind: u8, value: &Value) -> Option<Value> {
+    use zun_il::{JitKind, NumKind};
+    debug_assert!(
+        matches!(value, Value::Null | Value::Void),
+        "only `null`/`undefined` answer `SlotFit::NoRepresentation`"
+    );
+    match JitKind::from_byte(kind) {
+        JitKind::Num(k @ (NumKind::F32 | NumKind::F64)) => {
+            Some(Value::Float(round_float(value.as_number(), k), k))
+        }
+        JitKind::Bool => Some(Value::Bool(false)),
+        // `FIELD_STRING` is `JitKind::String`'s byte, so this covers both.
+        JitKind::String => {
+            let text = value.display();
+            Some(Value::Str(text.as_str().into()))
+        }
+        // An integer kind refuses. The reference kinds, a function slot and
+        // `Other` never reach here: they admit `null`/`undefined` outright.
+        JitKind::Num(_) | JitKind::Object | JitKind::Array | JitKind::Function | JitKind::Other => {
+            None
+        }
+    }
+}
+
+/// Whether a typed slot refuses `value` outright -- the `TypeError` every store
+/// route reports.
+///
+/// The complement of what [`store_field`] writes: a value the slot coerces and
+/// records answers `false` here. [`SlotFit`] on its own is no longer the
+/// predicate a pre-checking call site wants, because `NoRepresentation` is a
+/// refusal for the integer kinds alone.
+pub fn slot_refuses(kind: u8, value: &Value, heap: &zun_gc::Heap) -> bool {
+    match slot_fit(kind, value, heap) {
+        SlotFit::Fits => false,
+        SlotFit::WrongType => true,
+        // Whether the kind coerces does not depend on which of the two nullish
+        // values it was offered, so the probe may name either.
+        SlotFit::NoRepresentation => foreign_slot_coercion(kind, &Value::Null).is_none(),
+    }
+}
+
 /// Store a value into an object field, routing `FIELD_ANY` slots through the
 /// `any_fields` side table (boxing the value to an `Any`) and other kinds
 /// through the inline slot with the usual reference write-barrier.
@@ -338,14 +458,59 @@ pub fn store_field(
     // (issue #130). Unboxing here keeps the two store paths in step.
     let unboxed = unbox_for_slot(value, heap);
     let value = unboxed.as_ref().unwrap_or(value);
-    if slot_fit_unboxed(kind, value) != SlotFit::Fits {
-        return false;
+    match slot_fit_unboxed(kind, value) {
+        SlotFit::Fits => {}
+        SlotFit::WrongType => return false,
+        // The slot takes the kind's own coercion and records the foreign value
+        // beside it, on **every** route into this function: the typed `stfld`,
+        // `newobj`, the dynamic store path, a decorator, a deserialised
+        // instance. An integer kind answers `false` here and keeps its
+        // `TypeError`. See [`SlotFit::NoRepresentation`].
+        SlotFit::NoRepresentation => return store_foreign_field(kind, obj, slot, value, heap),
     }
     let raw = encode_field(kind, value, heap);
     // An array field is a managed reference too, so it needs the old-to-young
     // write barrier as much as an object field does.
     let is_reference = kind == FIELD_OBJECT || kind == FIELD_ARRAY;
     heap.store_field(obj, slot, raw, is_reference);
+    true
+}
+
+/// [`store_field`] for a value the slot has no representation for: write the
+/// kind's own coercion into the slot and record the foreign value beside it.
+/// `false` when the kind refuses instead (the machine integers), which is the
+/// `TypeError` every store route already reports.
+///
+/// **Why the record may share `any_fields`.** That side table is keyed by
+/// `(owner address, field slot)` and is already traced (`zun_gc::trace`),
+/// relocated (`young_rewrite`, the compaction remap), swept with its owner
+/// (`collection.rs`), string-traced and write-barriered -- all of it keyed by
+/// address alone, never by the field's kind, so a typed slot's row is
+/// indistinguishable from an `any` slot's to every GC pass. A slot has exactly
+/// one kind, so one key is never both a value and a record. `store_any_field`
+/// announces a first-time owner to the collector, which is what keeps a young
+/// instance's row from outliving it. The recorded `Any` is in fact always
+/// `null` or `undefined` (see [`SlotFit::NoRepresentation`]), so it holds no
+/// managed reference at all; the machinery above is what makes that safe to
+/// widen later rather than what makes it safe today.
+#[must_use]
+fn store_foreign_field(
+    kind: u8,
+    obj: zun_gc::Obj,
+    slot: usize,
+    value: &Value,
+    heap: &mut zun_gc::Heap,
+) -> bool {
+    let Some(coerced) = foreign_slot_coercion(kind, value) else {
+        return false;
+    };
+    let raw = encode_field(kind, &coerced, heap);
+    // Never a reference kind: `JitKind::Object`/`Array` admit `null` outright
+    // and so never arrive here, and a string slot holds an intern handle rather
+    // than a managed address.
+    heap.store_field(obj, slot, raw, false);
+    let record = value.box_any_cell(heap).unwrap_or_else(zun_core::Any::void);
+    heap.store_any_field(obj, slot, record);
     true
 }
 
@@ -391,14 +556,23 @@ pub enum SlotFit {
     /// `CastClass` already raises one for a reference of the wrong class.
     WrongType,
     /// `null`/`undefined` meeting an unboxed slot, which has no encoding for
-    /// it. The typed route throws; the dynamic route reports the store as
-    /// unhandled so the write lands on an expando and a dynamic read answers
-    /// `null` as node does, while the typed read still sees the old slot.
+    /// it. **The only values that reach it**: every other arm below answers
+    /// `Fits` or `WrongType`, so a `NoRepresentation` always means one of those
+    /// two, on every kind. [`foreign_slot_coercion`] relies on that.
     ///
-    /// Coercing instead (ToNumber: `null` to 0, `undefined` to NaN) was
-    /// rejected deliberately: node keeps the field `null`, so a coerced 0 would
-    /// make `v !== null` answer the opposite of node with no sign of it.
-    /// Matching node would mean widening the slot, which is a layout decision.
+    /// The slot then takes the kind's own coercion (ToNumber for a float,
+    /// ToBoolean for a boolean, ToString for a string) and the foreign value is
+    /// recorded beside it ([`store_field`]), so a **by-name** read can still
+    /// answer what JS stored ([`load_field_by_name`]) while the typed read
+    /// keeps yielding the coercion -- the same commitment a typed local or
+    /// parameter makes. An **integer** kind has no coercion and refuses
+    /// instead: widening its arithmetic to doubles because of one distant
+    /// `as any` write is the thing this engine exists not to do.
+    ///
+    /// The earlier answer -- report the store as unhandled, let the write land
+    /// on an expando beside the slot -- is gone: it listed the field twice in
+    /// `Object.keys` and was never invalidated by a later typed store
+    /// (`docs/refactor-findings.md`).
     NoRepresentation,
 }
 
@@ -534,6 +708,19 @@ fn int_slot_value(kind: zun_il::NumKind, value: &Value) -> Option<i64> {
 /// Total: a value the slot cannot represent encodes as the slot's zero. Callers
 /// consult [`slot_fit`] first ([`store_field`] does), so that fallback is a
 /// safety net rather than a policy.
+///
+/// **A string slot is the exception to "the slot's zero"**: handle 0 is some
+/// unrelated live string, so a non-string interns its text instead. The foreign
+/// route reaches here with the ToString coercion already applied
+/// ([`foreign_slot_coercion`]); the arm below is the safety net for anything
+/// that did not consult [`slot_fit`].
+fn string_handle(v: &Value, heap: &mut zun_gc::Heap) -> u64 {
+    match v {
+        Value::Str(s) => heap.intern_string(s.clone()) as u64,
+        other => heap.intern_string(other.display()) as u64,
+    }
+}
+
 pub fn encode_field(kind: u8, v: &Value, heap: &mut zun_gc::Heap) -> u64 {
     use zun_il::{JitKind, NumKind};
     let address = |v: &Value| match v {
@@ -544,20 +731,14 @@ pub fn encode_field(kind: u8, v: &Value, heap: &mut zun_gc::Heap) -> u64 {
         // A `null`/`undefined` default (a class field typed as a reference that
         // its constructor assigns later) is the null reference, address zero.
         FIELD_OBJECT => address(v),
-        FIELD_STRING => match v {
-            Value::Str(s) => heap.intern_string(s.clone()) as u64,
-            _ => 0,
-        },
+        FIELD_STRING => string_handle(v, heap),
         _ => match JitKind::from_byte(kind) {
             JitKind::Num(NumKind::F64) => v.as_number().to_bits(),
             JitKind::Num(NumKind::F32) => (v.as_number() as f32).to_bits() as u64,
             JitKind::Num(int) => int_slot_value(int, v).unwrap_or(0) as u64,
             JitKind::Bool => matches!(v, Value::Bool(true)) as u64,
             JitKind::Object | JitKind::Array => address(v),
-            JitKind::String => match v {
-                Value::Str(s) => heap.intern_string(s.clone()) as u64,
-                _ => 0,
-            },
+            JitKind::String => string_handle(v, heap),
             JitKind::Function | JitKind::Other => 0,
         },
     }
@@ -855,5 +1036,183 @@ mod as_number_tests {
         assert_eq!(Value::Str("8".into()).as_number(), 8.0);
         assert_eq!(Value::Null.as_number(), 0.0);
         assert_eq!(Value::Bool(true).as_number(), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod foreign_record_tests {
+    //! The coerced slot plus the recorded foreign value, at the level of the
+    //! two helpers that own it: [`store_field`] writes both, and
+    //! [`load_field_by_name`] is the only reader that sees the record.
+
+    use super::*;
+
+    use zun_il::{JitKind, NumKind};
+
+    fn byte(jit: JitKind) -> u8 {
+        jit.to_byte()
+    }
+
+    fn instance(heap: &mut zun_gc::Heap, slots: usize) -> zun_gc::Obj {
+        heap.alloc(1, zun_gc::RuntimeKind::TypedInstance, slots)
+    }
+
+    /// The case the whole mechanism exists for: `user.age = null` on
+    /// `age: number`.
+    #[test]
+    fn a_null_in_a_float_slot_coerces_the_slot_and_records_the_null() {
+        let kind = byte(JitKind::Num(NumKind::F64));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 1);
+        assert!(store_field(kind, obj, 0, &Value::Null, &mut heap));
+        // The typed read is committed to ToNumber(null) ...
+        assert!(matches!(load_field(kind, obj, 0, &heap), Value::Float(n, _) if n == 0.0));
+        // ... and the by-name read answers what JS stored, as node does.
+        assert!(matches!(load_field_by_name(kind, obj, 0, &heap), Value::Null));
+    }
+
+    /// `undefined` takes the other half of ToNumber. The record has to survive
+    /// a NaN slot, which is why the staleness check compares raw bits and not
+    /// [`Value`]s -- NaN is never equal to itself.
+    #[test]
+    fn an_undefined_in_a_float_slot_is_recorded_through_a_nan_slot() {
+        let kind = byte(JitKind::Num(NumKind::F64));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 1);
+        assert!(store_field(kind, obj, 0, &Value::Void, &mut heap));
+        assert!(matches!(load_field(kind, obj, 0, &heap), Value::Float(n, _) if n.is_nan()));
+        assert!(matches!(load_field_by_name(kind, obj, 0, &heap), Value::Void));
+    }
+
+    /// An `f32` slot rounds its coercion, and the check reads the slot back at
+    /// single precision.
+    #[test]
+    fn an_f32_slot_records_through_its_own_width() {
+        let kind = byte(JitKind::Num(NumKind::F32));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 1);
+        assert!(store_field(kind, obj, 0, &Value::Void, &mut heap));
+        assert!(matches!(load_field(kind, obj, 0, &heap), Value::Float(n, _) if n.is_nan()));
+        assert!(matches!(load_field_by_name(kind, obj, 0, &heap), Value::Void));
+    }
+
+    /// A later typed store supersedes the record without touching it: the slot
+    /// no longer holds the coercion, so the record is stale on the next read.
+    /// This is what lets a JIT-compiled typed store stay a raw store.
+    #[test]
+    fn a_later_typed_store_makes_the_record_stale() {
+        let kind = byte(JitKind::Num(NumKind::F64));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 1);
+        assert!(store_field(kind, obj, 0, &Value::Null, &mut heap));
+        assert!(store_field(kind, obj, 0, &Value::Float(42.0, NumKind::F64), &mut heap));
+        assert!(matches!(load_field_by_name(kind, obj, 0, &heap), Value::Float(n, _) if n == 42.0));
+    }
+
+    /// **The residual, pinned rather than endorsed.** A typed store of exactly
+    /// the coerced value leaves the record live; node answers the new value.
+    /// Closing it would mean dropping the record on every typed store, which a
+    /// compiled raw store cannot do -- so Tier 0 alone would, and the tiers
+    /// would stop agreeing.
+    #[test]
+    fn a_typed_store_of_the_coerced_value_leaves_the_record_live() {
+        let kind = byte(JitKind::Num(NumKind::F64));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 1);
+        assert!(store_field(kind, obj, 0, &Value::Null, &mut heap));
+        assert!(store_field(kind, obj, 0, &Value::Float(0.0, NumKind::F64), &mut heap));
+        assert!(matches!(load_field_by_name(kind, obj, 0, &heap), Value::Null));
+    }
+
+    /// A string slot takes ToString, not intern handle 0 -- which was some
+    /// unrelated live string and handed back another value's bytes.
+    #[test]
+    fn a_string_slot_takes_to_string_and_records_the_nullish_value() {
+        let kind = byte(JitKind::String);
+        let mut heap = zun_gc::Heap::new();
+        let null_holder = instance(&mut heap, 1);
+        assert!(store_field(kind, null_holder, 0, &Value::Null, &mut heap));
+        assert!(matches!(load_field(kind, null_holder, 0, &heap), Value::Str(s) if s.as_str() == "null"));
+        assert!(matches!(load_field_by_name(kind, null_holder, 0, &heap), Value::Null));
+
+        let void_holder = instance(&mut heap, 1);
+        assert!(store_field(kind, void_holder, 0, &Value::Void, &mut heap));
+        assert!(
+            matches!(load_field(kind, void_holder, 0, &heap), Value::Str(s) if s.as_str() == "undefined")
+        );
+        assert!(matches!(load_field_by_name(kind, void_holder, 0, &heap), Value::Void));
+    }
+
+    /// A boolean slot collapses both nullish values to `false`, so only the
+    /// record tells them apart.
+    #[test]
+    fn a_boolean_slot_records_which_nullish_value_it_was_given() {
+        let kind = byte(JitKind::Bool);
+        let mut heap = zun_gc::Heap::new();
+        let a = instance(&mut heap, 1);
+        let b = instance(&mut heap, 1);
+        assert!(store_field(kind, a, 0, &Value::Null, &mut heap));
+        assert!(store_field(kind, b, 0, &Value::Void, &mut heap));
+        assert!(matches!(load_field(kind, a, 0, &heap), Value::Bool(false)));
+        assert!(matches!(load_field(kind, b, 0, &heap), Value::Bool(false)));
+        assert!(matches!(load_field_by_name(kind, a, 0, &heap), Value::Null));
+        assert!(matches!(load_field_by_name(kind, b, 0, &heap), Value::Void));
+    }
+
+    /// An integer slot refuses: no coercion, no record, and the slot keeps its
+    /// value. Widening its arithmetic to doubles because of one distant
+    /// `as any` write is what this engine exists not to do.
+    #[test]
+    fn an_integer_slot_refuses_and_leaves_the_slot_alone() {
+        let kind = byte(JitKind::Num(NumKind::I32));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 1);
+        assert!(store_field(kind, obj, 0, &Value::Int(7, NumKind::I32), &mut heap));
+        assert!(!store_field(kind, obj, 0, &Value::Null, &mut heap));
+        assert!(!store_field(kind, obj, 0, &Value::Void, &mut heap));
+        assert!(matches!(load_field(kind, obj, 0, &heap), Value::Int(7, _)));
+        assert!(matches!(load_field_by_name(kind, obj, 0, &heap), Value::Int(7, _)));
+    }
+
+    /// [`slot_refuses`] is the predicate a pre-checking call site wants:
+    /// `SlotFit::NoRepresentation` is a refusal for the integer kinds alone.
+    #[test]
+    fn slot_refuses_separates_the_coercing_kinds_from_the_integers() {
+        let heap = zun_gc::Heap::new();
+        let float = byte(JitKind::Num(NumKind::F64));
+        let int = byte(JitKind::Num(NumKind::I32));
+        let text = byte(JitKind::String);
+        let reference = byte(JitKind::Object);
+
+        assert!(!slot_refuses(float, &Value::Null, &heap));
+        assert!(!slot_refuses(text, &Value::Void, &heap));
+        assert!(!slot_refuses(reference, &Value::Null, &heap));
+        assert!(slot_refuses(int, &Value::Null, &heap));
+        assert!(slot_refuses(int, &Value::Void, &heap));
+        // A wrong-typed value is still refused by every kind that has a type.
+        assert!(slot_refuses(int, &Value::Str("text".into()), &heap));
+        assert!(slot_refuses(text, &Value::Float(1.0, NumKind::F64), &heap));
+    }
+
+    /// The record lives in the same side table an `any` field's value does,
+    /// which is only safe because one slot has one kind: a `FIELD_ANY` slot
+    /// and a typed slot of the same object never share a key.
+    #[test]
+    fn an_any_field_and_a_recorded_typed_field_coexist_on_one_object() {
+        let float = byte(JitKind::Num(NumKind::F64));
+        let mut heap = zun_gc::Heap::new();
+        let obj = instance(&mut heap, 2);
+        assert!(store_field(float, obj, 0, &Value::Null, &mut heap));
+        assert!(store_field(
+            FIELD_ANY,
+            obj,
+            1,
+            &Value::Str("kept".into()),
+            &mut heap
+        ));
+        assert!(matches!(load_field_by_name(float, obj, 0, &heap), Value::Null));
+        assert!(
+            matches!(load_field_by_name(FIELD_ANY, obj, 1, &heap), Value::Str(s) if s.as_str() == "kept")
+        );
     }
 }

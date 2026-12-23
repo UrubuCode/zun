@@ -10,12 +10,15 @@
 //!
 //! Two hazards make this a correctness test and not only a speed one:
 //!
-//! 1. **Definite assignment.** `newobj` validates `value::slot_fit` and
-//!    *throws* on `undefined` into an unboxed slot, where the dictionary stored
-//!    it silently. A typed parameter the caller omitted keeps the absent
-//!    sentinel, so `(mk as any)()` reads its `number` capture back as
+//! 1. **Definite assignment.** An unboxed slot has no encoding for `undefined`
+//!    and keeps the kind's own coercion instead (`value::foreign_slot_coercion`:
+//!    NaN for a float), where the dictionary stored the `undefined` itself — and
+//!    a capture is read back through a *typed* `ldfld`, which is committed to
+//!    that coercion in both tiers. A typed parameter the caller omitted keeps
+//!    the absent sentinel, so `(mk as any)()` reads its `number` capture back as
 //!    `undefined` — which is node's answer too. Such a capture must get an `any`
-//!    slot. This is the fixture that would have caught a TypeError regression.
+//!    slot. This is the fixture that would have caught the regression (a
+//!    TypeError when `newobj` still refused such a store, `NaN` now).
 //! 2. **Not every capture kind can be a field.** A `Function` field decodes to
 //!    `Void` and a function value cannot box to `Any` either, so a closure with
 //!    a `Function`-typed by-value capture keeps the dictionary environment,

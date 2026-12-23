@@ -392,8 +392,10 @@ impl<'a> Interp<'a> {
             .and_then(|map| map.get(name).copied())
             .filter(|layout| Self::object_has_slot(object, layout.slot))
         {
+            // By name, so a store the slot could not represent answers with the
+            // value JS wrote (`null`), not with the coercion the slot keeps.
             let value = zun_gc::with_current_heap(|heap| {
-                crate::value::load_field(layout.kind, object, layout.slot, heap)
+                crate::value::load_field_by_name(layout.kind, object, layout.slot, heap)
             });
             if Self::is_deleted_field(object, name, layout.kind, &value) {
                 return Ok(None);
@@ -477,10 +479,13 @@ impl<'a> Interp<'a> {
 pub(crate) enum MemberStore {
     /// A declared field took the value.
     Stored,
-    /// The instance declares no field of that name, or the slot has no
-    /// encoding for `null`/`undefined`
-    /// ([`crate::value::SlotFit::NoRepresentation`]). The caller goes on to a
+    /// The instance declares no field of that name. The caller goes on to a
     /// declared setter and finally an expando.
+    ///
+    /// A *declared* field never answers this any more: a slot with no encoding
+    /// for `null`/`undefined` ([`crate::value::SlotFit::NoRepresentation`])
+    /// used to, and the expando that followed shadowed the slot for every
+    /// by-name read and was never invalidated.
     Unhandled,
     /// A declared field refused the value because it is not of the field's
     /// type: a `TypeError`, carrying its message.
@@ -529,46 +534,41 @@ impl Interp<'_> {
                     other => other.clone(),
                 };
                 // A string-typed slot cannot hold another value: coerce with
-                // ECMAScript ToString (`undefined` becomes the empty string).
-                let value = if kind == crate::value::FIELD_STRING && !matches!(value, Value::Str(_)) {
-                    match value {
-                        Value::Void => Value::Str("".into()),
-                        other => match self.dyn_to_string(&other) {
-                            Ok(text) => Value::Str(text.as_str().into()),
-                            Err(_) => Value::Str("".into()),
-                        },
+                // ECMAScript ToString, which may run a `toString` method and so
+                // cannot happen inside `value::store_field`.
+                //
+                // `null`/`undefined` are deliberately **not** coerced here: they
+                // are what `SlotFit::NoRepresentation` is for, and going that way
+                // records the foreign value beside the slot so a by-name read
+                // answers `null` as node does. (`undefined` used to become the
+                // empty string here, which matched node on neither reading.)
+                let value = if kind == crate::value::FIELD_STRING
+                    && !matches!(value, Value::Str(_) | Value::Null | Value::Void)
+                {
+                    match self.dyn_to_string(&value) {
+                        Ok(text) => Value::Str(text.as_str().into()),
+                        Err(_) => Value::Str("".into()),
                     }
                 } else {
                     value
                 };
-                // The value has to fit the slot. The two refusals are answered
-                // differently, and both are the behaviour the engine already
-                // ships for the cases it already covered:
-                //
-                // * `null`/`undefined` in an unboxed slot reports the store as
-                //   unhandled: the caller then tries a declared setter and
-                //   finally an expando, so a dynamic read answers `null` as
-                //   node does. The typed read still sees the old slot -- a
-                //   layout divergence, recorded, and strictly better than the
-                //   abort this used to be.
-                // * a value of the wrong type is a `TypeError`, the same answer
-                //   the typed `stfld` gives for it.
-                let fit = zun_gc::with_current_heap(|heap| {
-                    crate::value::slot_fit(kind, &value, heap)
-                });
-                match fit {
-                    crate::value::SlotFit::NoRepresentation => return MemberStore::Unhandled,
-                    crate::value::SlotFit::WrongType => {
-                        return MemberStore::Refused(crate::proto_methods::slot_refusal_message(
-                            name, &value,
-                        ));
-                    }
-                    crate::value::SlotFit::Fits => {}
+                // A value the slot refuses outright is a `TypeError`, the same
+                // answer the typed `stfld` gives for it. Everything else the
+                // slot takes -- including `null`/`undefined`, which it stores as
+                // the kind's own coercion with the foreign value recorded beside
+                // it -- is a store, so this route no longer hands the write to
+                // an expando. That expando listed the field twice in
+                // `Object.keys` and survived every later typed store
+                // (`docs/refactor-findings.md`).
+                if zun_gc::with_current_heap(|heap| crate::value::slot_refuses(kind, &value, heap)) {
+                    return MemberStore::Refused(crate::proto_methods::slot_refusal_message(
+                        name, &value,
+                    ));
                 }
                 let stored = zun_gc::with_current_heap_mut(|heap| {
                     crate::value::store_field(kind, object, slot, &value, heap)
                 });
-                debug_assert!(stored, "a value that fits the slot is stored");
+                debug_assert!(stored, "a value the slot does not refuse is stored");
                 zun_gc::with_current_heap_mut(|heap| heap.restore_field(object, name));
                 return MemberStore::Stored;
             }

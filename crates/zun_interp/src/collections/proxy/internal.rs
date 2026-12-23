@@ -549,6 +549,34 @@ impl Interp<'_> {
             }
             PropKey::Str(name) => name.as_str(),
         };
+        // A class record keeps none of its statics in a property table: its
+        // `[[GetOwnProperty]]` is what names them (§15.7.14).
+        let (mut target, mut receiver) = (target, receiver);
+        let is_class = zun_gc::with_current_heap(|heap| {
+            heap.dynamic_class_descriptor(target).is_some()
+        });
+        if is_class {
+            zun_gc::root!(record = target);
+            let rooted = RootedValue::new(receiver);
+            let own = self.op_get_own_property(record.get(), key)?;
+            (target, receiver) = (record.get(), rooted.get());
+            if let Some(found) = own {
+                let desc = Desc::parse(found);
+                if !desc.shape().is_accessor() {
+                    return Ok(match desc.value_as() {
+                        Value::Any(any) => zun_gc::with_current_heap(|heap| {
+                            Value::unbox_any(any, heap).unwrap_or(Value::Any(any))
+                        }),
+                        other => other,
+                    });
+                }
+                let Some(getter) = desc.get else {
+                    return Ok(Value::Void);
+                };
+                let args = self.with_this_value(getter, receiver, Vec::new());
+                return self.invoke_function_value(getter, args);
+            }
+        }
         // §10.5.8 step 6 is `target.[[Get]](P, Receiver)`: an accessor runs
         // with the receiver, and a function's own properties are not in the
         // record that carries it.
@@ -1104,6 +1132,14 @@ impl Interp<'_> {
         let descriptor =
             zun_gc::with_current_heap(|heap| heap.dynamic_class_descriptor(target));
         if let Some(descriptor) = descriptor {
+            // A function `newTarget` (`super()` in a class over the proxy)
+            // gives the instance its `prototype`, as `Reflect.construct` does.
+            if matches!(unbox_arg(&new_target), Ok(Value::Function(_))) {
+                return self.col_reflect(
+                    "reflectConstructNew",
+                    &[Value::Any(descriptor), Value::Object(array), new_target],
+                );
+            }
             let token = descriptor.as_class_descriptor().ok_or(RunError::BadToken)?;
             let values = self.read_array_values(array)?;
             return self.construct_class_from_descriptor(token, values);
@@ -1148,7 +1184,13 @@ impl Interp<'_> {
             );
         }
         let values = self.read_array_values(array)?;
-        self.construct_ordinary_function(handle, handle, values, None)
+        // A function `newTarget` other than the target supplies the prototype
+        // and is what `new.target` reads.
+        let proto_source = match unbox_arg(&new_target) {
+            Ok(Value::Function(named)) => named,
+            _ => handle,
+        };
+        self.construct_ordinary_function(handle, proto_source, values, None)
     }
 }
 

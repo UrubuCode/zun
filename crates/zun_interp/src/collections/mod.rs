@@ -1421,6 +1421,7 @@ pub(crate) fn callback_handle(value: &Value) -> Option<zun_core::FunctionHandle>
         Value::Function(handle) => Some(*handle),
         Value::Object(object) => {
             zun_gc::with_current_heap(|heap| heap.boxed_function(*object))
+                .or_else(|| callable_proxy_handle(*object))
         }
         Value::Any(any) => {
             let inner = zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap))?;
@@ -1431,6 +1432,24 @@ pub(crate) fn callback_handle(value: &Value) -> Option<zun_core::FunctionHandle>
         }
         _ => None,
     }
+}
+
+/// The function value a callable proxy stands for where a function is expected
+/// (`xs.map(proxy)`): calling it performs the proxy's `[[Call]]` (§10.5.12),
+/// with the handle's environment keeping the proxy alive. A revoked proxy is
+/// still callable and throws when called. A proxy's target exists before the
+/// proxy does, so the forward through a chain of proxies is finite.
+fn callable_proxy_handle(object: zun_gc::Obj) -> Option<zun_core::FunctionHandle> {
+    let callable = zun_gc::with_current_heap(|heap| {
+        (heap.proxy_target(object).is_some() || heap.proxy_is_revoked(object))
+            && heap.proxy_is_callable(object)
+    });
+    callable.then(|| {
+        zun_core::FunctionHandle::new_builtin_method_with_env(
+            crate::property_ops::BUILTIN_PROXY_FORWARD,
+            object.addr() as usize,
+        )
+    })
 }
 
 /// Which of the probes ahead of the main dispatch can ever answer a name,

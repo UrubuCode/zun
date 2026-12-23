@@ -597,6 +597,11 @@ function __zunNotConstructor(name: string): any {
     throw new TypeError(name + " is not a constructor");
 }
 
+// §10.2.2: the `this` of a derived constructor before `super()` has bound it.
+function __zunThisBeforeSuper(): any {
+    throw new ReferenceError("Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+}
+
 // `new Iterator()`: an abstract base refuses *direct* construction, while a
 // subclass reaching it through `super()` is fine. The two differ only in
 // `new.target`, and the checker separates them by syntax: only the literal
