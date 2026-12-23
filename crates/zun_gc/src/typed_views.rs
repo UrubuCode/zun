@@ -29,6 +29,18 @@ impl Heap {
         self.data_view_len(object)
     }
 
+    /// `IsViewOutOfBounds` (§25.3.1.1) for a `DataView`: the buffer is
+    /// detached, or shrank below the view's window. `None` when `object` is not
+    /// a data view.
+    pub fn data_view_out_of_bounds(&self, object: Obj) -> Option<bool> {
+        let view = self.data_views.get(&(object.addr() as usize))?;
+        let buffer = unsafe { Obj::from_addr(object.field(0) as *mut u64) };
+        if self.buffer_detached(buffer) == Some(true) {
+            return Some(true);
+        }
+        Some(view.resolve(self.buffer_len(buffer)?).is_none())
+    }
+
     pub fn typed_array_byte_len(&self, object: Obj) -> Option<usize> {
         let (buffer, view) = self.typed_views.get(&(object.addr() as usize))?;
         let buffer_len = self.buffer_len(*buffer)?;

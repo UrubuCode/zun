@@ -590,11 +590,21 @@ pub(crate) fn install_prototype_methods(heap: &mut zun_gc::Heap, proto: zun_gc::
             heap.dynamic_set_symbol_attributes(proto, id, Some(false), Some(true));
             continue;
         }
+        // `%TypedArray%.prototype.toString` is the same function object as
+        // `Array.prototype.toString` (§23.2.3.32).
+        let kind = if class == "TypedArray" && name == "toString" {
+            prototype_methods_of("Array")
+                .into_iter()
+                .find(|(_, method)| *method == "toString")
+                .map_or(kind, |(array_kind, _)| array_kind)
+        } else {
+            kind
+        };
         heap.dynamic_set_method(proto, name, zun_core::FunctionHandle::new_builtin_method(kind));
         // In the specification `Array.prototype[Symbol.iterator]` *is* the same
         // function object as `Array.prototype.values`, so it is installed under
-        // both keys.
-        if class == "Array" && name == "values" {
+        // both keys. `%TypedArray%.prototype` does the same (§23.2.3.37).
+        if matches!(class, "Array" | "TypedArray") && name == "values" {
             heap.dynamic_set_symbol_method(
                 proto,
                 zun_core::WellKnownSymbol::Iterator.id(),

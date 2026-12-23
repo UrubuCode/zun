@@ -3303,9 +3303,44 @@ impl Interp<'_> {
             PropKey::Sym(symbol) => {
                 let any = zun_gc::with_current_heap_mut(|heap| value_arg.box_any(heap))
                     .unwrap_or_else(zun_core::Any::null);
+                // OrdinarySetWithOwnDescriptor (§10.1.9.2). This arm used to
+                // create or overwrite unconditionally, consulting neither the
+                // own property's writability, nor an own accessor, nor the
+                // prototype chain -- so `Reflect.set(Math, Symbol.toStringTag,
+                // "Nope")` reported success and really changed the brand, where
+                // §21.3.1.9 makes that tag non-writable.
+                if zun_gc::with_current_heap(|heap| heap.dynamic_has_symbol_key(target, symbol)) {
+                    let (getter, setter, writable) = zun_gc::with_current_heap(|heap| {
+                        (
+                            heap.dynamic_symbol_getter(target, symbol),
+                            heap.dynamic_symbol_setter(target, symbol),
+                            heap.dynamic_is_symbol_writable(target, symbol),
+                        )
+                    });
+                    if getter.is_some() || setter.is_some() {
+                        let Some(setter) = setter else {
+                            return Ok(Value::Bool(false));
+                        };
+                        let args = self.with_this_arg(setter, target, vec![value_arg.clone()]);
+                        self.invoke_function_value(setter, args)?;
+                        return Ok(Value::Bool(true));
+                    }
+                    if !writable {
+                        return Ok(Value::Bool(false));
+                    }
+                    zun_gc::with_current_heap_mut(|heap| {
+                        heap.dynamic_set_symbol(target, symbol, any);
+                    });
+                    return Ok(Value::Bool(true));
+                }
+                // Not own: the first holder up the chain decides. The step is
+                // `Object.getPrototypeOf`, not the stored dynamic link, because
+                // a native `Map` reaches `Map.prototype` only through its brand.
+                if let Some(answer) = self.inherited_symbol_set_refusal(target, symbol)? {
+                    return Ok(Value::Bool(answer));
+                }
                 let ok = zun_gc::with_current_heap_mut(|heap| {
-                    let exists = heap.dynamic_get_symbol(target, symbol).is_some();
-                    if exists || heap.dynamic_is_extensible(target) {
+                    if heap.dynamic_is_extensible(target) {
                         heap.dynamic_set_symbol(target, symbol, any);
                         true
                     } else {
@@ -4158,15 +4193,26 @@ impl Interp<'_> {
             );
             let handle = zun_core::FunctionHandle::new_builtin_method(ctor_kind);
             heap.dynamic_set_method(proto, "constructor", handle);
-            // §27.3.3.2 also gives this object a `prototype` of its own (the
-            // shared `%GeneratorPrototype%`), but defining it here shadows the
-            // per-function `prototype` of a generator *method*: a class-owned
-            // method never materialises its own, so the chain lookup would
-            // answer the shared level instead and
-            // `Bag.range.prototype === Object.getPrototypeOf(bag.range())`
-            // stopped holding. It waits for a function value to own its
-            // prototype.
-            let _ = shared_prototype;
+            // §27.3.3.2: `.prototype` is the shared `%GeneratorPrototype%`,
+            // read-only and configurable.
+            //
+            // The first attempt at this shadowed a generator *method*'s own
+            // `prototype`, because `ensure_function_prototype` returned early
+            // for any method closure and so a class-owned generator never
+            // materialised one -- the read then walked up to here.
+            // GeneratorMethod does create a generator function object, which
+            // owns a `prototype`, so that early return no longer applies to a
+            // generator and the own property wins again.
+            if let Some(shared) = shared_prototype {
+                heap.dynamic_define_data(
+                    proto,
+                    "prototype",
+                    zun_core::Any::object(shared.addr() as usize),
+                    false,
+                    false,
+                    true,
+                );
+            }
             let brand = zun_core::Any::string(heap.intern_string(tag));
             heap.dynamic_define_symbol(
                 proto,

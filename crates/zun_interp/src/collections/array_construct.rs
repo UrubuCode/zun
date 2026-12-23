@@ -645,31 +645,22 @@ impl<'a> Interp<'a> {
                         }
                         // A typed array is read element by element through the
                         // shared view reader, so a BigInt kind yields BigInts.
+                        // An own callable `@@iterator` takes the iteration
+                        // protocol below; an `undefined` one means array-like.
                         if name == "arrayFrom"
                             && crate::typed_arrays::element_len(source).is_some()
                         {
-                            return Ok(Value::Object(self.typed_array_snapshot(source)));
-                        }
-                        // A typed array copies its numeric elements into a plain array.
-                        if let Some(count) = crate::typed_arrays::element_len(source) {
-                            let result =
-                                zun_gc::with_current_heap_mut(|heap| heap.alloc_array(count));
-                            for index in 0..count {
-                                if let Some(value) =
-                                    crate::typed_arrays::read_element(source, index)
-                                {
-                                    zun_gc::with_current_heap_mut(|heap| {
-                                        if let Some(any) = value.box_any(heap) {
-                                            heap.array_set(result, index, any);
-                                        }
-                                    });
-                                }
+                            let own = crate::typed_dyn::own_view_iterator(source);
+                            if own.is_none()
+                                && zun_gc::with_current_heap(|heap| {
+                                    heap.typed_array_out_of_bounds(source)
+                                }) == Some(true)
+                            {
+                                return Err(crate::typed_dyn::detached_iteration_error());
                             }
-                            if name == "arrayFrom" {
-                                return Ok(Value::Object(result));
+                            if own != Some(false) {
+                                return Ok(Value::Object(self.typed_array_snapshot(source)));
                             }
-                            // Mapped form: fall through with the copy as the source.
-                            let _ = result;
                         }
                         let Some(length) = zun_gc::with_current_heap(|heap| {
                             heap.array_len(source).filter(|_| {

@@ -472,9 +472,12 @@ impl Heap {
         self.alloc_array_iterator_mode(array, 0)
     }
 
-    /// Live array iterator: mode 0 = values, 1 = keys, 2 = entries.
+    /// Live array iterator over an array or a typed array: mode 0 = values,
+    /// 1 = keys, 2 = entries.
     pub fn alloc_array_iterator_mode(&mut self, array: Obj, mode: u8) -> Option<Obj> {
-        self.array_len(array)?;
+        if self.typed_array_element(array).is_none() {
+            self.array_len(array)?;
+        }
         let iterator = self.alloc(0, zun_core::RuntimeKind::ArrayIterator, 1);
         iterator.set_field(0, array.addr() as u64);
         self.array_iterators.insert(

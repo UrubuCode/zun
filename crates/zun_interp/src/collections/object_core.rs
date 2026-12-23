@@ -78,6 +78,11 @@ impl<'a> Interp<'a> {
                 let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let mut keys: Vec<String> = Vec::new();
                 if is_dynamic {
+                    // A typed array's element indices precede the expandos.
+                    for index in 0..crate::typed_arrays::element_len(obj).unwrap_or(0) {
+                        seen.insert(index.to_string());
+                        keys.push(index.to_string());
+                    }
                     let mut current = obj;
                     for _ in 0..256 {
                         let own = zun_gc::with_current_heap(|heap| {

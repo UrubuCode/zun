@@ -904,7 +904,7 @@ impl<'a> Interp<'a> {
                     heap.is_dynamic_object(obj) && heap.dynamic_get(obj, name).is_some()
                 });
                 if !shadowed {
-                    return Ok(None);
+                    return self.typed_view_to_text(obj);
                 }
                 rejected = true;
             }
@@ -935,7 +935,18 @@ impl<'a> Interp<'a> {
                 "TypeError: Cannot convert object to primitive value".into(),
             ));
         }
-        Ok(None)
+        self.typed_view_to_text(obj)
+    }
+
+    /// The text a typed array converts to: its `toString` is
+    /// `Array.prototype.toString`, which joins it (a detached view is a
+    /// TypeError). `None` for every other object.
+    fn typed_view_to_text(&mut self, obj: zun_gc::Obj) -> Result<Option<Value>, RunError> {
+        if crate::typed_arrays::element_of(obj).is_none() {
+            return Ok(None);
+        }
+        let joined = self.typed_array_apply(obj, "join", &[])?;
+        Ok(Some(unbox_arg(&joined)?))
     }
 
     /// ToPrimitive over a Proxy: `[Symbol.toPrimitive]`, then `valueOf` /

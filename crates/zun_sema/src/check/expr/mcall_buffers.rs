@@ -232,7 +232,9 @@ impl Checker<'_> {
                     length
                 }
                 None => hir::Expr {
-                    kind: hir::ExprKind::Number(-1.0),
+                    // `i64::MIN` (exact as an f64) marks the omitted argument,
+                    // so a user-written `transfer(-1)` stays a RangeError.
+                    kind: hir::ExprKind::Number(i64::MIN as f64),
                     ty: Ty::Int(IntKind::I64),
                     span,
                 },

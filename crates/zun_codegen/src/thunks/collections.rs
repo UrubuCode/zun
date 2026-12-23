@@ -354,6 +354,11 @@ pub extern "C" fn zun_jit_array_iterator_new(array: i64) -> i64 {
 /// admits this only on a local written solely by `arrayIteratorNew`, so the
 /// iterator is always valid; an unknown one reads as exhausted rather than
 /// raising (Tier 0 raises `BadToken`).
+///
+/// Limit: this thunk and `zun_jit_array_iterator_next` cannot throw. Over a
+/// detached typed array Tier 0 raises a TypeError, while here the walk would
+/// just end. Only array sources are lowered today (`<kind>ArrayIteratorNew`
+/// keeps a typed-array loop in Tier 0).
 pub extern "C" fn zun_jit_array_iterator_done(iterator: i64) -> i32 {
     let iterator = unsafe { zun_gc::Obj::from_addr(iterator as *mut u64) };
     zun_gc::with_current_heap(|heap| heap.array_iterator_done(iterator)).unwrap_or(true) as i32

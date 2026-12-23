@@ -349,11 +349,16 @@ impl Checker<'_> {
         // one element, routed to the kind's `get` intrinsic.
         if let Ty::BufferView(kind) = object.ty {
             let mut index = self.check_expr(cx, index);
-            Self::coerce_index_literal(cx, &mut index, Ty::Int(IntKind::U64));
-            if index.ty == Ty::F64 {
-                index = self.coerce_array_index(index);
+            // A 64-bit element is a BigInt at JS index syntax (§10.4.5.16),
+            // which only the dynamic read can answer; `.get(i)` stays native.
+            let wide = Self::is_wide_element(kind);
+            if !wide {
+                Self::coerce_index_literal(cx, &mut index, Ty::Int(IntKind::U64));
+                if index.ty == Ty::F64 {
+                    index = self.coerce_array_index(index);
+                }
             }
-            if !index.ty.is_int() && !index.ty.is_error() {
+            if wide || (!index.ty.is_int() && !index.ty.is_error()) {
                 // A non-integer key (`view["1"]`, `view[any]`) follows
                 // ToPropertyKey at run time.
                 return hir::Expr {

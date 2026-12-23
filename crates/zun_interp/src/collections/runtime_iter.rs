@@ -61,31 +61,13 @@ impl<'a> Interp<'a> {
             return zun_gc::with_current_heap_mut(|heap| heap.alloc_array_iterator(source))
                 .ok_or(RunError::BadToken);
         }
-        // A typed array reached through `any` (`for (const v of this)` in a
-        // native-backed subclass, a spread of a dynamic value) iterates its
-        // elements. The iterator walks a snapshot taken here, so a write made
-        // during the loop is not observed, unlike the live built-in iterator.
-        if zun_gc::with_current_heap(|heap| {
-            heap.typed_array_element(source).is_some()
-                && heap
-                    .dynamic_get_symbol_function(source, iterator_id)
-                    .is_none()
-        }) {
-            let length = crate::typed_arrays::element_len(source).unwrap_or(0);
-            let elements: Vec<Value> = (0..length)
-                .map(|index| {
-                    crate::typed_arrays::read_element(source, index).unwrap_or(Value::Void)
-                })
-                .collect();
-            return zun_gc::with_current_heap_mut(|heap| {
-                let snapshot = heap.alloc_array(0);
-                for element in &elements {
-                    let boxed = element.box_any(heap).unwrap_or_else(zun_core::Any::void);
-                    heap.array_push(snapshot, boxed);
-                }
-                heap.alloc_array_iterator(snapshot)
-            })
-            .ok_or(RunError::BadToken);
+        // A typed array walks its live elements unless an own `@@iterator`
+        // shadows the built-in one, which the generic lookup below then runs
+        // (or refuses, when it is not callable).
+        if zun_gc::with_current_heap(|heap| heap.typed_array_element(source).is_some())
+            && crate::typed_dyn::own_view_iterator(source).is_none()
+        {
+            return crate::typed_dyn::alloc_view_iterator(source, 0);
         }
         if zun_gc::with_current_heap(|heap| heap.set_values(source)).is_some() {
             return zun_gc::with_current_heap_mut(|heap| heap.alloc_set_iterator(source))
@@ -93,20 +75,6 @@ impl<'a> Interp<'a> {
         }
         if zun_gc::with_current_heap(|heap| heap.map_entries(source)).is_some() {
             return zun_gc::with_current_heap_mut(|heap| heap.alloc_map_iterator(source))
-                .ok_or(RunError::BadToken);
-        }
-        // A typed array (a Node `Buffer`) iterates a snapshot of its elements.
-        if zun_gc::with_current_heap(|heap| heap.typed_array_element(source).is_some()) {
-            let values = self.view_collect(source);
-            let snapshot = zun_gc::with_current_heap_mut(|heap| {
-                let array = heap.alloc_array(0);
-                for value in &values {
-                    let boxed = value.box_any(heap).unwrap_or_else(zun_core::Any::void);
-                    heap.array_push(array, boxed);
-                }
-                array
-            });
-            return zun_gc::with_current_heap_mut(|heap| heap.alloc_array_iterator(snapshot))
                 .ok_or(RunError::BadToken);
         }
         // A `new String("..")` wrapper iterates its primitive by code point.
@@ -214,7 +182,11 @@ impl<'a> Interp<'a> {
             return Ok((value, false));
         }
         if let Some(done) = zun_gc::with_current_heap(|heap| heap.array_iterator_done(it)) {
+            if zun_gc::with_current_heap(|heap| heap.array_iterator_out_of_bounds(it)) {
+                return Err(crate::typed_dyn::detached_iteration_error());
+            }
             if done {
+                zun_gc::with_current_heap_mut(|heap| heap.array_iterator_complete(it));
                 return Ok((Value::Void, true));
             }
             let value = zun_gc::with_current_heap_mut(|heap| heap.array_iterator_next(it))

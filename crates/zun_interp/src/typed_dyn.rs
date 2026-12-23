@@ -790,6 +790,14 @@ impl Interp<'_> {
         } else {
             None
         };
+        // §25.3.1.1 step 9: a detached or out-of-bounds view is a TypeError,
+        // checked before the range.
+        if zun_gc::with_current_heap(|h| h.data_view_out_of_bounds(view)) == Some(true) {
+            return Err(self.view_error(
+                "TypeError",
+                "Cannot perform DataView access on a detached or out-of-bounds ArrayBuffer",
+            ));
+        }
         let view_len = zun_gc::with_current_heap(|h| h.data_view_byte_len(view)).unwrap_or(0);
         if offset.checked_add(width).is_none_or(|end| end > view_len) {
             return Err(self.view_error("RangeError", "Offset is outside the bounds of the DataView"));
@@ -1281,22 +1289,12 @@ impl Interp<'_> {
                 Ok(Some(acc))
             }
             "keys" | "values" | "entries" => {
-                let items = self.view_collect(view);
                 let mode: u8 = match member {
                     "values" => 0,
                     "keys" => 1,
                     _ => 2,
                 };
-                let iterator = zun_gc::with_current_heap_mut(|heap| {
-                    let array = heap.alloc_array(items.len());
-                    for (i, v) in items.iter().enumerate() {
-                        if let Some(boxed) = v.box_any(heap) {
-                            heap.array_set(array, i, boxed);
-                        }
-                    }
-                    heap.alloc_array_iterator_mode(array, mode)
-                });
-                Ok(iterator.map(Value::Object))
+                alloc_view_iterator(view, mode).map(|iterator| Some(Value::Object(iterator)))
             }
             _ => Ok(None),
         }
@@ -1308,6 +1306,43 @@ impl Interp<'_> {
             None => value.clone(),
         }
     }
+}
+
+/// The TypeError a typed-array iterator raises over a detached or out-of-bounds
+/// view.
+pub(crate) fn detached_iteration_error() -> RunError {
+    RunError::Native(
+        "TypeError: Cannot iterate a typed array over a detached ArrayBuffer".into(),
+    )
+}
+
+/// A live iterator over a typed array (§23.1.5.1): every step re-reads the view.
+/// `mode` is 0 values, 1 keys, 2 entries.
+pub(crate) fn alloc_view_iterator(
+    view: zun_gc::Obj,
+    mode: u8,
+) -> Result<zun_gc::Obj, RunError> {
+    if zun_gc::with_current_heap(|heap| heap.typed_array_out_of_bounds(view)) == Some(true) {
+        return Err(detached_iteration_error());
+    }
+    zun_gc::with_current_heap_mut(|heap| heap.alloc_array_iterator_mode(view, mode))
+        .ok_or(RunError::BadToken)
+}
+
+/// The own `@@iterator` of a typed array, which shadows the built-in one:
+/// `None` when there is none, `Some(true)` when it is `undefined` or `null`.
+pub(crate) fn own_view_iterator(view: zun_gc::Obj) -> Option<bool> {
+    let id = zun_core::WellKnownSymbol::Iterator.id();
+    zun_gc::with_current_heap(|heap| {
+        if heap.dynamic_symbol_getter(view, id).is_some()
+            || heap.dynamic_get_symbol_function(view, id).is_some()
+        {
+            return Some(false);
+        }
+        heap.dynamic_get_symbol(view, id).map(|any| {
+            matches!(any.tag(), zun_core::AnyTag::Void | zun_core::AnyTag::Null)
+        })
+    })
 }
 
 /// The numeric value of a property key that addresses a typed-array element
@@ -1392,6 +1427,63 @@ impl Interp<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// `[[DefineOwnProperty]]` of a typed array for an element key (§10.4.5.3),
+    /// `desc` being a normalised descriptor object. `None` when `view` is no
+    /// typed array or `key` is an ordinary one.
+    pub(crate) fn typed_view_define_element(
+        &mut self,
+        view: zun_gc::Obj,
+        key: &Value,
+        desc: zun_gc::Obj,
+    ) -> Result<Option<bool>, RunError> {
+        if crate::typed_arrays::element_of(view).is_none() {
+            return Ok(None);
+        }
+        let Some(n) = typed_numeric_key(key) else {
+            return Ok(None);
+        };
+        let len = crate::typed_arrays::element_len(view).unwrap_or(0);
+        let in_range =
+            n.fract() == 0.0 && n >= 0.0 && n < len as f64 && !(n == 0.0 && n.is_sign_negative());
+        let desc = crate::property_ops::Desc::parse(desc);
+        // Only an explicit `false` or an accessor refuses; absent fields are
+        // fine.
+        if !in_range
+            || desc.has_get
+            || desc.has_set
+            || desc.configurable == Some(false)
+            || desc.enumerable == Some(false)
+            || desc.writable == Some(false)
+        {
+            return Ok(Some(false));
+        }
+        let value = desc
+            .value_fn
+            .map(Value::Function)
+            .or_else(|| desc.value.map(Value::Any));
+        if let Some(value) = value {
+            self.view_write(view, n as usize, &value)?;
+        }
+        Ok(Some(true))
+    }
+
+    /// `[[Delete]]` of a typed array (§10.4.5.6): `Some(false)` for an in-range
+    /// element, `Some(true)` for any other numeric key, `None` when `object` is
+    /// no typed array or `key` is an ordinary one.
+    pub(crate) fn typed_view_delete(&mut self, object: zun_gc::Obj, key: &Value) -> Option<bool> {
+        crate::typed_arrays::element_of(object)?;
+        let key = unbox_arg(key).ok()?;
+        let Some(crate::property_ops::PropKey::Str(name)) = crate::property_ops::prop_key(&key)
+        else {
+            return None;
+        };
+        let n = typed_numeric_key(&Value::Str(name.into()))?;
+        let len = crate::typed_arrays::element_len(object).unwrap_or(0);
+        let in_range =
+            n.fract() == 0.0 && n >= 0.0 && n < len as f64 && !(n == 0.0 && n.is_sign_negative());
+        Some(!in_range)
     }
 }
 

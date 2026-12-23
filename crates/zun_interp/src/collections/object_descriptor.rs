@@ -554,6 +554,21 @@ impl<'a> Interp<'a> {
                     return Ok(Value::Object(proxy));
                 }
                 let obj = proxy;
+                // An element key of a typed array never becomes a property.
+                if crate::typed_arrays::element_of(obj).is_some()
+                    && crate::typed_dyn::typed_numeric_key(&key_value).is_some()
+                {
+                    zun_gc::root!(view = obj);
+                    let desc = self.normalize_descriptor(desc)?;
+                    let ok = self.typed_view_define_element(view.get(), &key_value, desc)?;
+                    if !strict {
+                        return Ok(Value::Bool(ok == Some(true)));
+                    }
+                    if ok != Some(true) {
+                        return Err(self.view_error("TypeError", "Cannot redefine property"));
+                    }
+                    return Ok(Value::Object(view.get()));
+                }
                 self.seed_bag_with_served_property(&args[0], obj, &key_value)?;
                 let defined = self.define_property_native(
                     &[Value::Object(obj), key_value, Value::Object(desc)],
@@ -626,11 +641,16 @@ impl<'a> Interp<'a> {
                             .map(|addr| unsafe { zun_gc::Obj::from_addr(addr as *mut u64) })
                             .ok_or(RunError::BadToken)?;
                     let obj = obj.get();
-                    if !self.define_own_property(
-                        obj,
-                        &crate::property_ops::PropKey::Str(name.clone()),
-                        desc,
-                    ) {
+                    let key_value = Value::Str(name.as_str().into());
+                    let defined = match self.typed_view_define_element(obj, &key_value, desc)? {
+                        Some(ok) => ok,
+                        None => self.define_own_property(
+                            obj,
+                            &crate::property_ops::PropKey::Str(name.clone()),
+                            desc,
+                        ),
+                    };
+                    if !defined {
                         return Err(RunError::Native(format!(
                             "TypeError: Cannot redefine property: {name}"
                         )));

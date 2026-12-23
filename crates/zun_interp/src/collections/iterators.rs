@@ -113,6 +113,9 @@ impl<'a> Interp<'a> {
             "arrayIteratorNext" => {
                 let iterator =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                if zun_gc::with_current_heap(|heap| heap.array_iterator_out_of_bounds(iterator)) {
+                    return Err(crate::typed_dyn::detached_iteration_error());
+                }
                 Ok(
                     zun_gc::with_current_heap_mut(|heap| heap.array_iterator_next(iterator))
                         .and_then(|value| {
@@ -124,10 +127,15 @@ impl<'a> Interp<'a> {
             "arrayIteratorDone" => {
                 let iterator =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                Ok(Value::Bool(
-                    zun_gc::with_current_heap_mut(|heap| heap.array_iterator_done(iterator))
-                        .ok_or(RunError::BadToken)?,
-                ))
+                if zun_gc::with_current_heap(|heap| heap.array_iterator_out_of_bounds(iterator)) {
+                    return Err(crate::typed_dyn::detached_iteration_error());
+                }
+                let done = zun_gc::with_current_heap_mut(|heap| heap.array_iterator_done(iterator))
+                    .ok_or(RunError::BadToken)?;
+                if done {
+                    zun_gc::with_current_heap_mut(|heap| heap.array_iterator_complete(iterator));
+                }
+                Ok(Value::Bool(done))
             }
             "setIteratorNew" => {
                 let set =

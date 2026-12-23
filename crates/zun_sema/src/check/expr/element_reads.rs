@@ -92,22 +92,26 @@ impl Checker<'_> {
         };
     }
 
+    /// Whether the elements of `kind` are 64-bit integers, which JavaScript
+    /// reads as BigInts.
+    pub(in crate::check) fn is_wide_element(kind: BufferViewKind) -> bool {
+        matches!(
+            crate::typed_arrays::method(kind, "get"),
+            Some((_, Ty::Int(k), _)) if k.bits > 32
+        )
+    }
+
     /// The un-narrowed read of `object[index]`, or the operands handed back for a
-    /// kind whose elements are not JS numbers (the 64-bit kinds are `bigint` and
-    /// keep their integer type).
+    /// kind that has no such read.
     pub(in crate::check) fn typed_element_any_read(
         kind: BufferViewKind,
         object: hir::Expr,
         index: hir::Expr,
         span: Span,
     ) -> Result<hir::Expr, (hir::Expr, hir::Expr)> {
-        let wide = matches!(
-            crate::typed_arrays::method(kind, "get"),
-            Some((_, Ty::Int(k), _)) if k.bits > 32
-        );
         let any_read = crate::typed_arrays::method(kind, "getAny")
             .and_then(|(native, _, _)| zun_natives::resolve("typedArrayAny", native));
-        let (false, Some((id, _))) = (wide, any_read) else {
+        let (false, Some((id, _))) = (Self::is_wide_element(kind), any_read) else {
             return Err((object, index));
         };
         Ok(hir::Expr {

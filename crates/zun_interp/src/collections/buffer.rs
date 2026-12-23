@@ -67,55 +67,65 @@ impl<'a> Interp<'a> {
                 Ok(Value::Object(copy))
             }
             "bufferResizableNew" => {
-                let int_at = |position: usize| -> Result<usize, RunError> {
-                    match args.get(position).ok_or(RunError::BadToken)? {
-                        Value::Int(value, _) => Ok(*value as usize),
-                        _ => Err(RunError::BadToken),
-                    }
-                };
-                let length = int_at(0)?;
-                let max = int_at(1)?;
+                // ToIndex, then the same allocation cap as `bufferNew`.
+                let length = self.buffer_length_arg(args.get(0))?;
+                let max = self.buffer_length_arg(args.get(1))?;
                 // `maxByteLength < byteLength` is a construction-time error.
                 let object =
-                    zun_gc::with_current_heap_mut(|heap| heap.alloc_resizable_buffer(length, max))
-                        .ok_or(RunError::BadToken)?;
+                    zun_gc::with_current_heap_mut(|heap| heap.alloc_resizable_buffer(length, max));
+                let Some(object) = object else {
+                    return Err(self.view_error("RangeError", "Invalid array buffer max length"));
+                };
                 Ok(Value::Object(object))
             }
             "bufferResize" => {
+                // §25.1.6.6 order: not resizable (TypeError), ToIndex
+                // (RangeError), detached (TypeError), over max (RangeError).
                 let object =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let new_length = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Int(value, _) => *value as usize,
-                    _ => return Err(RunError::BadToken),
-                };
+                if zun_gc::with_current_heap(|heap| heap.buffer_resizable(object)) != Some(true) {
+                    return Err(self.view_error(
+                        "TypeError",
+                        "Method ArrayBuffer.prototype.resize called on incompatible receiver",
+                    ));
+                }
+                let new_length = self.buffer_length_arg(args.get(1))?;
                 let ok =
                     zun_gc::with_current_heap_mut(|heap| heap.buffer_resize(object, new_length))
                         .ok_or(RunError::BadToken)?;
-                // A fixed-length buffer or an out-of-range length is a
-                // `RangeError`; surfaced through the project's native-error
-                // convention (as with other rejected buffer ops).
                 if !ok {
-                    return Err(RunError::BadToken);
+                    return Err(self.view_error(
+                        "RangeError",
+                        "ArrayBuffer.prototype.resize: Invalid length parameter",
+                    ));
                 }
                 Ok(Value::Bool(true))
             }
             "bufferTransfer" | "bufferTransferFixed" => {
                 let object =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                // A negative value is the sentinel the surface synthesizes for
-                // an omitted `newLength` ("keep the source length").
+                // `i64::MIN` is the sentinel sema synthesizes for an omitted
+                // `newLength` ("keep the source length"); any other negative is
+                // a user value and a RangeError.
                 let new_length = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Int(value, _) => (*value >= 0).then_some(*value as usize),
-                    _ => return Err(RunError::BadToken),
+                    Value::Int(i64::MIN, _) => None,
+                    other => Some(self.buffer_length_arg(Some(other))?),
                 };
                 let fixed = name == "bufferTransferFixed";
-                // A detached source, or a destination length that exceeds a
-                // resizable cap, is a `TypeError`/`RangeError`, surfaced through
-                // the project's native-error convention.
+                if zun_gc::with_current_heap(|heap| heap.buffer_detached(object)) == Some(true) {
+                    return Err(self.view_error(
+                        "TypeError",
+                        "Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer",
+                    ));
+                }
+                // The only remaining refusal is a length over a resizable cap,
+                // which leaves the source attached.
                 let transferred = zun_gc::with_current_heap_mut(|heap| {
                     heap.buffer_transfer(object, new_length, fixed)
-                })
-                .ok_or(RunError::BadToken)?;
+                });
+                let Some(transferred) = transferred else {
+                    return Err(self.view_error("RangeError", "Invalid array buffer length"));
+                };
                 Ok(Value::Object(transferred))
             }
             "bufferDetached" => {
@@ -276,6 +286,10 @@ impl<'a> Interp<'a> {
             "dataViewByteLength" => {
                 let view =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                // §25.3.4: a detached or out-of-bounds view throws. The Tier 1
+                // thunk `zun_jit_data_view_byte_length` cannot throw and
+                // answers 0 instead.
+                self.validate_data_view(view)?;
                 Ok(Value::Int(
                     zun_gc::with_current_heap(|heap| heap.data_view_byte_len(view))
                         .ok_or(RunError::BadToken)? as i64,
@@ -285,6 +299,7 @@ impl<'a> Interp<'a> {
             "dataViewByteOffset" => {
                 let view =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                self.validate_data_view(view)?;
                 Ok(Value::Int(
                     zun_gc::with_current_heap(|heap| heap.data_view_byte_offset(view))
                         .ok_or(RunError::BadToken)? as i64,
@@ -744,5 +759,32 @@ impl<'a> Interp<'a> {
             }
             _ => Err(RunError::BadToken),
         }
+    }
+
+    /// ToIndex for an `ArrayBuffer` length argument of a typed native: a
+    /// negative value or one over the `bufferNew` allocation cap is a
+    /// RangeError.
+    fn buffer_length_arg(&mut self, value: Option<&Value>) -> Result<usize, RunError> {
+        let length = match value {
+            Some(Value::Int(n, _)) => *n,
+            // Saturating, with NaN as 0, which is what ToIndex answers.
+            Some(Value::Float(n, _)) => n.trunc() as i64,
+            _ => return Err(RunError::BadToken),
+        };
+        if !(0..=(1i64 << 32)).contains(&length) {
+            return Err(self.view_error("RangeError", "Invalid array buffer length"));
+        }
+        Ok(length as usize)
+    }
+
+    /// Throws the TypeError a detached or out-of-bounds `DataView` raises.
+    fn validate_data_view(&mut self, view: zun_gc::Obj) -> Result<(), RunError> {
+        if zun_gc::with_current_heap(|heap| heap.data_view_out_of_bounds(view)) == Some(true) {
+            return Err(self.view_error(
+                "TypeError",
+                "Cannot perform DataView access on a detached or out-of-bounds ArrayBuffer",
+            ));
+        }
+        Ok(())
     }
 }

@@ -304,6 +304,31 @@ impl ArrayIterator {
     pub fn is_done(&self, array: &ArrayStorage) -> bool {
         self.next_index >= array.len()
     }
+
+    /// Whether a source of `len` elements that is not an [`ArrayStorage`] (a
+    /// typed array) has nothing left.
+    pub fn is_done_within(&self, len: usize) -> bool {
+        self.completed() || self.next_index >= len
+    }
+
+    /// [`Self::advance`] over such a source: the index to read, if any.
+    pub fn advance_within(&mut self, len: usize) -> Option<usize> {
+        if self.is_done_within(len) {
+            return None;
+        }
+        let index = self.next_index;
+        self.next_index += 1;
+        Some(index)
+    }
+
+    /// Latch completion: the iterator stays done even if the source grows.
+    pub fn complete(&mut self) {
+        self.next_index = usize::MAX;
+    }
+
+    pub fn completed(&self) -> bool {
+        self.next_index == usize::MAX
+    }
 }
 
 impl Default for ArrayIterator {

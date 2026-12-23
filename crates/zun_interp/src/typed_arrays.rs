@@ -360,31 +360,10 @@ macro_rules! typed_array_dispatch {
                         Some(Value::Bool(stored))
                     })()
                     .ok_or(RunError::BadToken),
-                    TypedOp::IteratorNew(zun_core::TypedElement::$variant) => (|| {
-                        let view = object(args.first()?)?;
-                        // Read every element first (immutable borrow, no
-                        // allocation), then build the backing array and its
-                        // iterator — so the view handle is never held across
-                        // an allocation that could move it.
-                        let length = zun_gc::with_current_heap(|heap| heap.typed_array_len(view))?;
-                        let mut elements = Vec::with_capacity(length);
-                        for index in 0..length {
-                            let element =
-                                zun_gc::with_current_heap(|heap| heap.$get(view, index))?;
-                            elements.push(ElementValue::into_value(element));
-                        }
-                        let iterator = zun_gc::with_current_heap_mut(|heap| {
-                            let array = heap.alloc_array(elements.len());
-                            for (index, value) in elements.iter().enumerate() {
-                                if let Some(boxed) = value.box_any(heap) {
-                                    heap.array_set(array, index, boxed);
-                                }
-                            }
-                            heap.alloc_array_iterator(array)
-                        })?;
-                        Some(Value::Object(iterator))
-                    })()
-                    .ok_or(RunError::BadToken),
+                    TypedOp::IteratorNew(zun_core::TypedElement::$variant) => {
+                        let view = args.first().and_then(object).ok_or(RunError::BadToken)?;
+                        crate::typed_dyn::alloc_view_iterator(view, 0).map(Value::Object)
+                    }
                     TypedOp::Fill(zun_core::TypedElement::$variant) => (|| {
                         let view = object(args.first()?)?;
                         let value = <$arg as ElementValue>::from_value(args.get(1)?)?;

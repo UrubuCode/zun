@@ -159,7 +159,12 @@ impl Interp<'_> {
         // rather than `Function.prototype`, so `constructor` and the brand
         // come from there. Answered before every other read: the function
         // paths below settle `constructor` from the realm.
-        if function_receiver {
+        // `prototype` is excluded: a function's `prototype` is always its own
+        // property, and `%GeneratorFunction.prototype%` has one of its own too
+        // (§27.3.3.2), so consulting the intrinsic first would answer the
+        // shared `%GeneratorPrototype%` for every generator function instead of
+        // that function's own object.
+        if function_receiver && name.as_str() != "prototype" {
             if let Some(found) = super::collections::callback_handle(&popped)
                 .and_then(|handle| self.function_kind_ctor(handle))
                 .map(|ctor_kind| self.function_kind_prototype(ctor_kind))
@@ -411,6 +416,23 @@ impl Interp<'_> {
         }
         // Typed array / ArrayBuffer / DataView properties.
         if let Value::Object(view) = &concrete {
+            // The `DataView` geometry getters throw over a detached or
+            // out-of-bounds buffer (§25.3.4) where a typed array answers 0.
+            if matches!(&*name, "byteLength" | "byteOffset")
+                && zun_gc::with_current_heap(|heap| heap.data_view_out_of_bounds(*view))
+                    == Some(true)
+            {
+                let exception = self.view_error(
+                    "TypeError",
+                    "Cannot perform DataView access on a detached or out-of-bounds ArrayBuffer",
+                );
+                if let RunError::Thrown(value) = &exception {
+                    if self.route_exception(body, stack, pc, next - size, value) {
+                        return Ok(ArmFlow::Continue);
+                    }
+                }
+                return Err(exception);
+            }
             if let Some(found) = self.typed_view_get(*view, &name) {
                 let boxed = zun_gc::with_current_heap_mut(|heap| found.box_any(heap));
                 push(stack, match boxed {
@@ -1536,6 +1558,24 @@ impl Interp<'_> {
                                 zun_core::Any::string(heap.intern_string(text))
                             }))
                         }
+                        // `ta[Symbol.iterator]` **is** the inherited
+                        // `%TypedArray%.prototype.values`, read through the
+                        // kind's prototype chain. An own symbol method wins.
+                        None if symbol == zun_core::WellKnownSymbol::Iterator.id()
+                            && zun_gc::with_current_heap(|heap| {
+                                heap.typed_array_element(object).is_some()
+                                    && heap.dynamic_get_symbol_function(object, symbol).is_none()
+                            }) =>
+                        {
+                            zun_gc::with_current_heap(|heap| heap.typed_array_element(object))
+                                .and_then(|kind| self.builtin_prototype_by_name(kind.js_name()))
+                                .and_then(|proto| {
+                                    crate::collections::iterator_helpers::symbol_function_in_chain(
+                                        proto, symbol,
+                                    )
+                                })
+                                .map_or(Value::Void, Value::Function)
+                        }
                         // Built-in iterables expose `[Symbol.iterator]` as a
                         // callable that produces their iterator.
                         // `arr[Symbol.iterator]` **is** `Array.prototype.values`,
@@ -2581,18 +2621,21 @@ impl Interp<'_> {
         if handle.builtin_method().is_some() || handle.is_bound() {
             return;
         }
-        // An arrow function owns no `prototype` (and is not constructible); its
-        // closure name carries the `@arrow` marker.
-        if self.is_arrow_closure(handle) || self.is_method_closure(handle) {
-            return;
-        }
-        let bag = crate::function_expando_bag(handle);
         // A generator function's `prototype` is the shared object keyed by its
         // method rid, so the `g.prototype` read and the generator-creation path
         // land on the same one; it inherits %GeneratorPrototype% and holds no
         // `constructor`, a generator being no constructor.
         let generator = self.is_generator_function(handle)
             || (handle.builtin_method().is_none() && self.method_yields(handle.method_rid()));
+        // An arrow function owns no `prototype` (and is not constructible); its
+        // closure name carries the `@arrow` marker. Nor does an ordinary method
+        // shorthand -- but a *generator* method does (GeneratorMethod creates a
+        // generator function object), and without its own one the read walked
+        // to `%GeneratorFunction.prototype%` instead.
+        if self.is_arrow_closure(handle) || (!generator && self.is_method_closure(handle)) {
+            return;
+        }
+        let bag = crate::function_expando_bag(handle);
         if generator {
             let shared = self.generator_prototype_for(handle.method_rid());
             zun_gc::with_current_heap_mut(|heap| {

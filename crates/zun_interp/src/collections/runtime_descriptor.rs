@@ -327,7 +327,12 @@ impl<'a> Interp<'a> {
         if zun_gc::with_current_heap(|heap| {
             heap.is_dynamic_object(obj) && !heap.is_instance_bag(obj)
         }) {
-            zun_gc::with_current_heap(|heap| heap.dynamic_keys(obj)).ok_or(RunError::BadToken)
+            // A typed array lists its element indices before the expandos in
+            // its table (§10.4.5.7).
+            let elements = crate::typed_arrays::element_len(obj).unwrap_or(0);
+            zun_gc::with_current_heap(|heap| heap.dynamic_keys(obj))
+                .map(|keys| (0..elements).map(|i| i.to_string()).chain(keys).collect())
+                .ok_or(RunError::BadToken)
         } else {
             let mut names: Vec<String> = self
                 .object_own_entries(obj)?

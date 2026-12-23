@@ -445,6 +445,10 @@ impl<'a> Interp<'a> {
                 if name.as_ref() == "name" && self.error_delete_assigned_name(object) {
                     return Ok(Value::Bool(true));
                 }
+                // Typed array elements cannot be deleted.
+                if let Some(deleted) = self.typed_view_delete(object, &Value::Str(name.clone())) {
+                    return Ok(Value::Bool(deleted));
+                }
                 // Arrays: an in-range index becomes a hole (unless sealed/frozen),
                 // `length` is non-configurable, anything else is a plain key.
                 if let Some(len) = zun_gc::with_current_heap(|heap| heap.array_len(object)) {
@@ -491,7 +495,17 @@ impl<'a> Interp<'a> {
                     }
                 })))
             }
-            "deleteStrict" => self.delete_strict(args),
+            "deleteStrict" => {
+                if let (Some(target), Some(key)) = (args.first().and_then(object), args.get(1)) {
+                    if self.typed_view_delete(target, key) == Some(false) {
+                        return Err(self.view_error(
+                            "TypeError",
+                            "Cannot delete a typed array element",
+                        ));
+                    }
+                }
+                self.delete_strict(args)
+            }
             "reflectSetReceiver" => self.reflect_set_receiver(args),
             "reflectGetReceiver" => self.reflect_get_receiver(args),
             "reflectRequireObject" => {
@@ -947,6 +961,68 @@ impl<'a> Interp<'a> {
     /// The next link of `current`'s prototype chain for a symbol-keyed lookup: the
     /// class prototype object of a typed instance (where instance symbol methods
     /// and accessors live), else the dynamic prototype link.
+    /// The verdict OrdinarySetWithOwnDescriptor (§10.1.9.2 step 2) reaches for
+    /// a symbol key the receiver does not own: `Some(false)` when an inherited
+    /// non-writable data property or a setterless accessor refuses the write,
+    /// `Some(true)` when an inherited setter accepted it, `None` when nothing
+    /// up the chain holds the key and the receiver may create it.
+    ///
+    /// The chain is walked with `Object.getPrototypeOf`, not the stored dynamic
+    /// link: a native `Map` reaches `Map.prototype` only through its brand, and
+    /// that is where `Map.prototype[@@toStringTag]` lives.
+    pub(crate) fn inherited_symbol_set_refusal(
+        &mut self,
+        receiver: zun_gc::Obj,
+        symbol: zun_core::SymbolId,
+    ) -> Result<Option<bool>, RunError> {
+        let mut current = receiver;
+        for _ in 0..256 {
+            let Some(parent) = self.prototype_step(current) else {
+                return Ok(None);
+            };
+            if zun_gc::with_current_heap(|heap| heap.dynamic_has_symbol_key(parent, symbol)) {
+                let (getter, setter, writable) = zun_gc::with_current_heap(|heap| {
+                    (
+                        heap.dynamic_symbol_getter(parent, symbol),
+                        heap.dynamic_symbol_setter(parent, symbol),
+                        heap.dynamic_is_symbol_writable(parent, symbol),
+                    )
+                });
+                if getter.is_some() || setter.is_some() {
+                    let Some(setter) = setter else {
+                        return Ok(Some(false));
+                    };
+                    let args = self.with_this_arg(setter, receiver, vec![Value::Void]);
+                    self.invoke_function_value(setter, args)?;
+                    return Ok(Some(true));
+                }
+                // An inherited data property only blocks the write when it is
+                // read-only; otherwise the receiver gets its own copy.
+                return Ok(if writable { None } else { Some(false) });
+            }
+            current = parent;
+        }
+        Ok(None)
+    }
+
+    /// One `Object.getPrototypeOf` step, as the brand-aware reader sees it.
+    fn prototype_step(&mut self, current: zun_gc::Obj) -> Option<zun_gc::Obj> {
+        if let Some(next) = self.symbol_chain_next(current) {
+            return Some(next);
+        }
+        let boxed = Value::Object(current);
+        let found = self
+            .call_managed_collection("objectGetPrototypeOf", &[boxed])
+            .ok()?;
+        let address = match &found {
+            Value::Object(obj) => Some(obj.addr() as usize),
+            Value::Any(any) => any.as_object(),
+            _ => None,
+        }?;
+        let next = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+        (next != current).then_some(next)
+    }
+
     pub(super) fn symbol_chain_next(&self, current: zun_gc::Obj) -> Option<zun_gc::Obj> {
         self.instance_class_prototype(current).or_else(|| {
             zun_gc::with_current_heap(|heap| heap.dynamic_prototype(current))

@@ -183,6 +183,11 @@ impl<'a> Interp<'a> {
                                 }
                             }
                         }
+                        if let Some(len) = heap.typed_array_len(current) {
+                            found = key
+                                .parse::<usize>()
+                                .is_ok_and(|index| index < len && index.to_string() == key);
+                        }
                         if !found && dynamic {
                             found = heap.dynamic_has(current, &key)
                                 || heap.dynamic_get_function(current, &key).is_some()

@@ -280,6 +280,14 @@ impl Heap {
         new_length: Option<usize>,
         fixed: bool,
     ) -> Option<Obj> {
+        // Refused before detaching: a length over the cap leaves the source
+        // usable.
+        if !fixed
+            && self.buffer_resizable(source) == Some(true)
+            && new_length.is_some_and(|len| Some(len) > self.buffer_max_byte_length(source))
+        {
+            return None;
+        }
         let (old_bytes, old_max) = self.buffer_detach(source)?;
         let target_len = new_length.unwrap_or(old_bytes.len());
         let max = if fixed { None } else { old_max };
