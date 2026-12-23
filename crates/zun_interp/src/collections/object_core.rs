@@ -980,6 +980,22 @@ impl<'a> Interp<'a> {
                         .as_class_descriptor()
                         .and_then(|t| self.user_class_rid(t))
                     {
+                        // WebIDL §3.7.1: an interface object inherits
+                        // `%Function.prototype%`; only the interface *prototype*
+                        // object inherits the inherited interface's prototype.
+                        // Answering `Error` for `DOMException` is what an
+                        // ECMAScript `class X extends Error` would report, and
+                        // DOMException is not one.
+                        if self
+                            .module
+                            .tables
+                            .type_defs
+                            .get((rid as usize).wrapping_sub(1))
+                            .is_some_and(|def| self.module.strings.get(def.name) == "DOMException")
+                        {
+                            let proto = Self::function_prototype_singleton();
+                            return Ok(Value::Any(zun_core::Any::object(proto.addr() as usize)));
+                        }
                         let base = self
                             .module
                             .tables

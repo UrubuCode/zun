@@ -440,6 +440,11 @@ pub(crate) fn define_error_prototype_fields(
     proto: zun_gc::Obj,
     class: &str,
 ) {
+    // DOMException is a WebIDL interface: `name` and `message` are accessors
+    // the class itself declares, and a data property here would clobber them.
+    if class == "DOMException" {
+        return;
+    }
     let name = zun_core::Any::string(heap.intern_string(class));
     let message = zun_core::Any::string(heap.intern_string(""));
     heap.dynamic_define_data(proto, "name", name, true, false, true);

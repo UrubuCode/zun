@@ -576,6 +576,42 @@ impl Interp<'_> {
     /// The real `Class.prototype` object of the user class with TypeDef `rid`:
     /// created on first use, anchored (non-enumerable) on the realm global so
     /// it is rooted, and linked to its base class's prototype.
+    /// Mirror a WebIDL interface's legacy constants onto its prototype object
+    /// (§3.7.5), once the statics holding their values exist.
+    ///
+    /// This cannot happen while the prototype is built: the prototype is
+    /// created before the class's static initialisers have stored anything, so
+    /// `class_own_props` reports no static fields yet. It is idempotent and
+    /// costs one property probe per prototype lookup.
+    fn mirror_webidl_constants(&self, rid: u32, proto: zun_gc::Obj) {
+        if !self.is_webidl_constant(rid, "A_A") {
+            return;
+        }
+        let constants: Vec<(String, u32, u32)> = self
+            .class_own_props(rid)
+            .into_iter()
+            .filter_map(|(name, own)| match own {
+                ClassOwn::Field(owner, frid) if self.is_webidl_constant(rid, &name) => {
+                    Some((name, owner, frid))
+                }
+                _ => None,
+            })
+            .collect();
+        if constants.is_empty() {
+            return;
+        }
+        zun_gc::with_current_heap_mut(|heap| {
+            if heap.dynamic_has_own(proto, &constants[0].0) {
+                return;
+            }
+            for (name, owner, frid) in &constants {
+                if let Some(any) = heap.static_get(*owner, *frid) {
+                    heap.dynamic_define_data(proto, name, any, false, true, false);
+                }
+            }
+        });
+    }
+
     pub(crate) fn class_prototype_object(&self, rid: u32) -> zun_gc::Obj {
         // A primitive-wrapper class has no prototype of its own: its instances
         // (and classes derived from it) inherit the constructor's prototype.
@@ -595,7 +631,9 @@ impl Interp<'_> {
             })
         };
         if let Some(address) = existing {
-            return unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+            let proto = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+            self.mirror_webidl_constants(rid, proto);
+            return proto;
         }
         let base_rid = self
             .module
@@ -754,7 +792,18 @@ impl Interp<'_> {
                 {
                     heap.dynamic_set_method(proto, name, handle);
                 }
-                if error_class.is_some() && matches!(name.as_str(), "name" | "errorName" | "stack") {
+                // The `Error` family owns data `name` on its prototype, so the
+                // managed accessor is dropped. DOMException is a WebIDL
+                // interface instead: `name` and `message` are its accessors and
+                // no data property replaces them.
+                let webidl_error = error_class.as_deref() == Some("DOMException");
+                if error_class.is_some()
+                    && !webidl_error
+                    && matches!(name.as_str(), "name" | "errorName" | "stack")
+                {
+                    continue;
+                }
+                if webidl_error && name == "errorName" {
                     continue;
                 }
                 heap.dynamic_define_accessor(proto, name, get, set, webidl_class, true);
@@ -3808,6 +3857,9 @@ impl Interp<'_> {
             };
             return Some(Self::data_descriptor_object(value, false, true));
         };
+        // WebIDL §3.7.5: a legacy interface constant is read-only and
+        // non-configurable, unlike an ordinary static field.
+        let webidl_constant = self.is_webidl_constant(rid, key);
         Some(zun_gc::with_current_heap_mut(|heap| {
             let out = heap.alloc_dynamic();
             let flag = |heap: &mut zun_gc::Heap, n: &str, f: bool| {
@@ -3820,9 +3872,9 @@ impl Interp<'_> {
                     } else if let Some(handle) = heap.static_get_function(r, frid) {
                         heap.dynamic_set_function(out, "value", handle);
                     }
-                    flag(heap, "writable", true);
+                    flag(heap, "writable", !webidl_constant);
                     flag(heap, "enumerable", true);
-                    flag(heap, "configurable", true);
+                    flag(heap, "configurable", !webidl_constant);
                 }
                 ClassOwn::Method(handle) => {
                     heap.dynamic_set_function(out, "value", handle);

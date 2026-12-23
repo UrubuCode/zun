@@ -93,9 +93,15 @@ impl<'a> Interp<'a> {
             self.instance_member_get(obj, "hasMessage"),
             Ok(Some(Value::Bool(true)))
         );
+        // A DOMException reports `message` as a prototype accessor, never as an
+        // own property (WebIDL attribute). This is not generalisable to "any
+        // class with a `message` getter": an ECMAScript subclass of `Error` with
+        // one still owns `message` after `super(msg)`, because the `Error`
+        // constructor defines it on the instance.
+        let webidl_message = self.class_chain_has_name(obj.typedef_rid(), "DOMException");
         if let Ok(Some(Value::Str(message))) = self.instance_member_get(obj, "message") {
             let inherited = self.instance_method_rid(obj, "get_message").is_some();
-            if has_message || (!message.is_empty() && !inherited) {
+            if !webidl_message && (has_message || (!message.is_empty() && !inherited)) {
                 out.push(("message".to_string(), Value::Str(message)));
             }
         }
@@ -117,6 +123,25 @@ impl<'a> Interp<'a> {
 
 impl<'a> Interp<'a> {
     /// True when the class `rid` or one of its bases is named `name`.
+    /// Whether `key` is a legacy WebIDL interface constant of the class `rid`:
+    /// an ALL_CAPS static of an interface that declares them (§3.7.5).
+    pub(crate) fn is_webidl_constant(&self, rid: u32, key: &str) -> bool {
+        if key.len() < 2
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b == b'_' || b.is_ascii_digit())
+        {
+            return false;
+        }
+        // Only DOMException for now. `Event.NONE` and its kin are reported
+        // writable by both Bun and Node, so they stay ordinary statics.
+        self.module
+            .tables
+            .type_defs
+            .get((rid as usize).wrapping_sub(1))
+            .is_some_and(|def| self.module.strings.get(def.name) == "DOMException")
+    }
+
     /// The WebIDL interface brand of the class `rid`, taken from the nearest
     /// class in its chain that has one.
     ///
