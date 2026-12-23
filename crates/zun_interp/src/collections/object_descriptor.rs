@@ -60,6 +60,55 @@ impl<'a> Interp<'a> {
     #[allow(clippy::redundant_guards)] // guard reads clearer than the equivalent pattern
     /// Whether `value` is a function or a class value, whose own properties a
     /// separate object holds (see `property_holder`).
+    /// Copy a metadata-served own property into the expando bag before a
+    /// `defineProperty` validates against it.
+    ///
+    /// A function's `name`/`length` and a built-in constructor's constants are
+    /// answered from metadata, not from storage. `defineProperty` replaces its
+    /// target with the target's bag, so validation ran against a bag that had
+    /// never heard of the property and took the "new property" branch, whose
+    /// defaults are all-false. `Object.defineProperty(Symbol, "iterator",
+    /// {value: 1})` therefore succeeded, planting a non-configurable `1`, and
+    /// a later redefinition to the real value threw.
+    fn seed_bag_with_served_property(
+        &mut self,
+        target: &Value,
+        bag: zun_gc::Obj,
+        key: &Value,
+    ) -> Result<(), RunError> {
+        let Value::Str(name) = key else {
+            return Ok(());
+        };
+        if !Self::keeps_properties_in_a_bag(target) {
+            return Ok(());
+        }
+        // Which served properties are worth seeding. A declared static of a
+        // user class keeps its slot as the truth for typed reads, so only the
+        // three function properties are seeded there.
+        let seed = match Self::class_token_of(target) {
+            Some(token) if self.user_class_rid(token).is_some() => {
+                matches!(name.as_ref(), "name" | "length" | "prototype")
+            }
+            // A built-in constructor: every key it serves, which is how
+            // `Symbol.iterator` and `Number.EPSILON` get here.
+            Some(_) => true,
+            None => matches!(name.as_ref(), "name" | "length"),
+        };
+        if !seed || zun_gc::with_current_heap(|heap| heap.dynamic_has_own(bag, name)) {
+            return Ok(());
+        }
+        let current = self.call_managed_collection(
+            "objectGetOwnPropertyDescriptor",
+            &[target.clone(), key.clone()],
+        )?;
+        if let Some(descriptor) = object(&current) {
+            zun_gc::root!(descriptor = descriptor);
+            let key = crate::property_ops::PropKey::Str(name.to_string());
+            self.define_own_property(bag, &key, descriptor.get());
+        }
+        Ok(())
+    }
+
     pub(super) fn keeps_properties_in_a_bag(value: &Value) -> bool {
         Self::class_token_of(value).is_some()
             || matches!(unbox_arg(value), Ok(Value::Function(_)))
@@ -497,6 +546,7 @@ impl<'a> Interp<'a> {
                     ProxyRoute::Target(target) => target,
                     ProxyRoute::NotProxy => proxy,
                 };
+                self.seed_bag_with_served_property(&args[0], obj, &key_value)?;
                 let defined = self.define_property_native(
                     &[Value::Object(obj), key_value, Value::Object(desc)],
                     strict,
