@@ -3639,7 +3639,26 @@ impl Interp<'_> {
                 "TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute".into(),
             ));
         }
-        Ok(out.get())
+        // The loop above reads in the order §6.2.6.5 specifies, because a
+        // field may be a getter and the call order is observable. The result
+        // object, though, must be in FromPropertyDescriptor order (§6.2.6.4),
+        // which is what `JSON.stringify` of a descriptor shows. Copy into a
+        // fresh object rather than reorder in place.
+        let ordered = zun_gc::with_current_heap_mut(|heap| {
+            let ordered = heap.alloc_dynamic();
+            for field in ["value", "writable", "get", "set", "enumerable", "configurable"] {
+                if !heap.dynamic_has_own(out.get(), field) {
+                    continue;
+                }
+                if let Some(handle) = heap.dynamic_get_function(out.get(), field) {
+                    heap.dynamic_set_function(ordered, field, handle);
+                } else if let Some(any) = heap.dynamic_get(out.get(), field) {
+                    heap.dynamic_set(ordered, field.to_owned(), any);
+                }
+            }
+            ordered
+        });
+        Ok(ordered)
     }
 
     /// `Object.defineProperty(obj, key, desc)` / `Reflect.defineProperty`.

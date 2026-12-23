@@ -248,8 +248,13 @@ impl<'a> Interp<'a> {
             });
         }
         if let Some(handle) = zun_gc::with_current_heap(|heap| heap.boxed_function(target)) {
-            let constructor =
-                self.function_is_constructor(handle) || self.coerce_ctor_name(handle).is_some();
+            // `function_is_constructor` deliberately does not reject an arrow
+            // (that rejection lives in the construct path), but §10.5.14 step 7
+            // decides the brand once, at creation, so it has to reject one
+            // here: `new new Proxy(() => 1, {construct(){…}})()` must be a
+            // TypeError and must not reach the trap.
+            let constructor = !self.is_arrow_closure(handle)
+                && (self.function_is_constructor(handle) || self.coerce_ctor_name(handle).is_some());
             return (true, constructor);
         }
         if let Some(descriptor) =

@@ -28,6 +28,18 @@ impl<'a> Interp<'a> {
                 // as a `functionBox` record; restore the callable.
                 let callee = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
                 let callee = zun_gc::with_current_heap(|heap| unbox_function_box(callee, heap));
+                // A callable proxy has `[[Call]]` but no function handle, so
+                // `call_target` refused it and `Reflect.apply(proxy, …)` threw
+                // "value is not a function" (§10.5.12).
+                if let Some(proxy) = object(&callee)
+                    .filter(|o| zun_gc::with_current_heap(|heap| heap.proxy_target(*o).is_some()))
+                {
+                    let this_arg = args.get(1).ok_or(RunError::BadToken)?.clone();
+                    let array =
+                        object(args.get(2).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                    let spread = self.read_array_values(array)?;
+                    return self.proxy_call(proxy, this_arg, spread);
+                }
                 let target = self.call_target(&callee)?;
                 let this_arg = args.get(1).ok_or(RunError::BadToken)?.clone();
                 let array =
