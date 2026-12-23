@@ -1866,10 +1866,9 @@ impl Interp<'_> {
                 if &**text == "length" {
                     return Some(Value::Float(len as f64, zun_il::NumKind::F64));
                 }
-                let index = text
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|i| i.to_string() == **text)?;
+                // §10.4.2: only a canonical index below 2^32 - 1 is an element;
+                // "4294967295" and up are ordinary string keys, read below.
+                let index = zun_core::array_index(text)? as usize;
                 Some(if index < len {
                     heap.array_get(object, index)
                         .and_then(|any| Value::unbox_any(any, heap))
@@ -2143,7 +2142,9 @@ impl Interp<'_> {
                     // A named (non-index) property of an array obeys the
                     // array's integrity level like any other own property.
                     return match key_name.as_deref() {
-                        Some(name) if name != "length" && name.parse::<usize>().is_err() => {
+                        // §10.4.2: index strings returned above, so what is
+                        // left (`"4294967295"` included) is a named key.
+                        Some(name) if name != "length" => {
                             integrity::named_store_refusal(heap, object, name)
                         }
                         _ => None,

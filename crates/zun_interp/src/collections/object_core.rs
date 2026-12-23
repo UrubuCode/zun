@@ -1179,7 +1179,20 @@ impl<'a> Interp<'a> {
                     )));
                 }
                 if let Some(mode) = zun_gc::with_current_heap(|heap| heap.array_iterator_mode(obj)) {
-                    let proto = Self::iterator_prototype_object(if mode == 3 { 2 } else { 1 });
+                    // A `matchAll` iterator is an array iterator that carries
+                    // its own tag (see `match_all_iterator`).
+                    let matches_iterator = zun_gc::with_current_heap(|heap| {
+                        heap.dynamic_has_symbol_key(
+                            obj,
+                            zun_core::WellKnownSymbol::ToStringTag.id(),
+                        )
+                    });
+                    let kind = match mode {
+                        3 => 2,
+                        _ if matches_iterator => 8,
+                        _ => 1,
+                    };
+                    let proto = Self::iterator_prototype_object(kind);
                     return Ok(Value::Any(zun_core::Any::object(proto.addr() as usize)));
                 }
                 // A generator object is linked to its function's `prototype`

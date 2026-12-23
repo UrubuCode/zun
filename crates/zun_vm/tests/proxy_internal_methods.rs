@@ -1290,3 +1290,38 @@ fn reflect_construct_takes_a_proxy_and_another_new_target() {
     );
     assert_eq!(out, ["true 1 OTHER", "1"]);
 }
+
+#[test]
+fn a_trapless_proxy_over_a_wrapper_reads_and_writes_it() {
+    let out = lines(
+        r#"const s: any = new Proxy(new String("ab"), {});
+        console.log(JSON.stringify(Object.assign({}, s)), s[1], s.length);
+        const n: any = new Proxy(new Number(3), {});
+        Object.assign(n, { extra: "E" });
+        console.log(n.extra, Object.keys(n).join("|"));"#,
+    );
+    // §10.4.3.5 for the string's own properties, §10.1.9.2 for the write.
+    assert_eq!(out, [r#"{"0":"a","1":"b"} b 2"#, "E extra"]);
+}
+
+#[test]
+fn a_proxy_over_a_bare_object_has_no_primitive_value() {
+    let out = attempting(
+        r#"const seen: string[] = [];
+        const p: any = new Proxy(Object.create(null), {
+            get(t: any, k: any, r: any): any { seen.push(String(k)); return Reflect.get(t, k, r); },
+        });
+        attempt("concat", () => p + "");
+        console.log(seen.join(","));
+        attempt("string", () => String(p));"#,
+    );
+    // §7.1.1.1 OrdinaryToPrimitive step 4, with no inherited `toString`.
+    assert_eq!(
+        out,
+        [
+            "concat=throw:TypeError",
+            "Symbol(Symbol.toPrimitive),valueOf,toString",
+            "string=throw:TypeError"
+        ]
+    );
+}

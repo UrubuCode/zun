@@ -366,6 +366,16 @@ fn convert_static_member_call(
                     && matches!(&proto.object, Expression::Identifier(id) if id.name == "String")
                     && !args.is_empty()
                     && !matches!(args[0], Expr::Spread { .. })
+                    // §22.1.3: these four hand a searcher object the receiver
+                    // before any ToString, so only a literal searcher (which
+                    // has no hook) may take the rewrite.
+                    && !(matches!(
+                        method_member.property.name.as_str(),
+                        "match" | "replace" | "search" | "split"
+                    ) && !matches!(
+                        args.get(1),
+                        None | Some(Expr::String { .. } | Expr::RegexLiteral { .. })
+                    ))
                 {
                     let mut rest = args;
                     let this_arg = rest.remove(0);

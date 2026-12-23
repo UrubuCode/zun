@@ -368,6 +368,12 @@ impl Interp<'_> {
                 zun_core::WellKnownSymbol::ToStringTag.id(),
                 zun_core::FunctionHandle::new_builtin_method(BUILTIN_TA_TAG),
             );
+            // §23.2.3.38: the accessor is not enumerable.
+            heap.dynamic_set_symbol_enumerable(
+                proto,
+                zun_core::WellKnownSymbol::ToStringTag.id(),
+                false,
+            );
             proto
         })
     }
@@ -1121,7 +1127,7 @@ impl Interp<'_> {
             // non-writable, non-enumerable, configurable data property).
             for tagged in [
                 "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "Promise", "ArrayBuffer",
-                "DataView", "Symbol", "BigInt",
+                "DataView", "Symbol", "BigInt", "SharedArrayBuffer",
             ] {
                 if is_class(heap, tagged) {
                     let tag = zun_core::Any::string(heap.intern_string(tagged));
@@ -1324,11 +1330,13 @@ impl Interp<'_> {
                         heap.dynamic_mark_symbol_readonly(proto, zun_core::WellKnownSymbol::ToStringTag.id());
                     }
                 }
-                1 | 2 => {
-                    let (next, tag) = if kind == 1 {
-                        (BUILTIN_ARRAY_ITER_NEXT, "Array Iterator")
-                    } else {
-                        (BUILTIN_STRING_ITER_NEXT, "String Iterator")
+                // Kind 8 is %RegExpStringIteratorPrototype% (§22.2.9.2): the
+                // match iterator is array-backed, so it steps like one.
+                1 | 2 | 8 => {
+                    let (next, tag) = match kind {
+                        1 => (BUILTIN_ARRAY_ITER_NEXT, "Array Iterator"),
+                        2 => (BUILTIN_STRING_ITER_NEXT, "String Iterator"),
+                        _ => (BUILTIN_ARRAY_ITER_NEXT, "RegExp String Iterator"),
                     };
                     heap.dynamic_set_function(
                         proto,
@@ -4600,6 +4608,8 @@ impl Interp<'_> {
                 brand,
                 false,
             );
+            // §27.3.3: `@@toStringTag` is read-only.
+            heap.dynamic_mark_symbol_readonly(proto, zun_core::WellKnownSymbol::ToStringTag.id());
             let global = heap.global_object();
             heap.dynamic_define(
                 global,

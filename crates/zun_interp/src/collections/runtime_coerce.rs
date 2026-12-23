@@ -998,6 +998,9 @@ impl<'a> Interp<'a> {
             ["valueOf", "toString"]
         };
         let mut rejected = false;
+        // The innermost target has a `null` prototype, so there is no inherited
+        // `toString` to stand in for a missing one.
+        let mut bare = false;
         for name in order {
             let method = self.proxy_dynamic_get(proxy.get(), name)?;
             if let Value::Function(handle) = unbox_arg(&method)? {
@@ -1020,10 +1023,18 @@ impl<'a> Interp<'a> {
                 if let Some(text) = self.array_join_dyn(base, ",")? {
                     return Ok(Some(Value::Str(text.into())));
                 }
-                return Ok(None);
+                bare = zun_gc::with_current_heap(|heap| {
+                    heap.dynamic_prototype(base)
+                        .is_some_and(|proto| proto.as_object().is_none())
+                });
+                if !bare {
+                    return Ok(None);
+                }
             }
         }
-        if rejected {
+        // §7.1.1.1 OrdinaryToPrimitive step 4: nothing callable answered a
+        // primitive.
+        if rejected || bare {
             return Err(RunError::Native(
                 "TypeError: Cannot convert object to primitive value".into(),
             ));

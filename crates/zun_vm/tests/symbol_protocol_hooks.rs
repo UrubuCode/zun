@@ -6,11 +6,8 @@ mod common;
 
 use common::run_oxc;
 
-// §7.3.24 SpeciesConstructor must throw a TypeError when @@species is neither
-// nullish nor a constructor; Zun silently uses Array. The expectation below is
-// Node's and is correct -- the behaviour is simply not implemented, so this test
-// is the specification of that gap, not an outdated assertion.
-#[ignore = "@@species is not validated yet; see the comment above"]
+// §10.4.2.3 ArraySpeciesCreate: @@species that is neither nullish nor a
+// constructor is a TypeError, for a class that is a run-time value too.
 #[test]
 fn species_must_be_a_constructor() {
     let out = run_oxc(
@@ -50,9 +47,8 @@ fn iterator_hook_is_read_once_and_its_errors_propagate() {
     assert_eq!(out, ["a", "RangeError", "RangeError", "TypeError", "1"]);
 }
 
-// Pins the §22.2.6 RegExp symbol-method behaviour for an inherited override
-// and an uncoerced receiver. Node's output; not yet matched by Zun.
-#[ignore = "inherited RegExp symbol-method overrides are not honoured yet"]
+// §22.1.3 / §22.2.6: inherited @@match, the uncoerced receiver, overrides on a
+// regexp, and the names of the RegExp symbol methods.
 #[test]
 fn regexp_hooks_honour_inheritance_overrides_and_the_receiver() {
     let out = run_oxc(

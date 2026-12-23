@@ -190,12 +190,17 @@ impl<'a> Interp<'a> {
     /// the first holder on the chain. `None` for a plain native, which answers
     /// from its built-in class.
     pub(crate) fn native_chain_constructor(object: zun_gc::Obj) -> Option<zun_core::Any> {
-        zun_gc::with_current_heap(|heap| {
+        zun_gc::with_current_heap_mut(|heap| {
             if !is_native_carrier_value(heap, object) {
                 return None;
             }
             let mut holder = object;
             for _ in 0..256 {
+                // A function-valued property (a run-time class's
+                // `prototype.constructor`) lives in the function slot.
+                if let Some(function) = heap.dynamic_get_function(holder, "constructor") {
+                    return Value::Function(function).box_any_cell(heap);
+                }
                 if let Some(found) = heap.dynamic_get(holder, "constructor") {
                     return Some(found);
                 }

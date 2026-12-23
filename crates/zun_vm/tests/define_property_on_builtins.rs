@@ -129,3 +129,14 @@ fn an_array_element_keeps_its_attributes() {
         ]
     );
 }
+
+#[test]
+fn a_number_past_the_last_array_index_reads_a_named_property() {
+    let out = attempt(
+        "const a: any = [];\n\
+         a[4294967295] = 'beyond';\n\
+         console.log(a.length, Object.keys(a).join(), a[4294967295], a['4294967295']);",
+    );
+    // §10.4.2: 2^32 - 2 is the largest array index.
+    assert_eq!(out, ["0 4294967295 beyond beyond"]);
+}

@@ -593,6 +593,22 @@ impl Interp<'_> {
         if let Some(Some(value)) = array {
             return Ok(value);
         }
+        // §10.4.3.5 StringGetOwnProperty: a String wrapper owns its code units
+        // and `length`, which no property table lists.
+        if self.string_wrapper_owns(target, name) {
+            let text = self.string_wrapper_text(target).unwrap_or_default();
+            if name == "length" {
+                let length = zun_core::wtf16::len16(&text) as f64;
+                return Ok(Value::Float(length, zun_il::NumKind::F64));
+            }
+            let unit = name
+                .parse::<usize>()
+                .ok()
+                .and_then(|at| zun_core::wtf16::encode(&text).nth(at));
+            return Ok(unit.map_or(Value::Void, |unit| {
+                Value::Str(zun_core::wtf16::from_units(&[unit]).into())
+            }));
+        }
         if let Some(Value::Any(any)) =
             zun_gc::with_current_heap(|heap| heap.dynamic_get(target, name).map(Value::Any))
         {
@@ -712,6 +728,21 @@ impl Interp<'_> {
         // traps for those run.
         if object(&receiver) != Some(target) && Self::forwards_ordinary_set(target) {
             return self.op_set(target, key, value, receiver);
+        }
+        // §10.1.9.2: a typed instance (a class instance, a primitive wrapper)
+        // has no property table until its first expando, so the direct store
+        // below would drop the write. `Reflect.set` creates the table and
+        // honours declared fields.
+        let typed_instance = zun_gc::with_current_heap(|heap| {
+            (!heap.is_dynamic_object(target) || heap.is_instance_bag(target))
+                && heap.array_len(target).is_none()
+                && heap.boxed_function(target).is_none()
+                && target.has_typed_layout()
+        });
+        if typed_instance {
+            let answer =
+                self.reflect_set(&[Value::Object(target), key_value(key), value])?;
+            return Ok(zun_gc::with_current_heap(|heap| is_truthy(&answer, heap)));
         }
         match key {
             PropKey::Sym(symbol) => {
