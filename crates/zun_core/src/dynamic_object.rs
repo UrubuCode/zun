@@ -211,7 +211,7 @@ pub enum PropertyDescriptor {
 
 /// The canonical array index of `name` (`"0"`, `"17"`, no leading zeros, below
 /// 2^32 - 1), if it is one. Such keys enumerate first, in ascending order.
-fn array_index(name: &str) -> Option<u32> {
+pub fn array_index(name: &str) -> Option<u32> {
     if name.is_empty() || name.len() > 10 || (name.len() > 1 && name.starts_with('0')) {
         return None;
     }

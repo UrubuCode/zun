@@ -1117,7 +1117,7 @@ pub const MODULE: crate::Module = crate::Module {
         },
         NativeFn {
             name: "fromCodePoint1",
-            params: &[U32],
+            params: &[F64],
             ret: Str,
             effects: Effects::DEFAULT,
             imp: from_code_point1,

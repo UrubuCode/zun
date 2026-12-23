@@ -1237,7 +1237,7 @@ impl Interp<'_> {
         };
         if text {
             let inherited = match &key {
-                Value::Str(name) if &**name != "length" && name.parse::<usize>().is_err() => {
+                Value::Str(name) if &**name != "length" && zun_core::array_index(name).is_none() => {
                     let proto = Self::string_prototype_singleton();
                     zun_gc::with_current_heap(|heap| {
                         heap.dynamic_get_function(proto, name)
@@ -1326,10 +1326,13 @@ impl Interp<'_> {
                         text.len16() as f64,
                         zun_il::NumKind::F64,
                     )),
-                    Value::Str(name) => name
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|at| text.unit_at(at))
+                    // §10.4.3.5 StringGetOwnProperty goes through
+                    // CanonicalNumericIndexString, so only the canonical
+                    // spelling is an index. Rust's integer parse also accepts
+                    // `"01"` and `"+1"`, which made `"hello"["01"]` answer
+                    // `"e"`.
+                    Value::Str(name) => zun_core::array_index(name)
+                        .and_then(|at| text.unit_at(at as usize))
                         .map(|u| Value::Str(zun_core::wtf16::from_units(&[u]).into())),
                     _ => None,
                 };

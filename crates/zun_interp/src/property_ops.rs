@@ -1211,6 +1211,7 @@ impl Interp<'_> {
                         tag,
                         false,
                     );
+                    heap.dynamic_mark_symbol_readonly(proto, zun_core::WellKnownSymbol::ToStringTag.id());
                 }
                 5 | 6 => {
                     heap.dynamic_set_function(
@@ -1227,6 +1228,7 @@ impl Interp<'_> {
                         tag,
                         false,
                     );
+                    heap.dynamic_mark_symbol_readonly(proto, zun_core::WellKnownSymbol::ToStringTag.id());
                 }
                 3 | 4 => {
                     use super::collections::iterator_helpers as ih;
@@ -1253,6 +1255,7 @@ impl Interp<'_> {
                             tag,
                             false,
                         );
+                        heap.dynamic_mark_symbol_readonly(proto, zun_core::WellKnownSymbol::ToStringTag.id());
                     }
                 }
                 1 | 2 => {
@@ -1273,6 +1276,7 @@ impl Interp<'_> {
                         tag,
                         false,
                     );
+                    heap.dynamic_mark_symbol_readonly(proto, zun_core::WellKnownSymbol::ToStringTag.id());
                 }
                 _ => {}
             }

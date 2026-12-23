@@ -140,26 +140,40 @@ impl Checker<'_> {
             ty: Ty::String,
             span,
         };
+        // §22.1.2.2: `fromCodePoint` throws RangeError for a code that is not
+        // an integral Number, so the native has to see the fraction. Narrowing
+        // to U32 here truncated it first, and `fromCodePoint(1.5)` answered
+        // "\u0001". ToUint16 truncation belongs only to `fromCharCode`
+        // (§22.1.2.1).
+        let wanted = if method == "fromCodePoint" {
+            Ty::F64
+        } else {
+            Ty::Int(IntKind::U32)
+        };
         for arg in args {
             let mut code = self.check_expr(cx, arg);
-            coerce_numeric_literal(&mut code, Ty::Int(IntKind::U32));
+            coerce_numeric_literal(&mut code, wanted);
             if code.ty == Ty::Any || code.ty == Ty::String || code.ty == Ty::DynamicObject {
                 // A dynamic code goes through ToNumber first.
                 code = self.to_number_expr(code);
             }
-            if code.ty.is_float()
-                || (code.ty.is_int() && !self.is_assignable(code.ty, Ty::Int(IntKind::U32)))
-            {
+            let needs_convert = if wanted == Ty::F64 {
+                !code.ty.is_error() && code.ty != Ty::F64 && (code.ty.is_int() || code.ty.is_float())
+            } else {
+                code.ty.is_float()
+                    || (code.ty.is_int() && !self.is_assignable(code.ty, Ty::Int(IntKind::U32)))
+            };
+            if needs_convert {
                 let cspan = code.span;
                 code = hir::Expr {
                     kind: hir::ExprKind::Convert {
                         value: Box::new(code),
                     },
-                    ty: Ty::Int(IntKind::U32),
+                    ty: wanted,
                     span: cspan,
                 };
             }
-            if !code.ty.is_error() && !self.is_assignable(code.ty, Ty::Int(IntKind::U32)) {
+            if !code.ty.is_error() && !self.is_assignable(code.ty, wanted) {
                 self.error(
                     code.span,
                     format!("`String.{method}` expects numeric code arguments"),
