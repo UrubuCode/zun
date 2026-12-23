@@ -10,7 +10,7 @@
 //! `typed_arrays::resolve`.
 
 use super::collections::{Probes, TypedProbe};
-use super::native::{from_native_value, to_native_arg};
+use super::native::{from_native_value, owned_native_args, to_native_arg};
 use super::stack::{pop_n, push};
 use super::{Interp, RunError, Value};
 
@@ -229,7 +229,8 @@ pub(super) fn call_builtin(
         }
         _ => {}
     }
-    let native_args: Vec<zun_natives::NativeArg> = args.iter().map(to_native_arg).collect();
+    let owned = owned_native_args(&args);
+    let native_args: Vec<zun_natives::NativeArg> = owned.iter().map(to_native_arg).collect();
     let result = zun_natives::dispatch(id, &native_args, interp.output)
         .map_err(|e| native_error_to_run_error(interp, e.0))?;
     push(stack, from_native_value(result, id));

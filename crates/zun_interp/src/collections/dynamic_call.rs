@@ -280,6 +280,7 @@ impl<'a> Interp<'a> {
                                     }
                                 }
                             }
+                            let native_values = crate::native::owned_native_args(&native_values);
                             let native_args: Vec<zun_natives::NativeArg> = native_values
                                 .iter()
                                 .map(crate::native::to_native_arg)

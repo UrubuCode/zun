@@ -2,6 +2,25 @@
 
 use super::value::{round_float, wrap_int, Value};
 
+/// Own every argument whose native form has to borrow from the heap.
+///
+/// A boxed string's text lives in the heap's string table, which cannot be
+/// borrowed past `with_current_heap`, so [`to_native_arg`] alone has to leave it
+/// as an opaque `Any` carrier — that is how `print("x" + true)` used to render
+/// `[any:String]`. Materialising the text into a `Value::Str` the caller owns
+/// lets the borrow come from the caller's own storage instead.
+pub(crate) fn owned_native_args(args: &[Value]) -> Vec<Value> {
+    args.iter()
+        .map(|v| match v {
+            Value::Any(any) if any.tag() == zun_core::AnyTag::String => {
+                zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap))
+                    .unwrap_or_else(|| v.clone())
+            }
+            _ => v.clone(),
+        })
+        .collect()
+}
+
 /// Borrow a [`Value`] as the neutral native argument representation.
 pub(crate) fn to_native_arg(v: &Value) -> zun_natives::NativeArg<'_> {
     match v {
