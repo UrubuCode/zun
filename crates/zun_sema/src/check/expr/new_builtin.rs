@@ -277,7 +277,7 @@ impl Checker<'_> {
     }
 
     /// The managed-collection globals (`Map`/`Set`/`WeakMap`/`WeakSet`/
-    /// `RegExp`/`BigInt`/`FinalizationRegistry`/`Promise`) and `Array`.
+    /// `RegExp`/`BigInt`/`FinalizationRegistry`) and `Array`.
     fn try_new_collection_array(
         &mut self,
         cx: &mut FunctionCx,
@@ -293,7 +293,6 @@ impl Checker<'_> {
             "RegExp" => Some(("regexpNew", Ty::RegExp)),
             "BigInt" => Some(("bigIntNew", Ty::BigInt)),
             "FinalizationRegistry" => Some(("finalizationRegistryNew", Ty::FinalizationRegistry)),
-            "Promise" => Some(("promiseNew", Ty::Promise)),
             _ => None,
         };
         if let Some((native_name, ty)) = managed_collection {
@@ -304,12 +303,7 @@ impl Checker<'_> {
                 self.error(span, format!("`{name}` expects no constructor arguments"));
                 return Some(self.poison(span));
             }
-            let module = if name == "Promise" {
-                "promise"
-            } else {
-                "collections"
-            };
-            let Some((id, _)) = zun_natives::resolve(module, native_name) else {
+            let Some((id, _)) = zun_natives::resolve("collections", native_name) else {
                 self.error(
                     span,
                     format!("missing collection intrinsic `{native_name}`"),

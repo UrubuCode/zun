@@ -283,6 +283,7 @@ fn check_once(
         codegen_sites: Vec::new(),
         closure_spans: Vec::new(),
         replaced_methods: HashSet::new(),
+        replaced_statics: HashSet::new(),
         widened_lets: widened_lets.clone(),
         prelude_start: source.rfind(PRELUDE_MARK).map_or(u32::MAX, |at| at as u32),
         hidden_prelude_functions: HashMap::new(),
@@ -374,6 +375,7 @@ fn check_once(
     checker.collect_type_aliases(program);
     checker.collect_enums(program);
     checker.collect_replaced_methods(program);
+    checker.collect_replaced_statics(program);
     let mut classes = checker.check_classes(program);
     checker.collect_signatures(program);
     checker.collect_decorator_routing(program);
@@ -1011,6 +1013,9 @@ struct Checker<'a> {
     codegen_sites: Vec<(u32, u32)>,
     /// Methods the program replaces by assignment (see `replaced_methods`).
     replaced_methods: HashSet<String>,
+    /// Names of static methods the program assigns over; see
+    /// `collect_replaced_statics`.
+    replaced_statics: HashSet<String>,
     /// Source span of each entry of `closures`.
     closure_spans: Vec<Span>,
     source: &'a str,

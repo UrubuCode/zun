@@ -170,26 +170,14 @@ impl Checker<'_> {
         args: &[ast::Expr],
         span: Span,
     ) -> hir::Expr {
-        // `new Promise()` → an empty pending promise;
         // `new Promise(executor)` → create the promise plus
         // its resolve/reject settlers and synchronously run
         // the executor (reusing the `withResolvers` settler
-        // mechanism in the interpreter floor).
+        // mechanism in the interpreter floor). A missing or
+        // non-callable executor is a run-time TypeError
+        // (ECMA-262 §27.2.3.1 step 2).
         match args.len() {
-            0 => {
-                let Some((id, _)) = zun_natives::resolve("promise", "promiseNew") else {
-                    self.error(span, "missing Promise intrinsic `promiseNew`");
-                    return self.poison(span);
-                };
-                hir::Expr {
-                    kind: hir::ExprKind::CallBuiltin {
-                        id,
-                        args: Vec::new(),
-                    },
-                    ty: Ty::Promise,
-                    span,
-                }
-            }
+            0 => self.runtime_type_error(cx, span),
             1 => {
                 // Contextual typing: the executor receives
                 // the `resolve`/`reject` settlers, so an

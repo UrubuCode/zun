@@ -250,10 +250,11 @@ fn then_on_a_pending_promise_runs_when_it_later_resolves() {
     // only "sync" because the reaction was never driven.
     let out = run_source(
         "async function main() { \
-            let p = new Promise(); \
+            let r: any = Promise.withResolvers(); \
+            let p = r.promise as Promise; \
             p.then((x: any) => { print(x as number); }); \
             print(\"sync\"); \
-            p.resolve(5.0); }",
+            r.resolve(5.0); }",
     );
     assert_eq!(out, ["sync", "5"]);
 }
@@ -262,9 +263,10 @@ fn then_on_a_pending_promise_runs_when_it_later_resolves() {
 fn catch_on_a_pending_promise_runs_on_later_rejection() {
     let out = run_source(
         "async function main() { \
-            let p = new Promise(); \
+            let r: any = Promise.withResolvers(); \
+            let p = r.promise as Promise; \
             p.catch((e: any) => { print(e as string); }); \
-            p.reject(\"boom\"); \
+            r.reject(\"boom\"); \
             print(\"sync\"); }",
     );
     assert_eq!(out, ["sync", "boom"]);
@@ -274,9 +276,10 @@ fn catch_on_a_pending_promise_runs_on_later_rejection() {
 fn finally_on_a_pending_promise_runs_on_settle() {
     let out = run_source(
         "async function main() { \
-            let p = new Promise(); \
+            let r: any = Promise.withResolvers(); \
+            let p = r.promise as Promise; \
             p.finally(() => { print(\"cleanup\"); }); \
-            p.resolve(1.0); \
+            r.resolve(1.0); \
             print(\"sync\"); }",
     );
     assert_eq!(out, ["sync", "cleanup"]);
@@ -300,11 +303,12 @@ fn reactions_run_in_attach_order_and_chain_within_one_drain() {
     // by a reaction (the chained `d`) runs in the same drain, after c.
     let out = run_source(
         "async function main() { \
-            let p = new Promise(); \
+            let r: any = Promise.withResolvers(); \
+            let p = r.promise as Promise; \
             p.then((x: any) => { print(\"a\"); }); \
             p.then((x: any) => { print(\"b\"); }); \
             p.then((x: any) => { print(\"c\"); }).then((y: any) => { print(\"d\"); }); \
-            p.resolve(1.0); \
+            r.resolve(1.0); \
             print(\"sync\"); }",
     );
     assert_eq!(out, ["sync", "a", "b", "c", "d"]);
@@ -315,14 +319,14 @@ fn promise_all_over_pending_inputs_resolves_after_both_settle() {
     let out = run_source(
         "async function main() { \
             let a = new Array(2); \
-            let p1 = new Promise(); \
-            let p2 = new Promise(); \
-            a[0] = p1; \
-            a[1] = p2; \
+            let r1: any = Promise.withResolvers(); \
+            let r2: any = Promise.withResolvers(); \
+            a[0] = r1.promise; \
+            a[1] = r2.promise; \
             Promise.all(a).then((v: any) => { print(\"all done\"); }); \
-            p1.resolve(1.0); \
+            r1.resolve(1.0); \
             print(\"mid\"); \
-            p2.resolve(2.0); \
+            r2.resolve(2.0); \
             print(\"sync\"); }",
     );
     assert_eq!(out, ["mid", "sync", "all done"]);
@@ -419,14 +423,14 @@ fn new_promise_executor_adopts_a_promise() {
     assert_eq!(out, ["7"]);
 }
 
-/// `new Promise()` with no executor is an empty pending promise (the legacy
-/// zero-argument path). It never settles on its own, so a `race` against an
-/// already-resolved promise observes it staying pending.
+/// A `withResolvers` promise nobody settles stays pending, so a `race` against
+/// an already-resolved promise observes the latter winning.
 #[test]
-fn new_promise_without_executor_is_pending() {
+fn unsettled_with_resolvers_promise_stays_pending() {
     let out = run_source(
         "async function main() { \
-            let pending: any = new Promise(); \
+            let r: any = Promise.withResolvers(); \
+            let pending: any = r.promise; \
             let a = new Array(2); \
             a[0] = pending; \
             a[1] = Promise.resolve(5.0); \
@@ -434,6 +438,27 @@ fn new_promise_without_executor_is_pending() {
             print(v as number); }",
     );
     assert_eq!(out, ["5"]);
+}
+
+/// A missing or non-callable executor is a TypeError (ECMA-262 §27.2.3.1);
+/// a function executor still runs. Compiled with the prelude, which declares
+/// the `TypeError` class the `instanceof` checks need.
+#[test]
+fn new_promise_requires_a_callable_executor() {
+    let module = zun_compiler::compile_with_oxc(
+        "async function main() { \
+            try { new Promise(); print(\"no-throw\"); } \
+            catch (e: any) { console.log(e instanceof TypeError); } \
+            try { new Promise(42 as any); print(\"no-throw\"); } \
+            catch (e: any) { console.log(e instanceof TypeError); } \
+            let v: any = await new Promise((res: any) => { res(1.0); }); \
+            print(v as number); }",
+        true,
+    )
+    .expect("compiles");
+    let mut out = CaptureOutput::default();
+    zun_vm::execute_with(&module.write(), &mut out).expect("program should run");
+    assert_eq!(out.lines, ["true", "true", "1"]);
 }
 
 /// Resolving with a generic (non-Promise) thenable adopts it by calling

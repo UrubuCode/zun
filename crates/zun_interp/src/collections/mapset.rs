@@ -373,13 +373,14 @@ impl<'a> Interp<'a> {
                 // only the array form is accepted here.
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                // §24.2.1.1 would read `Set.prototype.add` here and use it as
-                // the adder. Not done: a patched `add` is invisible to the
-                // engine in the first place -- `installed_builtin_method`
-                // reports none even at a typed `s.add(1)` call site, while the
-                // same mechanism does see a patched `get` or `has`. Routing
-                // this path through the prelude helper would therefore be dead
-                // code. The gap is `add` itself and belongs with it.
+                // §24.2.1.1 reads `Set.prototype.add` and uses it as the adder.
+                // One check per construction, none per element. (This branch was
+                // briefly removed as dead code: a patched `add` used to be
+                // invisible to the engine, because a typed `s.add(x)` lowers to
+                // `setAddChain` and only the plain `setAdd` was intercepted.)
+                if self.installed_builtin_method("Set", "add").is_some() {
+                    return self.collection_from_helper("__zunSetFrom", source);
+                }
                 let target = zun_gc::with_current_heap_mut(|heap| heap.alloc_set());
                 let length = zun_gc::with_current_heap(|heap| heap.array_len(source))
                     .ok_or(RunError::BadToken)?;
@@ -407,7 +408,13 @@ impl<'a> Interp<'a> {
                     let empty = zun_gc::with_current_heap_mut(|heap| heap.alloc_set());
                     return Ok(Value::Any(zun_core::Any::object(empty.addr() as usize)));
                 }
-                // No replaced-adder branch here either; see `setFrom`.
+                // An object source under a replaced adder (`setFrom` has the
+                // same check).
+                if let Some(source) = object(arg) {
+                    if self.installed_builtin_method("Set", "add").is_some() {
+                        return self.collection_from_helper("__zunSetFrom", source);
+                    }
+                }
                 let target = zun_gc::with_current_heap_mut(|heap| heap.alloc_set());
                 // String: intern each code point and add it. Interned strings
                 // are referenced by a stable id, so no rooting dance is needed.

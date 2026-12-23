@@ -66,6 +66,37 @@ impl Checker<'_> {
         self.replaced_methods = found;
     }
 
+    /// Names of *static* methods a program assigns over
+    /// (`(JSON as any).stringify = wrapper`).
+    ///
+    /// A `Class.staticMethod(...)` call lowers to a direct `StaticCall` with no
+    /// property lookup, so an assignment over the static was invisible to it:
+    /// §13.3.6.1 evaluates the member expression first, and §25.5 makes
+    /// `JSON.stringify` writable. These names resolve by name instead, which is
+    /// never wrong, only slower.
+    ///
+    /// Collected separately from `collect_replaced_methods`, which returns
+    /// early when the program declares no instance methods of its own — a
+    /// program that only wraps `JSON.stringify` declares none.
+    pub(super) fn collect_replaced_statics(&mut self, program: &ast::Program) {
+        let own = &self.source[..self.source.len().min(self.prelude_start as usize)];
+        let assigned: HashSet<&str> = assigned_members(own).collect();
+        if assigned.is_empty() {
+            return;
+        }
+        // Every class, prelude included: `JSON`, `Math` and friends are prelude
+        // classes of statics.
+        self.replaced_statics = program
+            .classes
+            .iter()
+            .flat_map(|class| &class.methods)
+            .filter(|method| method.is_static && method.accessor.is_none())
+            .map(|method| self.text(&method.name))
+            .filter(|name| assigned.contains(name) && !name.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+    }
+
     /// Names a program class chain declares both as an instance field and as a
     /// method. The field is an own property and shadows the method, which the
     /// vtable cannot say, so these resolve by name too — also through a

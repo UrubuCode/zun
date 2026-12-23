@@ -209,7 +209,7 @@ function plain(a: number): number { return a + 1; }
 function withRest(a: number, ...more: number[]): number { return a + more.length; }
 function declared(this: any, a: any): any { return a; }
 function* gen(): any { yield 1; yield 2; }
-async function later(): Promise { return new Promise(); }
+async function later(): Promise { return new Promise((res: any) => {}); }
 class Box {
     value: number = 3;
     read(): number { return this.value; }

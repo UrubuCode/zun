@@ -70,10 +70,23 @@ fn resolve_route(id: u32) -> Option<Route> {
         .or_else(|| managed_array_ext_builtin(id))
         .or_else(|| managed_compression_builtin(id))
         .or_else(|| managed_number_builtin(id))?;
-    let intercept = crate::property_ops::COLLECTION_METHODS
-        .iter()
-        .find(|(.., native, _, _)| *native == name)
-        .map(|(class, member, ..)| (*class, *member));
+    // A chaining member (`Map.prototype.set`, `Set.prototype.add`) returns the
+    // collection, so a typed call lowers to its own `*Chain` native rather than
+    // the plain one named in `COLLECTION_METHODS`. Matching only the plain name
+    // left exactly those two invisible to a prototype patch, while `get`, `has`
+    // and `delete` were seen -- which is why `new Set([...])` ignored a patched
+    // `add` and `s.add(1)` did too.
+    let chain_member = match name {
+        "mapSetChain" => Some(("Map", "set")),
+        "setAddChain" => Some(("Set", "add")),
+        _ => None,
+    };
+    let intercept = chain_member.or_else(|| {
+        crate::property_ops::COLLECTION_METHODS
+            .iter()
+            .find(|(.., native, _, _)| *native == name)
+            .map(|(class, member, ..)| (*class, *member))
+    });
     let probes = Probes {
         // The Node `Buffer` brand check runs on the `...ArrayFill` natives only.
         fill: name.ends_with("ArrayFill"),

@@ -330,7 +330,12 @@ function __zunMapFrom(items: any): Map<any, any> {
 function __zunSetFrom(items: any): Set<any> {
     const set = new Set<any>();
     for (const value of items) {
-        (set as any).add(value);
+        // A *typed* call, deliberately: that is the form the engine intercepts
+        // when a program has replaced `Set.prototype.add`, which is the whole
+        // reason this helper exists (§24.2.1.1 reads the adder). An
+        // `(set as any).add(value)` goes down the dynamic path, which does not
+        // see the patch.
+        set.add(value);
     }
     return set;
 }

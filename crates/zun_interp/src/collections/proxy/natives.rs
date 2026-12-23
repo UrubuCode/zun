@@ -211,7 +211,7 @@ impl<'a> Interp<'a> {
                     } else {
                         (handle, values)
                     };
-                    return self.construct_ordinary_function(handle, handle, values);
+                    return self.construct_ordinary_function(handle, handle, values, None);
                 }
                 let proxy = args.first().and_then(object);
                 let proxy = match proxy {

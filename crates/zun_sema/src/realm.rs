@@ -56,11 +56,11 @@ pub(crate) enum CtorLowering {
         from_iterable: &'static str,
         ty: Ty,
     },
-    /// `new Promise()` → `promiseNew` (an empty pending promise); `new
-    /// Promise(executor)` → `promiseNewExecutor`, which creates the promise plus
-    /// its resolve/reject settlers (the `withResolvers` mechanism) and
-    /// synchronously invokes the executor with them (an executor throw rejects
-    /// the promise). Yields `Ty::Promise`.
+    /// `new Promise(executor)` → `promiseNewExecutor`, which creates the
+    /// promise plus its resolve/reject settlers (the `withResolvers` mechanism)
+    /// and synchronously invokes the executor with them (an executor throw
+    /// rejects the promise). Yields `Ty::Promise`. A missing or non-callable
+    /// executor is a run-time TypeError.
     Promise,
     /// `new Array(len)` → an `ArrayNew` node (`Ty::Array`).
     ArrayNew,

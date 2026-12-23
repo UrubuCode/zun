@@ -482,6 +482,25 @@ impl<'a> Interp<'a> {
                             is_truthy(&result, heap)
                         })));
                     }
+                    // §13.10.2 reads the hook with GetMethod (§7.3.11), which
+                    // throws when the value is neither undefined/null nor
+                    // callable. A non-callable one is not in the *function*
+                    // lane of the bag, so the read above misses it and the
+                    // operator silently fell through to the chain walk.
+                    let bad_hook = zun_gc::with_current_heap(|heap| {
+                        heap.dynamic_get_symbol(bag, zun_core::WellKnownSymbol::HasInstance.id())
+                            .is_some_and(|any| {
+                                !matches!(
+                                    any.tag(),
+                                    zun_core::AnyTag::Void | zun_core::AnyTag::Null
+                                )
+                            })
+                    });
+                    if bad_hook {
+                        return Err(RunError::Native(
+                            "TypeError: Symbol(Symbol.hasInstance) is not a function".into(),
+                        ));
+                    }
                     return Ok(Value::Bool(self.function_instanceof(&value, handle)?));
                 }
                 let rhs = object(args.get(1).ok_or(RunError::BadToken)?).ok_or_else(|| {

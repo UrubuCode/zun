@@ -350,6 +350,18 @@ impl Checker<'_> {
         name: &str,
         slot: hir::LocalSlot,
     ) -> bool {
+        // KNOWN GAP, measured and left alone. A closure written *above* a
+        // module-level `let` resolves the name through `global_get_expr`,
+        // because the binding is not in scope yet, while a module-level read
+        // below the declaration uses the local slot. The two can disagree:
+        // `const o = { f() { n++ } }; let n = 0; o.f();` leaves `n` at 0 for
+        // the module read while the closure sees 1. It costs two lines of
+        // `proxy-invariants-and-integrity`.
+        //
+        // Routing every module-field read through the field fixes that repro
+        // and breaks 19 fixtures (288 -> 269 of 304), so the field is NOT the
+        // authoritative home for every such binding and the real fix is to stop
+        // the two paths choosing different storage in the first place.
         cx.is_module_scope
             && self.fn_mutated_globals.contains(name)
             && cx.scopes.get(1).and_then(|s| s.get(name).copied()) == Some(slot)

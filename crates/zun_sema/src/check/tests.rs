@@ -115,7 +115,7 @@ fn rejects_private_field_access_from_a_derived_type() {
 #[test]
 fn async_source_with_await_builds_a_state_machine_plan() {
     let (hir, diagnostics) =
-        check_src("async function main(): Promise { let p = new Promise(); await p; return p; }");
+        check_src("async function main(): Promise { let p = new Promise((res: any) => {}); await p; return p; }");
     assert!(
         diagnostics.is_empty(),
         "unexpected diagnostics: {diagnostics:?}"
@@ -125,7 +125,7 @@ fn async_source_with_await_builds_a_state_machine_plan() {
 
 #[test]
 fn async_without_await_uses_the_synchronous_promise_path() {
-    let hir = check_ok("async function main(): Promise { return new Promise(); }");
+    let hir = check_ok("async function main(): Promise { return new Promise((res: any) => {}); }");
     assert!(hir.functions[0].is_async);
     assert_eq!(hir.functions[0].async_plan.as_ref().unwrap().await_count, 0);
 }
@@ -151,7 +151,7 @@ fn async_functions_require_a_promise_return_type() {
 #[test]
 fn async_plan_counts_await_states_before_lowering() {
     let (hir, diagnostics) = check_src(
-            "async function main(): Promise { let first = await new Promise(); let second = await new Promise(); return new Promise(); }",
+            "async function main(): Promise { let first = await new Promise((res: any) => {}); let second = await new Promise((res: any) => {}); return new Promise((res: any) => {}); }",
         );
     assert!(
         diagnostics.is_empty(),
@@ -183,10 +183,10 @@ fn async_await_is_rejected_inside_handlers() {
     // Async functions are coroutines now, so `await` is valid inside catch and
     // finally handlers (it used to be rejected).
     check_ok(
-            "async function main(): Promise { try { return new Promise(); } catch (e: any) { await new Promise(); return new Promise(); } }",
+            "async function main(): Promise { try { return new Promise((res: any) => {}); } catch (e: any) { await new Promise((res: any) => {}); return new Promise((res: any) => {}); } }",
         );
     check_ok(
-            "async function main(): Promise { try { return new Promise(); } finally { await new Promise(); } }",
+            "async function main(): Promise { try { return new Promise((res: any) => {}); } finally { await new Promise((res: any) => {}); } }",
         );
 }
 
@@ -226,7 +226,7 @@ fn generator_call_lowers_to_iterator_creation() {
 fn await_requires_a_promise_operand() {
     // `await` accepts any operand (a non-Promise resumes on the next tick), so
     // `await 1` type-checks; the result type is `any`.
-    check_ok("async function main(): Promise { await 1; return new Promise(); }");
+    check_ok("async function main(): Promise { await 1; return new Promise((res: any) => {}); }");
 }
 
 #[test]

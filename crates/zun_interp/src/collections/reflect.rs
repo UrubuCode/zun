@@ -389,6 +389,11 @@ impl<'a> Interp<'a> {
                 }
                 if let Some(token) = args.first().and_then(Self::class_token_of) {
                     if let Some(Value::Str(key)) = args.get(1) {
+                        // §15.7.14 makes a class's `prototype` non-configurable,
+                        // so the delete is refused rather than reported done.
+                        if key.as_ref() == "prototype" {
+                            return Ok(Value::Bool(false));
+                        }
                         let bag = Self::class_expando_bag(token);
                         if zun_gc::with_current_heap(|heap| heap.dynamic_has_own(bag, key)) {
                             return Ok(Value::Bool(zun_gc::with_current_heap_mut(|heap| {
@@ -574,7 +579,19 @@ impl<'a> Interp<'a> {
                     if !self.function_is_constructor(proto_source) || !self.function_is_constructor(handle) {
                         return Err(RunError::Native("TypeError: value is not a constructor".into()));
                     }
-                    return self.construct_ordinary_function(handle, proto_source, values);
+                    // A *class* NewTarget cannot be a `proto_source` -- it is
+                    // not a function value -- so it is carried separately and
+                    // the body reads it through `new.target`.
+                    let class_new_target = args
+                        .get(2)
+                        .filter(|value| Self::class_token_of(value).is_some())
+                        .cloned();
+                    return self.construct_ordinary_function(
+                        handle,
+                        proto_source,
+                        values,
+                        class_new_target,
+                    );
                 }
                 let token = args
                     .first()
@@ -727,7 +744,7 @@ impl<'a> Interp<'a> {
                     {
                         return Err(RunError::Native("TypeError: value is not a constructor".into()));
                     }
-                    return self.construct_ordinary_function(handle, handle, values);
+                    return self.construct_ordinary_function(handle, handle, values, None);
                 }
                 let token = match args.first().and_then(Self::class_token_of) {
                     Some(token) => token,
@@ -834,10 +851,28 @@ impl<'a> Interp<'a> {
     /// the collector relocates it, and addressed by call depth: a function that
     /// does not read `new.target` must not leave it for one it calls.
     fn set_new_target(&mut self, target: zun_core::FunctionHandle) {
+        self.set_new_target_value(Value::Function(target));
+    }
+
+    /// Like [`Self::set_new_target`] for a NewTarget that is not a function
+    /// value -- a class named by `Reflect.construct(ordinary, args, Klass)`.
+    /// A class rides the data lane of the same key; a function the function
+    /// lane, since a function does not box into `Any`.
+    fn set_new_target_value(&mut self, target: Value) {
         self.constructing_at = Some(self.call_stack.len());
         zun_gc::with_current_heap_mut(|heap| {
             let statics = heap.statics_object();
-            heap.dynamic_set_function(statics, "__newTarget", target);
+            heap.dynamic_delete(statics, "__newTarget");
+            match target {
+                Value::Function(handle) => {
+                    heap.dynamic_set_function(statics, "__newTarget", handle);
+                }
+                other => {
+                    if let Some(any) = other.box_any(heap) {
+                        heap.dynamic_set(statics, "__newTarget".to_owned(), any);
+                    }
+                }
+            }
         });
     }
 
@@ -850,8 +885,10 @@ impl<'a> Interp<'a> {
         zun_gc::with_current_heap_mut(|heap| {
             let statics = heap.statics_object();
             heap.dynamic_get_function(statics, "__newTarget")
+                .map(Value::Function)
+                .or_else(|| heap.dynamic_get(statics, "__newTarget").map(Value::Any))
         })
-        .map_or(Value::Void, Value::Function)
+        .unwrap_or(Value::Void)
     }
 
     pub(super) fn construct_ordinary_function(
@@ -859,6 +896,7 @@ impl<'a> Interp<'a> {
         handle: zun_core::FunctionHandle,
         proto_source: zun_core::FunctionHandle,
         values: Vec<Value>,
+        new_target: Option<Value>,
     ) -> Result<Value, RunError> {
         // A bound class constructs the class (§10.4.1.2). `proto_source` differs
         // from `handle` only for a `Reflect.construct` naming a `new.target`.
@@ -898,7 +936,13 @@ impl<'a> Interp<'a> {
             }
         }
         let call_args = self.with_this_arg(handle, fresh.get(), values);
-        self.set_new_target(proto_source);
+        match new_target {
+            // `Reflect.construct(ordinary, args, Klass)`: a class is not a
+            // `Value::Function`, so the caller could not pass it as
+            // `proto_source` and the body read the target itself.
+            Some(value) => self.set_new_target_value(value),
+            None => self.set_new_target(proto_source),
+        }
         let result = self.invoke_function_value(handle, call_args);
         self.constructing_at = None;
         let result = result?;

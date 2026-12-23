@@ -45,7 +45,7 @@ fn extra_osr_roots_keep_managed_objects_alive() {
 
 #[test]
 fn resumable_session_completes_synchronous_async_function() {
-    let module = zun_compiler::compile("async function main(): Promise { return new Promise(); }")
+    let module = zun_compiler::compile("async function main(): Promise { return new Promise((res: any) => {}); }")
         .expect("compile synchronous async function");
     let entry = module.entry_point.expect("entry point");
     let mut output = CaptureOutput::default();
@@ -480,7 +480,7 @@ fn generator_compaction_preserves_pending_object_state() {
 
 #[test]
 fn resumable_session_suspends_and_resumes_on_promise_settlement() {
-    let module = zun_compiler::compile("let p = new Promise(); await p;")
+    let module = zun_compiler::compile("let p = new Promise((res: any) => {}); await p;")
         .expect("compile async await function");
     let entry = module.entry_point.expect("entry point");
     let mut output = CaptureOutput::default();
@@ -512,7 +512,7 @@ fn resumable_session_suspends_and_resumes_on_promise_settlement() {
 
 #[test]
 fn resumable_session_propagates_rejected_await() {
-    let module = zun_compiler::compile("let p = new Promise(); await p;")
+    let module = zun_compiler::compile("let p = new Promise((res: any) => {}); await p;")
         .expect("compile async await function");
     let entry = module.entry_point.expect("entry point");
     let mut output = CaptureOutput::default();
@@ -539,7 +539,7 @@ fn await_of_a_pending_promise_is_gated_by_the_scheduler() {
     // The scheduler, not the host, decides when a parked `await` is
     // runnable: polling again before the promise settles keeps the frame
     // parked rather than resuming it against a still-pending promise.
-    let module = zun_compiler::compile("let p = new Promise(); await p;")
+    let module = zun_compiler::compile("let p = new Promise((res: any) => {}); await p;")
         .expect("compile async await function");
     let entry = module.entry_point.expect("entry point");
     let mut output = CaptureOutput::default();
@@ -582,7 +582,7 @@ fn await_pending_rejection_runs_an_in_body_finally_on_the_unwinding_path() {
     // now traverses the method's handler table: the `finally` around the
     // `await` runs before the rejection escapes the body.
     let module =
-        zun_compiler::compile("let p = new Promise(); try { await p; } finally { print(1.0); }")
+        zun_compiler::compile("let p = new Promise((res: any) => {}); try { await p; } finally { print(1.0); }")
             .expect("compile async try/finally await");
     let entry = module.entry_point.expect("entry point");
     let mut output = CaptureOutput::default();
@@ -611,7 +611,7 @@ fn forced_gc_while_a_frame_is_parked_preserves_the_rejection_path() {
     // A collection while the `await` frame is parked must relocate it (and
     // the promise→id bridge) without corruption; the rejection still
     // unwinds after the move.
-    let module = zun_compiler::compile("let p = new Promise(); await p;")
+    let module = zun_compiler::compile("let p = new Promise((res: any) => {}); await p;")
         .expect("compile async await function");
     let entry = module.entry_point.expect("entry point");
     let mut output = CaptureOutput::default();
@@ -642,7 +642,7 @@ fn forced_gc_while_a_frame_is_parked_preserves_the_rejection_path() {
 #[test]
 fn resumable_session_resumes_nested_async_callers() {
     let module = zun_compiler::compile(
-            "async function child(): Promise { let p = new Promise(); await p; return p; } let q = child(); await q;",
+            "async function child(): Promise { let p = new Promise((res: any) => {}); await p; return p; } let q = child(); await q;",
         )
         .expect("compile nested async functions");
     let entry = module.entry_point.expect("entry point");

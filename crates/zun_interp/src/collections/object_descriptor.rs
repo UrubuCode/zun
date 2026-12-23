@@ -505,6 +505,19 @@ impl<'a> Interp<'a> {
                     Some(Ok(Value::Function(handle))) => Some(crate::function_expando_bag(handle)),
                     _ => None,
                 };
+                // §15.7.14 makes a class's `prototype` non-configurable and
+                // non-writable, so a define is refused; it used to land in the
+                // expando bag and report success.
+                if args.first().and_then(Self::class_token_of).is_some()
+                    && matches!(args.get(1), Some(Value::Str(key)) if key.as_ref() == "prototype")
+                {
+                    if strict {
+                        return Err(RunError::Native(
+                            "TypeError: Cannot redefine property: prototype".into(),
+                        ));
+                    }
+                    return Ok(Value::Bool(false));
+                }
                 let proxy = match (args.first().and_then(Self::class_token_of), function_bag) {
                     (Some(token), _) => Self::class_expando_bag(token),
                     (None, Some(bag)) => bag,

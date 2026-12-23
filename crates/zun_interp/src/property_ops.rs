@@ -1592,10 +1592,18 @@ impl Interp<'_> {
             BUILTIN_FN_HAS_INSTANCE => {
                 // `OrdinaryHasInstance(C, O)`: a non-callable `this`, or a
                 // non-object operand, answers false.
+                let operand = _args.first().cloned().unwrap_or(Value::Void);
+                // A class value is callable too (§15.7.14) but is carried as a
+                // class descriptor, not a `Value::Function`, so
+                // `Function.prototype[Symbol.hasInstance].call(SomeClass, x)`
+                // answers false for every class. Routing that case to
+                // `instanceofClass` from here was tried and reverted: it broke
+                // the `.call` dispatch itself ("call is not a function") and
+                // turned a two-line divergence into a dead fixture. The fix
+                // belongs where `.call` resolves a class receiver, not here.
                 let Ok(Value::Function(target)) = unbox_arg(&this) else {
                     return Ok(Value::Bool(false));
                 };
-                let operand = _args.first().cloned().unwrap_or(Value::Void);
                 Ok(Value::Bool(self.function_instanceof(&operand, target)?))
             }
             k if (super::collections::iterator_helpers::BUILTIN_ITER_HELPER_BASE
@@ -3137,8 +3145,13 @@ impl Interp<'_> {
                     return Ok(Value::Bool(true));
                 }
             }
-            // A constant of a built-in constructor is read-only.
-            if matches!(&key, PropKey::Str(name) if self.builtin_constant(token, name).is_some())
+            // A constant of a built-in constructor is read-only, and so is a
+            // class's `prototype`: §15.7.14 defines it
+            // `{writable: false, enumerable: false, configurable: false}`, so
+            // every write, define and delete is refused. The write used to land
+            // in the expando bag and report success.
+            if matches!(&key, PropKey::Str(name) if name == "prototype"
+                || self.builtin_constant(token, name).is_some())
             {
                 return Ok(Value::Bool(false));
             }

@@ -953,7 +953,7 @@ impl Interp<'_> {
             return Err(self.proto_type_error("value is not a constructor"));
         };
         let values = self.read_array_values(array)?;
-        self.construct_ordinary_function(handle, handle, values)
+        self.construct_ordinary_function(handle, handle, values, None)
     }
 }
 

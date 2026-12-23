@@ -654,6 +654,28 @@ impl Checker<'_> {
         span: Span,
     ) -> Option<hir::Expr> {
         if let Some(&class_index) = self.classes_by_name.get(class_name) {
+            // A static the program assigns over resolves by name instead of
+            // through a direct `StaticCall`: §13.3.6.1 evaluates the member
+            // expression first, so `(JSON as any).stringify = wrapper` has to
+            // be seen by a later `JSON.stringify(...)`. Only a call site in the
+            // program's own source takes the slower path; prelude-internal
+            // calls keep the static dispatch.
+            if span.start < self.prelude_start
+                && self.replaced_statics.contains(self.text(method))
+                && args.len() <= 6
+                && !args.iter().any(|a| matches!(a, ast::Expr::Spread { .. }))
+            {
+                let value = self.realm_descriptor_expr(
+                    zun_natives::USER_CLASS_FLAG | (class_index + 1),
+                    span,
+                );
+                let method_text = self.text(method).to_string();
+                if let Ok(call) =
+                    self.mcall_view_dynamic_forced(cx, value, &method_text, method, args, span)
+                {
+                    return Some(call);
+                }
+            }
             if let Some(func) = self.static_method_of(class_index, self.text(method)) {
                 // A static taking the receiving class value hidden-first.
                 let hidden_class = self.static_this.contains_key(&func);

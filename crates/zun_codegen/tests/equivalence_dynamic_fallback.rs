@@ -46,7 +46,7 @@ fn managed_promise_intrinsics_preserve_interpreter_fallback_boundary() {
 #[test]
 fn managed_promise_class_methods_use_interpreter_fallback() {
     let module = compile(
-        "function main(): int { let promise = new Promise(); if (promise.isReady()) { return 1; } if (promise.state() != 0) { return 2; } promise.resolve(42.0); if (promise.isReady()) { let value = promise.result(); return 0; } return 3; }",
+        "function main(): int { let resolvers: any = Promise.withResolvers(); let promise = resolvers.promise as Promise; if (promise.isReady()) { return 1; } if (promise.state() != 0) { return 2; } resolvers.resolve(42.0); if (promise.isReady()) { let value = promise.result(); return 0; } return 3; }",
     );
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::new(&module).expect("jit builds");
@@ -60,7 +60,7 @@ fn managed_promise_class_methods_use_interpreter_fallback() {
 #[test]
 fn async_function_without_await_returns_a_promise_through_tier0() {
     let module = compile(
-        "async function immediate(): Promise { return new Promise(); } function main(): int { let promise = immediate(); return promise.state() as int; }",
+        "async function immediate(): Promise { return new Promise((res: any) => {}); } function main(): int { let promise = immediate(); return promise.state() as int; }",
     );
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::new(&module).expect("jit builds");
@@ -76,7 +76,7 @@ fn async_await_preserves_the_interpreter_fallback_boundary() {
     let module = compile(
         // A top-level `await` parks the entry frame itself (an `async function` is a
         // coroutine driven by the scheduler, so its entry returns a Promise).
-        "let p = new Promise(); await p;",
+        "let p = new Promise((res: any) => {}); await p;",
     );
     let entry = module.entry_point.expect("entry point").rid();
     let jit = zun_codegen::Jit::new(&module).expect("jit builds");
