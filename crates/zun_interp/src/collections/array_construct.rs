@@ -768,29 +768,14 @@ impl<'a> Interp<'a> {
                             let array = match drained {
                                 Ok(array) => array,
                                 Err(error) => {
-                                    // A present, non-undefined `[Symbol.iterator]` that fails is an error, not an array-like.
-                                    let present = zun_gc::with_current_heap(|heap| {
-                                        // An object literal's `[Symbol.iterator]() {}`
-                                        // lands in the symbol-**function** slot, not the
-                                        // data slot, so both have to be consulted: only
-                                        // checking the data slot made a throwing
-                                        // iterator look like a missing one, and the
-                                        // array-like fallback below answered `[]` where
-                                        // the TypeError had to propagate.
-                                        heap.dynamic_get_symbol_function(
-                                            source,
-                                            zun_core::WellKnownSymbol::Iterator.id(),
-                                        )
-                                        .is_some()
-                                            || heap
-                                                .dynamic_get_symbol(
-                                                    source,
-                                                    zun_core::WellKnownSymbol::Iterator.id(),
-                                                )
-                                                .and_then(|any| Value::unbox_any(any, heap))
-                                                .is_some_and(|v| !matches!(v, Value::Void))
-                                    });
-                                    if present {
+                                    // §23.1.2.1 steps 4-5: `GetMethod(items, @@iterator)`
+                                    // is read once; only an absent or nullish result
+                                    // selects the array-like path. `resolve_iterator`
+                                    // reports that with this message; a throwing getter,
+                                    // a non-callable hook or a throwing `next` propagates.
+                                    if !matches!(&error, RunError::Native(message)
+                                        if message == "TypeError: value is not iterable")
+                                    {
                                         return Err(error);
                                     }
                                     // An array-like object: `length` through

@@ -62,3 +62,70 @@ fn an_ordinary_object_is_unaffected() {
     // property still refuses a different value.
     assert_eq!(out, ["ok", "1|false|false|false", "TypeError"]);
 }
+
+#[test]
+fn an_array_length_value_is_coerced_or_a_range_error() {
+    let out = attempt(
+        "const a: any = [1, 2, 3];\n\
+         console.log(t(() => Object.defineProperty(a, 'length', { value: 1.5 })));\n\
+         console.log(t(() => Reflect.defineProperty(a, 'length', { value: -1 })));\n\
+         console.log(a.length);\n\
+         a.length = '1';\n\
+         console.log(a.length, JSON.stringify(a));",
+    );
+    // §10.4.2.4 steps 3-5.
+    assert_eq!(out, ["RangeError", "RangeError", "3", "1 [1]"]);
+}
+
+#[test]
+fn a_non_writable_length_leaves_the_elements_writable() {
+    let out = attempt(
+        "const a: any = [0, 1];\n\
+         Object.defineProperty(a, 'length', { value: 1, writable: false });\n\
+         console.log(Reflect.set(a, 0, 'y'), a[0], Reflect.set(a, 1, 'x'), a.length);\n\
+         console.log(t(() => a.push(9)), t(() => a.pop()), t(() => { a[3] = 1; }));\n\
+         console.log(Reflect.defineProperty(a, 'length', { writable: true }));\n\
+         console.log(Reflect.defineProperty(a, 'length', { value: 1, writable: false }));\n\
+         console.log(Reflect.defineProperty([1], 'length', { enumerable: true }));",
+    );
+    assert_eq!(
+        out,
+        [
+            "true y false 1",
+            "TypeError TypeError TypeError",
+            "false",
+            "true",
+            "false"
+        ]
+    );
+}
+
+#[test]
+fn an_array_element_keeps_its_attributes() {
+    let out = attempt(
+        "const a: any = [1, 2, 3];\n\
+         Object.defineProperty(a, '0', { writable: false });\n\
+         console.log(Reflect.set(a, 0, 9), t(() => { a[0] = 9; }), a[0]);\n\
+         Object.defineProperty(a, '1', { enumerable: false });\n\
+         const seen: string[] = [];\n\
+         for (const k in a) seen.push(k);\n\
+         console.log(Object.keys(a).join(), seen.join(), a.join(), JSON.stringify(a), a.length);\n\
+         Object.defineProperty(a, '2', { configurable: false });\n\
+         console.log(Reflect.defineProperty(a, '2', { configurable: true }));\n\
+         console.log(Reflect.defineProperty(a, '2', { enumerable: false }));\n\
+         Object.defineProperty(a, '4', { value: 5 });\n\
+         const d: any = Object.getOwnPropertyDescriptor(a, '4');\n\
+         console.log([d.value, d.writable, d.enumerable, d.configurable].join('|'), a.length);",
+    );
+    // §10.1.6.3: an attribute a new property's descriptor omits is false.
+    assert_eq!(
+        out,
+        [
+            "false TypeError 1",
+            "0,2 0,2 1,2,3 [1,2,3] 3",
+            "false",
+            "false",
+            "5|false|false|false 5"
+        ]
+    );
+}

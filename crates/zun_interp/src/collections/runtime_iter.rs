@@ -63,11 +63,15 @@ impl<'a> Interp<'a> {
         {
             return crate::typed_dyn::alloc_view_iterator(source, 0);
         }
-        if zun_gc::with_current_heap(|heap| heap.set_values(source)).is_some() {
+        // An own `@@iterator` (even `undefined`) shadows the built-in one of a
+        // Set or Map; the generic `GetMethod` below then reads it.
+        let shadowed =
+            zun_gc::with_current_heap(|heap| heap.dynamic_has_symbol_key(source, iterator_id));
+        if !shadowed && zun_gc::with_current_heap(|heap| heap.set_values(source)).is_some() {
             return zun_gc::with_current_heap_mut(|heap| heap.alloc_set_iterator(source))
                 .ok_or(RunError::BadToken);
         }
-        if zun_gc::with_current_heap(|heap| heap.map_entries(source)).is_some() {
+        if !shadowed && zun_gc::with_current_heap(|heap| heap.map_entries(source)).is_some() {
             return zun_gc::with_current_heap_mut(|heap| heap.alloc_map_iterator(source))
                 .ok_or(RunError::BadToken);
         }
@@ -1197,6 +1201,22 @@ impl<'a> Interp<'a> {
             });
         }
         if let Some(kind) = handle.builtin_method() {
+            // §22.2.6: the symbol methods of `RegExp.prototype`, installed by
+            // `regexp_prototype_singleton` as kinds 0..5 in this order.
+            const REGEXP_SYMBOL_METHODS: [(&str, f64); 5] = [
+                ("[Symbol.match]", 1.0),
+                ("[Symbol.matchAll]", 1.0),
+                ("[Symbol.replace]", 2.0),
+                ("[Symbol.search]", 1.0),
+                ("[Symbol.split]", 2.0),
+            ];
+            if let Some((label, length)) = REGEXP_SYMBOL_METHODS.get(kind as usize) {
+                return Some(if name == "name" {
+                    Value::Str((*label).into())
+                } else {
+                    Value::Float(*length, zun_il::NumKind::F64)
+                });
+            }
             return Self::builtin_method_meta(kind, name);
         }
         if let Some(ctor) = self.coerce_ctor_name(handle) {

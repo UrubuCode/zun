@@ -1178,3 +1178,115 @@ fn a_typed_array_with_an_expando_keeps_its_element_descriptors() {
     );
     assert_eq!(out, ["20", "{\"0\":10,\"1\":20,\"note\":\"N\"}"]);
 }
+
+// ---------------------------------------------------------------------------
+// Copies, `instanceof` and callable proxies
+// ---------------------------------------------------------------------------
+
+#[test]
+fn copying_a_proxy_asks_for_its_keys_once() {
+    let out = lines(
+        r#"const log: string[] = [];
+        const target: any = { a: 1 };
+        const sym = Symbol("s");
+        target[sym] = 2;
+        Object.defineProperty(target, "hidden", { value: 3, enumerable: false, configurable: true });
+        const p: any = new Proxy(target, {
+            ownKeys(t: any): any { log.push("ownKeys"); return Reflect.ownKeys(t); },
+            getOwnPropertyDescriptor(t: any, k: any): any { log.push("gopd:" + String(k)); return Reflect.getOwnPropertyDescriptor(t, k); },
+            get(t: any, k: any, r: any): any { log.push("get:" + String(k)); return Reflect.get(t, k, r); },
+        });
+        const copy: any = { ...p };
+        console.log(log.join(","), copy.a, copy[sym]);
+        log.length = 0;
+        Object.assign({}, p);
+        console.log(log.join(","));"#,
+    );
+    assert_eq!(out, ["ownKeys,gopd:a,get:a,gopd:hidden,gopd:Symbol(s),get:Symbol(s) 1 2", "ownKeys,gopd:a,get:a,gopd:hidden,gopd:Symbol(s),get:Symbol(s)"]);
+}
+
+#[test]
+fn get_own_property_descriptors_of_a_proxy_reads_no_value() {
+    let out = lines(
+        r#"const log: string[] = [];
+        const target: any = { a: 1 };
+        const sym = Symbol("s");
+        target[sym] = 2;
+        Object.defineProperty(target, "hidden", { value: 3, enumerable: false, configurable: true });
+        const p: any = new Proxy(target, {
+            ownKeys(t: any): any { log.push("ownKeys"); return Reflect.ownKeys(t); },
+            getOwnPropertyDescriptor(t: any, k: any): any { log.push("gopd:" + String(k)); return Reflect.getOwnPropertyDescriptor(t, k); },
+            get(t: any, k: any, r: any): any { log.push("get:" + String(k)); return Reflect.get(t, k, r); },
+        });
+        const all: any = Object.getOwnPropertyDescriptors(p);
+        console.log(log.join(","), all.hidden.value, all[sym].value);"#,
+    );
+    assert_eq!(out, ["ownKeys,gopd:a,gopd:hidden,gopd:Symbol(s) 3 2"]);
+}
+
+#[test]
+fn instanceof_takes_a_proxy_on_the_right() {
+    let out = lines(
+        r#"function Sum(this: any): void {}
+        const P: any = new Proxy(Sum, {});
+        const made: any = new P();
+        console.log(made instanceof P, made instanceof Sum, ({} as any) instanceof P);
+        class Klass { v: number = 1; }
+        const K: any = new Proxy(Klass, {});
+        console.log(new Klass() instanceof K, ({} as any) instanceof K);"#,
+    );
+    assert_eq!(out, ["true true false", "true false"]);
+}
+
+#[test]
+fn a_proxy_over_a_method_shorthand_is_not_a_constructor() {
+    let out = lines(
+        r#"const host = { m() { return "M"; } };
+        const p: any = new Proxy(host.m, { construct() { return {}; } });
+        try { new p(); console.log("constructed"); } catch (e: any) { console.log(e.name); }
+        console.log(p());"#,
+    );
+    assert_eq!(out, ["TypeError", "M"]);
+}
+
+#[test]
+fn the_apply_trap_receives_this_as_the_call_site_gave_it() {
+    let out = lines(
+        r#"function f(this: any): void {}
+        const seen: string[] = [];
+        const p: any = new Proxy(f, {
+            apply(t: any, self: any, args: any): any { seen.push(self === null ? "null" : typeof self); return args.length; },
+        });
+        console.log(p(1, 2), p.call({}, 3), p.apply(null, [4, 5]), Reflect.apply(p, undefined, []));
+        console.log(seen.join(","));"#,
+    );
+    assert_eq!(out, ["2 1 2 0", "undefined,object,null,undefined"]);
+}
+
+#[test]
+fn a_trapless_call_forwards_this_and_bind_goes_through_the_proxy() {
+    let out = lines(
+        r#"function who(this: any, a: number): string { return this.name + a; }
+        const p: any = new Proxy(who, {});
+        console.log(p.call({ name: "c" }, 1), p.apply({ name: "a" }, [2]), p.bind({ name: "b" })(3));"#,
+    );
+    assert_eq!(out, ["c1 a2 b3"]);
+}
+
+#[test]
+fn reflect_construct_takes_a_proxy_and_another_new_target() {
+    let out = lines(
+        r#"function Base(this: any): void { this.b = 1; }
+        let seen = false;
+        function Other(this: any): void {}
+        (Other as any).prototype.marker = "OTHER";
+        const p: any = new Proxy(Base, {
+            construct(t: any, args: any, nt: any): any { seen = nt === Other; return Reflect.construct(t, args, nt); },
+        });
+        const made: any = Reflect.construct(p, [], Other);
+        console.log(seen, made.b, made.marker);
+        const bound: any = new Proxy((Base as any).bind(null), {});
+        console.log(new bound().b);"#,
+    );
+    assert_eq!(out, ["true 1 OTHER", "1"]);
+}

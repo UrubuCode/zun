@@ -1031,22 +1031,51 @@ impl Interp<'_> {
                         .map(|len| (len, heap.array_integrity(object)))
                 });
                 if let Some((len, level)) = level_len {
-                    let wanted = any.as_int().map(|n| n as f64).or_else(|| any.as_float());
-                    if let Some(bad) = wanted.filter(|w| {
-                        !(w.is_finite() && *w >= 0.0 && w.fract() == 0.0 && *w <= 4294967295.0)
-                    }) {
-                        let _ = bad;
-                        throw_native_arm!(
-                            self,
-                            body,
-                            stack,
-                            pc,
-                            next - size,
-                            "RangeError: Invalid array length".to_string()
-                        );
-                    }
+                    zun_gc::root!(array = object);
+                    // §10.4.2.4 steps 3-5: the value is coerced with ToNumber,
+                    // and anything ToUint32 would change is a RangeError. The
+                    // `length` of an `arguments` object is an ordinary property,
+                    // which takes only a number here.
+                    let arguments = zun_gc::with_current_heap(|heap| {
+                        heap.array_is_arguments(array.get())
+                    });
+                    let wanted = if arguments
+                        && any.as_int().is_none()
+                        && any.as_float().is_none()
+                    {
+                        None
+                    } else {
+                        match self.to_array_length(&value) {
+                            Ok(wanted) => Some(wanted),
+                            Err(RunError::Native(message)) => {
+                                throw_native_arm!(self, body, stack, pc, next - size, message)
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    };
+                    let object = array.get();
+                    // The assignment evaluates to the value assigned; an object
+                    // may have moved while it was coerced.
+                    let value = match wanted {
+                        Some(n) if matches!(value, Value::Object(_)) => {
+                            Value::Float(n as f64, zun_il::NumKind::F64)
+                        }
+                        _ => value,
+                    };
                     if let Some(wanted) = wanted {
-                        let wanted = wanted as usize;
+                        // A non-writable `length` refuses even its own value.
+                        if !zun_gc::with_current_heap(|heap| {
+                            heap.array_length_is_writable(object)
+                        }) {
+                            throw_native_arm!(
+                                self,
+                                body,
+                                stack,
+                                pc,
+                                next - size,
+                                integrity::LENGTH_READ_ONLY.to_string()
+                            );
+                        }
                         if wanted != len {
                             let op = if wanted < len {
                                 integrity::ArrayOp::Remove
@@ -1813,6 +1842,12 @@ impl Interp<'_> {
                                             });
                                         }
                                     }
+                                    if matches!(found, Value::Void)
+                                        && symbol
+                                            == zun_core::WellKnownSymbol::Unscopables.id()
+                                    {
+                                        found = self.inherited_array_unscopables(object);
+                                    }
                                     found
                                 }
                             }
@@ -2082,8 +2117,7 @@ impl Interp<'_> {
                 .as_deref()
                 .and_then(|name| self.instance_declared_member(object, name));
             let refusal = zun_gc::with_current_heap(|heap| {
-                if let Some(len) = heap.array_len(object) {
-                    let level = heap.array_integrity(object);
+                if heap.array_len(object).is_some() {
                     if matches!(key, Value::Int(..) | Value::Float(..)) {
                         let index = match &key {
                             Value::Int(n, _) => *n,
@@ -2092,12 +2126,19 @@ impl Interp<'_> {
                         if index < 0 {
                             return None;
                         }
-                        let op = if (index as usize) < len {
-                            integrity::ArrayOp::Write
-                        } else {
-                            integrity::ArrayOp::Add
-                        };
-                        return integrity::array_refusal(level, op).map(str::to_owned);
+                        return heap
+                            .array_write_refusal(object, index as usize)
+                            .map(|refusal| {
+                                integrity::element_refusal_message(refusal).to_owned()
+                            });
+                    }
+                    // A canonical index string addresses the element too.
+                    if let Some(index) = key_name.as_deref().and_then(zun_core::array_index) {
+                        return heap
+                            .array_write_refusal(object, index as usize)
+                            .map(|refusal| {
+                                integrity::element_refusal_message(refusal).to_owned()
+                            });
                     }
                     // A named (non-index) property of an array obeys the
                     // array's integrity level like any other own property.

@@ -246,11 +246,64 @@ impl Heap {
         }
     }
 
-    /// Make one element of an array non-configurable.
-    pub fn array_pin_index(&mut self, object: Obj, index: usize) {
+    /// The `ELEMENT_*` bits in force on one element; `0` for a non-array.
+    pub fn array_element_attributes(&self, object: Obj, index: usize) -> u8 {
+        self.arrays
+            .get(&(object.addr() as usize))
+            .map_or(0, |array| array.element_attributes(index))
+    }
+
+    /// Record the `ELEMENT_*` bits of one element.
+    pub fn array_set_element_attributes(&mut self, object: Obj, index: usize, bits: u8) {
         if let Some(array) = self.arrays.get_mut(&(object.addr() as usize)) {
-            array.pin(index);
+            array.set_element_attributes(index, bits);
         }
+    }
+
+    /// Whether any element of an array carries a recorded attribute.
+    pub fn array_has_element_attributes(&self, object: Obj) -> bool {
+        self.arrays
+            .get(&(object.addr() as usize))
+            .is_some_and(zun_core::ArrayStorage::has_element_attributes)
+    }
+
+    /// Whether an array's `length` is writable; `true` for a non-array.
+    pub fn array_length_is_writable(&self, object: Obj) -> bool {
+        self.arrays
+            .get(&(object.addr() as usize))
+            .is_none_or(zun_core::ArrayStorage::length_writable)
+    }
+
+    /// Make an array's `length` non-writable.
+    pub fn array_fix_length(&mut self, object: Obj) {
+        if let Some(array) = self.arrays.get_mut(&(object.addr() as usize)) {
+            array.fix_length();
+        }
+    }
+
+    /// Why a `[[Set]]` of one element is refused, in a single table lookup.
+    pub fn array_write_refusal(
+        &self,
+        object: Obj,
+        index: usize,
+    ) -> Option<zun_core::ElementRefusal> {
+        self.arrays
+            .get(&(object.addr() as usize))
+            .and_then(|array| array.write_refusal(index))
+    }
+
+    /// `(integrity, length writable, has element attributes)` in a single table
+    /// lookup, for the guards of the array mutators.
+    pub fn array_guard_state(&self, object: Obj) -> (u8, bool, bool) {
+        self.arrays
+            .get(&(object.addr() as usize))
+            .map_or((0, true, false), |array| {
+                (
+                    array.integrity(),
+                    array.length_writable(),
+                    array.has_element_attributes(),
+                )
+            })
     }
 
     /// Whether an element of an array was defined `configurable: false`.

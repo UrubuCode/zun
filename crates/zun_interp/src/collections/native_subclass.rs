@@ -26,6 +26,38 @@ impl<'a> Interp<'a> {
             .any(|base| self.class_chain_has_name(rid, &format!("__Builtin{base}")))
     }
 
+    /// §23.1.3.41 `Array.prototype[Symbol.unscopables]` as an array, or the
+    /// prototype of an `Array` subclass, inherits it: neither carries an
+    /// explicit link to `Array.prototype`. `undefined` for any other object.
+    pub(crate) fn inherited_array_unscopables(&self, object: zun_gc::Obj) -> Value {
+        // The prelude wrapper's prototype stands for `Array.prototype`.
+        let root = self
+            .type_rid_of("__BuiltinArray")
+            .map(|rid| self.class_prototype_object(rid).addr());
+        let mut holder = object;
+        for _ in 0..256 {
+            let (link, plain_array) = zun_gc::with_current_heap(|heap| {
+                (
+                    heap.dynamic_prototype(holder),
+                    heap.array_len(holder).is_some() && !heap.array_is_arguments(holder),
+                )
+            });
+            if Some(holder.addr()) == root || (plain_array && link.is_none()) {
+                let Some(proto) = self.builtin_prototype_by_name("Array") else {
+                    break;
+                };
+                let id = zun_core::WellKnownSymbol::Unscopables.id();
+                return zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol(proto, id))
+                    .map_or(Value::Void, Value::Any);
+            }
+            let Some(address) = link.and_then(|link| link.as_object()) else {
+                break;
+            };
+            holder = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+        }
+        Value::Void
+    }
+
     /// The run-time counterpart of the adoption the checker emits after `new`:
     /// for a construction shell of a native-backed class, the native value its
     /// carrier root created (with the declared fields of the shell installed).

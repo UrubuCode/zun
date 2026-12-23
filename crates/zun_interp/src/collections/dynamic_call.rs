@@ -807,6 +807,40 @@ impl<'a> Interp<'a> {
                             }
                         }
                         Some(InheritedStatic::Class(class)) => {
+                            // §23.1.2: `Array.from` and `Array.of` construct
+                            // `this`, which is the inheriting function.
+                            if let Some(token) = class.as_class_descriptor() {
+                                if matches!(member.as_ref(), "from" | "of")
+                                    && self.user_class_rid(token).is_none()
+                                    && zun_gc::with_current_heap_mut(|heap| {
+                                        crate::intrinsic_meta::builtin_class_name_in(heap, token)
+                                    })
+                                    .as_deref()
+                                        == Some("Array")
+                                    && !Self::class_expando_peek(token).is_some_and(|bag| {
+                                        zun_gc::with_current_heap(|heap| {
+                                            heap.dynamic_has_own(bag, &member)
+                                        })
+                                    })
+                                {
+                                    let Some(kind) =
+                                        crate::intrinsic_meta::static_method_kind("Array", &member)
+                                    else {
+                                        return Err(RunError::BadToken);
+                                    };
+                                    // Roots its arguments itself.
+                                    let result = self.call_static_method(
+                                        kind,
+                                        Value::Function(*handle),
+                                        args[2..].to_vec(),
+                                    )?;
+                                    let boxed = zun_gc::with_current_heap_mut(|heap| {
+                                        result.box_any_cell(heap)
+                                    })
+                                    .unwrap_or_else(zun_core::Any::void);
+                                    return Ok(Value::Any(boxed));
+                                }
+                            }
                             // A static that uses `this` is called on the
                             // subclass, not on the class that declares it.
                             let declared = class.as_class_descriptor().and_then(|token| {
@@ -1062,7 +1096,9 @@ impl<'a> Interp<'a> {
                 // A Proxy reached through `any`: the member is read through its
                 // `get` trap and called with the proxy as `this`.
                 if zun_gc::with_current_heap(|heap| heap.proxy_target(namespace).is_some()) {
+                    zun_gc::root!(receiver = namespace);
                     let callee = self.proxy_dynamic_get(namespace, &member)?;
+                    let namespace = receiver.get();
                     let callee = match callee {
                         Value::Any(any) => {
                             zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))
@@ -1081,6 +1117,15 @@ impl<'a> Interp<'a> {
                             None => Err(RunError::BadToken),
                         };
                     };
+                    // §20.2.3: `call`, `apply` and `bind` inherited from
+                    // `Function.prototype` act on the proxy's own `[[Call]]`.
+                    if let Some(result) =
+                        self.proxy_function_method(namespace, &member, handle, &args[2..])?
+                    {
+                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
+                            .unwrap_or_else(zun_core::Any::void);
+                        return Ok(Value::Any(boxed));
+                    }
                     let result = self.invoke_function_value(
                         handle,
                         self.with_this_arg(handle, namespace, call_args),
@@ -1173,7 +1218,7 @@ impl<'a> Interp<'a> {
                     // `push` has no `array*` native (typed code lowers it to an
                     // instruction); append directly and answer the new length.
                     if !call_args.is_empty() {
-                        self.guard_array(namespace, crate::integrity::ArrayOp::Add)?;
+                        self.guard_array_append(namespace)?;
                     }
                     let length = zun_gc::with_current_heap_mut(|heap| {
                         for value in &call_args {
@@ -1196,7 +1241,7 @@ impl<'a> Interp<'a> {
                 }
                 if is_array && array_handling == Some(zun_natives::ArrayHandling::Pop) {
                     if zun_gc::with_current_heap(|heap| heap.array_len(namespace)) != Some(0) {
-                        self.guard_array(namespace, crate::integrity::ArrayOp::Remove)?;
+                        self.guard_array_pop(namespace)?;
                     }
                     let removed = zun_gc::with_current_heap_mut(|heap| {
                         let length = heap.array_len(namespace).unwrap_or(0);

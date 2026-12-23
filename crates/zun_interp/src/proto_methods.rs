@@ -495,6 +495,11 @@ impl Interp<'_> {
                 self.proto_dynamic_call(recv, name, args)
             }
             "String" => {
+                // §22.1.3: `match`, `replace`, `search` and `split` hand an object
+                // argument's symbol method the receiver before any ToString.
+                if let Some(result) = self.string_symbol_hook(name, &recv, &args)? {
+                    return Ok(result);
+                }
                 // `String.prototype` is a String object whose value is `""`.
                 let recv = self.wrapper_primitive(recv, "String")?;
                 let text = match &recv {

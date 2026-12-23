@@ -204,6 +204,9 @@ pub(crate) const BUILTIN_ARRAY_ITER_NEXT: u32 = 18;
 pub(crate) const BUILTIN_STRING_ITER_NEXT: u32 = 19;
 pub(crate) const BUILTIN_ITER_SELF: u32 = 20;
 pub(crate) const BUILTIN_PROXY_REVOKE: u32 = 21;
+/// The `[[Call]]` of a proxy as a function value: the target of
+/// `proxy.bind(..)`. The environment is the proxy.
+pub(crate) const BUILTIN_PROXY_FORWARD: u32 = 39;
 pub(crate) const BUILTIN_STRING_ITERATOR: u32 = 22;
 /// `get [Symbol.species]` of the built-in constructors: returns `this`.
 pub(crate) const BUILTIN_SPECIES_GETTER: u32 = 23;
@@ -1633,6 +1636,10 @@ impl Interp<'_> {
                         );
                     }
                 }
+                // A callable proxy as `this` (§7.3.22).
+                if let Some(proxy) = object(&this).filter(|found| Self::is_proxy(*found)) {
+                    return self.proxy_ordinary_has_instance(proxy, operand);
+                }
                 let Ok(Value::Function(target)) = unbox_arg(&this) else {
                     return Ok(Value::Bool(false));
                 };
@@ -1785,6 +1792,11 @@ impl Interp<'_> {
                     }
                 })
             }
+            BUILTIN_PROXY_FORWARD => {
+                let address = handle.environment().ok_or(RunError::BadToken)?;
+                let proxy = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+                self.proxy_call(proxy, this, _args)
+            }
             BUILTIN_PROXY_REVOKE => {
                 if let Some(address) = handle.environment() {
                     let proxy = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
@@ -1831,7 +1843,7 @@ impl Interp<'_> {
             28 => "return",
             BUILTIN_GEN_THROW => "throw",
             BUILTIN_ITER_SELF => "[Symbol.iterator]",
-            BUILTIN_PROXY_REVOKE => "",
+            BUILTIN_PROXY_REVOKE | BUILTIN_PROXY_FORWARD => "",
             BUILTIN_GENFN_CTOR => "GeneratorFunction",
             BUILTIN_ASYNCFN_CTOR => "AsyncFunction",
             BUILTIN_ASYNCGENFN_CTOR => "AsyncGeneratorFunction",
@@ -2889,8 +2901,7 @@ impl Interp<'_> {
             PropKey::Str(name) => name.as_str(),
         };
         if zun_gc::with_current_heap(|heap| heap.array_len(obj).is_some()) {
-            if name == "length" || name.parse::<u32>().is_ok_and(|index| index.to_string() == name)
-            {
+            if name == "length" || zun_core::array_index(name).is_some() {
                 return self.define_array_property(obj, name, &desc);
             }
             // Any other name is an ordinary property, kept beside the elements.
@@ -3066,114 +3077,259 @@ impl Interp<'_> {
         })
     }
 
-    /// `Object.defineProperty` on an array: only data descriptors that keep the
-    /// element/`length` shape (value updates) are supported, plus an explicit
-    /// `configurable: false` on an element.
+    /// `Object.defineProperty` on an array (§10.4.2.1): an element, or
+    /// `length`.
     fn define_array_property(&self, array: zun_gc::Obj, name: &str, desc: &Desc) -> bool {
-        let index = name.parse::<usize>().ok();
-        if desc.configurable == Some(true)
-            && index.is_some_and(|index| {
-                zun_gc::with_current_heap(|heap| heap.array_index_is_pinned(array, index))
-            })
-        {
-            return false;
+        match zun_core::array_index(name) {
+            Some(index) => self.define_array_element(array, index as usize, desc),
+            None => self.define_array_length(array, desc),
         }
-        let defined = self.define_array_slot(array, name, desc);
-        if let Some(index) = index.filter(|_| defined && desc.configurable == Some(false)) {
-            zun_gc::with_current_heap_mut(|heap| heap.array_pin_index(array, index));
-        }
-        defined
     }
 
-    fn define_array_slot(&self, array: zun_gc::Obj, name: &str, desc: &Desc) -> bool {
-        let (len, level) = zun_gc::with_current_heap(|heap| {
+    /// ArraySetLength (§10.4.2.4). The value has already been through
+    /// [`Self::coerce_array_length_descriptor`].
+    fn define_array_length(&self, array: zun_gc::Obj, desc: &Desc) -> bool {
+        let (len, level, writable, arguments) = zun_gc::with_current_heap(|heap| {
             (
                 heap.array_len(array).unwrap_or(0),
                 heap.array_integrity(array),
+                heap.array_length_is_writable(array),
+                heap.array_is_arguments(array),
             )
         });
-        if desc.is_accessor() {
-            // An accessor on an existing array index is stored as a marker
-            // record in the element slot; iteration methods run its getter.
-            let Ok(index) = name.parse::<usize>() else {
-                return false;
+        // `length` is a non-enumerable, non-configurable data property
+        // (§10.1.6.3 step 4). An `arguments` object's is an ordinary one.
+        if desc.is_accessor()
+            || (!arguments
+                && (desc.configurable == Some(true) || desc.enumerable == Some(true)))
+        {
+            return false;
+        }
+        let wanted = desc
+            .value
+            .and_then(|value| value.as_int().map(|n| n as f64).or_else(|| value.as_float()))
+            .map(|wanted| wanted as usize);
+        // §10.1.6.3 step 5.e: non-writable admits only a redefinition that
+        // changes nothing.
+        if !writable {
+            return desc.writable != Some(true) && wanted.is_none_or(|wanted| wanted == len);
+        }
+        let mut reached = true;
+        if let Some(wanted) = wanted.filter(|&wanted| wanted != len) {
+            let op = if wanted < len {
+                ArrayOp::Remove
+            } else {
+                ArrayOp::Write
             };
-            let op = if index >= len { ArrayOp::Add } else { ArrayOp::Write };
             if array_refusal(level, op).is_some() {
                 return false;
             }
-            crate::collections::ARRAY_ACCESSORS.store(true, std::sync::atomic::Ordering::Relaxed);
-            zun_gc::with_current_heap_mut(|heap| {
-                if index >= len {
-                    heap.array_resize(array, index + 1);
+            // A non-configurable element stops the shrink short (§10.4.2.4
+            // step 17), which is a refusal.
+            reached = zun_gc::with_current_heap_mut(|heap| {
+                heap.array_resize(array, wanted);
+                heap.array_len(array) == Some(wanted)
+            });
+        }
+        // §10.4.2.4 step 17.b.ii: applied even when the shrink stopped short.
+        if desc.writable == Some(false) {
+            zun_gc::with_current_heap_mut(|heap| heap.array_fix_length(array));
+        }
+        reached
+    }
+
+    /// An element's `[[DefineOwnProperty]]`: ValidateAndApplyPropertyDescriptor
+    /// (§10.1.6.3) over the value in the slot and its attribute bits. An
+    /// accessor element keeps its functions in a record in the slot.
+    fn define_array_element(&self, array: zun_gc::Obj, index: usize, desc: &Desc) -> bool {
+        use zun_core::{ELEMENT_HIDDEN, ELEMENT_PINNED, ELEMENT_READ_ONLY};
+        let (len, level, length_writable, bits, current) = zun_gc::with_current_heap(|heap| {
+            (
+                heap.array_len(array).unwrap_or(0),
+                heap.array_integrity(array),
+                heap.array_length_is_writable(array),
+                heap.array_element_attributes(array, index),
+                heap.array_get(array, index).filter(|value| !value.is_hole()),
+            )
+        });
+        let record = current
+            .and_then(|value| value.as_object())
+            .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
+            .filter(|&record| {
+                zun_gc::with_current_heap(|heap| heap.dynamic_is_element_accessor(record))
+            });
+        // The halves of an accessor element.
+        let (old_get, old_set) = record
+            .and_then(|record| {
+                zun_gc::with_current_heap(|heap| heap.dynamic_descriptor(record, "v"))
+            })
+            .map_or((None, None), |descriptor| match descriptor {
+                zun_core::PropertyDescriptor::Accessor { get, set, .. } => (get, set),
+                zun_core::PropertyDescriptor::Data { .. } => (None, None),
+            });
+        // §6.2.6: an attribute a *new* property's descriptor omits is false; an
+        // existing property keeps what it had.
+        let attribute = |named: Option<bool>, bit: u8| {
+            let lacked = named.map_or(current.is_none() || bits & bit != 0, |value| !value);
+            if lacked {
+                bit
+            } else {
+                0
+            }
+        };
+        let mut new_bits = attribute(desc.enumerable, ELEMENT_HIDDEN)
+            | attribute(desc.configurable, ELEMENT_PINNED);
+        match current {
+            None => {
+                // §10.4.2.1 step 3.b, and a non-extensible array takes no new
+                // property.
+                if level >= 1 || (index >= len && !length_writable) {
+                    return false;
                 }
+            }
+            Some(current) if bits & ELEMENT_PINNED != 0 => {
+                // §10.1.6.3 step 5: what a non-configurable property refuses.
+                if desc.configurable == Some(true)
+                    || desc
+                        .enumerable
+                        .is_some_and(|enumerable| enumerable == (bits & ELEMENT_HIDDEN != 0))
+                {
+                    return false;
+                }
+                if record.is_some() {
+                    if desc.is_data()
+                        || (desc.has_get && desc.get != old_get)
+                        || (desc.has_set && desc.set != old_set)
+                    {
+                        return false;
+                    }
+                } else {
+                    if desc.is_accessor() {
+                        return false;
+                    }
+                    if bits & ELEMENT_READ_ONLY != 0 {
+                        if desc.writable == Some(true) {
+                            return false;
+                        }
+                        let same = zun_gc::with_current_heap(|heap| {
+                            if let Some(function) = desc.value_fn {
+                                return current
+                                    .as_object()
+                                    .map(|address| unsafe {
+                                        zun_gc::Obj::from_addr(address as *mut u64)
+                                    })
+                                    .and_then(|cell| heap.function_of_cell(cell))
+                                    == Some(function);
+                            }
+                            desc.value.is_none_or(|value| {
+                                match (
+                                    Value::unbox_any(value, heap),
+                                    Value::unbox_any(current, heap),
+                                ) {
+                                    (Some(a), Some(b)) => same_value(&a, &b),
+                                    _ => value == current,
+                                }
+                            })
+                        });
+                        if !same {
+                            return false;
+                        }
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+        // A descriptor naming neither half nor a value leaves an accessor an
+        // accessor; on a new property it makes a data property.
+        let accessor = desc.is_accessor() || (record.is_some() && !desc.is_data());
+        if !accessor {
+            let writable = desc.writable.unwrap_or(
+                current.is_some() && record.is_none() && bits & ELEMENT_READ_ONLY == 0,
+            );
+            if !writable {
+                new_bits |= ELEMENT_READ_ONLY;
+            }
+        }
+        if accessor {
+            crate::collections::ARRAY_ACCESSORS.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        zun_gc::with_current_heap_mut(|heap| {
+            if index >= len {
+                heap.array_resize(array, index + 1);
+            }
+            if desc.is_accessor() {
                 let record = heap.alloc_element_accessor_record();
                 heap.dynamic_define_accessor(
                     record,
                     "v",
-                    if desc.has_get { desc.get } else { None },
-                    if desc.has_set { desc.set } else { None },
-                    desc.enumerable.unwrap_or(false),
-                    desc.configurable.unwrap_or(false),
+                    if desc.has_get { desc.get } else { old_get },
+                    if desc.has_set { desc.set } else { old_set },
+                    new_bits & ELEMENT_HIDDEN == 0,
+                    new_bits & ELEMENT_PINNED == 0,
                 );
                 heap.array_set(array, index, zun_core::Any::object(record.addr() as usize));
-            });
-            return true;
-        }
-        if name == "length" {
-            let mut reached = true;
-            if let Some(value) = desc.value {
-                let wanted = value
-                    .as_int()
-                    .map(|n| n as f64)
-                    .or_else(|| value.as_float());
-                if let Some(wanted) = wanted {
-                    let wanted = wanted as usize;
-                    if wanted != len {
-                        let op = if wanted < len {
-                            ArrayOp::Remove
-                        } else {
-                            ArrayOp::Write
-                        };
-                        if array_refusal(level, op).is_some() {
-                            return false;
-                        }
-                        // A non-configurable element stops the shrink short
-                        // (§10.4.2.4 step 17), which is a refusal.
-                        reached = zun_gc::with_current_heap_mut(|heap| {
-                            heap.array_resize(array, wanted);
-                            heap.array_len(array) == Some(wanted)
-                        });
+            } else if !accessor {
+                let value = match desc.value_fn {
+                    Some(function) => {
+                        let cell = heap.alloc_function_box(function);
+                        Some(zun_core::Any::object(cell.addr() as usize))
                     }
+                    // A new property, or one that was an accessor, starts from
+                    // `undefined`; otherwise the value stays.
+                    None => desc.value.or_else(|| {
+                        (current.is_none() || record.is_some()).then(zun_core::Any::void)
+                    }),
+                };
+                if let Some(value) = value {
+                    heap.array_set(array, index, value);
                 }
             }
-            if desc.writable == Some(false) {
-                zun_gc::with_current_heap_mut(|heap| heap.array_raise_integrity(array, 3));
-            }
-            return reached;
+            heap.array_set_element_attributes(array, index, new_bits);
+        });
+        true
+    }
+
+    /// ArraySetLength steps 3-5 (§10.4.2.4): ToNumber of the value, and a
+    /// `RangeError` for anything ToUint32 would change.
+    pub(crate) fn to_array_length(&mut self, value: &Value) -> Result<usize, RunError> {
+        let number = self.dyn_to_number(value)?;
+        if !(number >= 0.0 && number <= f64::from(u32::MAX) && number.fract() == 0.0) {
+            return Err(RunError::Native("RangeError: Invalid array length".into()));
         }
-        match name.parse::<usize>() {
-            Ok(index) if index < len => {
-                if let Some(value) = desc.value {
-                    if array_refusal(level, ArrayOp::Write).is_some() {
-                        return false;
-                    }
-                    zun_gc::with_current_heap_mut(|heap| heap.array_set(array, index, value));
-                }
-                true
-            }
-            Ok(index) => {
-                if array_refusal(level, ArrayOp::Add).is_some() {
-                    return false;
-                }
-                zun_gc::with_current_heap_mut(|heap| {
-                    heap.array_resize(array, index + 1);
-                    heap.array_set(array, index, desc.value.unwrap_or_else(zun_core::Any::void));
-                });
-                true
-            }
-            Err(_) => false,
+        Ok(number as usize)
+    }
+
+    /// Coerce the `value` of a descriptor that redefines an array's `length`,
+    /// before any attribute is validated (§10.4.2.4 steps 3-5). The number is
+    /// written back into `desc`, the engine's own normalized copy.
+    pub(crate) fn coerce_array_length_descriptor(
+        &mut self,
+        target: zun_gc::Obj,
+        key: &PropKey,
+        desc: zun_gc::Obj,
+    ) -> Result<(), RunError> {
+        if !matches!(key, PropKey::Str(name) if name == "length") {
+            return Ok(());
         }
+        let applies = zun_gc::with_current_heap(|heap| {
+            heap.array_len(target).is_some()
+                && !heap.array_is_arguments(target)
+                && heap.dynamic_has_own(desc, "value")
+        });
+        if !applies {
+            return Ok(());
+        }
+        zun_gc::root!(desc = desc);
+        let value = Desc::parse(desc.get()).value_as();
+        let length = self.to_array_length(&value)?;
+        zun_gc::with_current_heap_mut(|heap| {
+            heap.dynamic_set(
+                desc.get(),
+                "value".to_owned(),
+                zun_core::Any::float(length as f64),
+            );
+        });
+        Ok(())
     }
 
     /// `Reflect.set(target, key, value)`: a boolean success. Honors
@@ -3354,10 +3510,25 @@ impl Interp<'_> {
             let any = zun_gc::with_current_heap_mut(|heap| value_arg.box_any(heap))
                 .unwrap_or_else(zun_core::Any::null);
             if name == "length" {
-                let Some(wanted) = number_of(value_arg) else {
-                    return Ok(Value::Bool(false));
+                // §10.4.2.4 steps 3-5, ahead of the writability test. The
+                // `length` of an `arguments` object takes only a number here.
+                zun_gc::root!(array = target);
+                let arguments =
+                    zun_gc::with_current_heap(|heap| heap.array_is_arguments(array.get()));
+                let wanted = if arguments {
+                    let Some(wanted) = number_of(value_arg) else {
+                        return Ok(Value::Bool(false));
+                    };
+                    wanted as usize
+                } else {
+                    self.to_array_length(value_arg)?
                 };
-                let wanted = wanted as usize;
+                let target = array.get();
+                // §10.1.9.2 step 2.a: a non-writable `length` refuses even its
+                // own value.
+                if !zun_gc::with_current_heap(|heap| heap.array_length_is_writable(target)) {
+                    return Ok(Value::Bool(false));
+                }
                 if wanted == len {
                     return Ok(Value::Bool(true));
                 }
@@ -3382,12 +3553,8 @@ impl Interp<'_> {
             let Ok(index) = name.parse::<usize>() else {
                 return Ok(Value::Bool(false));
             };
-            let op = if index < len {
-                ArrayOp::Write
-            } else {
-                ArrayOp::Add
-            };
-            if array_refusal(level, op).is_some() {
+            if zun_gc::with_current_heap(|heap| heap.array_write_refusal(target, index)).is_some()
+            {
                 return Ok(Value::Bool(false));
             }
             zun_gc::with_current_heap_mut(|heap| {
@@ -3922,7 +4089,9 @@ impl Interp<'_> {
         };
         let desc = self.normalize_descriptor(desc)?;
         zun_gc::root!(target = target);
-        let ok = self.define_own_property(target.get(), &key, desc);
+        zun_gc::root!(desc = desc);
+        self.coerce_array_length_descriptor(target.get(), &key, desc.get())?;
+        let ok = self.define_own_property(target.get(), &key, desc.get());
         if let (true, PropKey::Str(name)) = (ok, &key) {
             let own = zun_gc::with_current_heap(|heap| {
                 let typed = heap.is_instance_bag(target.get());
@@ -4067,13 +4236,11 @@ impl Interp<'_> {
             // `delete arr[i]` leaves a hole at an in-range index.
             if let Ok(index) = name.parse::<usize>() {
                 if index < len {
-                    if self
-                        .guard_array(target, crate::integrity::ArrayOp::Remove)
-                        .is_err()
-                        || zun_gc::with_current_heap(|heap| {
-                            heap.array_index_is_pinned(target, index)
-                        })
-                    {
+                    // Sealing implies non-configurable for every element.
+                    if zun_gc::with_current_heap(|heap| {
+                        heap.array_element_attributes(target, index) & zun_core::ELEMENT_PINNED
+                            != 0
+                    }) {
                         return Err(RunError::Native(
                             "TypeError: Cannot delete property of [object Array]".into(),
                         ));

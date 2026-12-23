@@ -600,7 +600,16 @@ impl Interp<'_> {
                 Value::unbox_any(any, heap).unwrap_or(Value::Void)
             }));
         }
-        self.dynamic_member_get(target, name)
+        let found = self.dynamic_member_get(target, name)?;
+        // §10.1.8.1 step 3: a function inherits these from
+        // `Function.prototype`, which the record carrying it does not list.
+        if matches!(found, Value::Void)
+            && matches!(name, "call" | "apply" | "bind")
+            && zun_gc::with_current_heap(|heap| heap.boxed_function(target).is_some())
+        {
+            return Ok(self.function_prototype_member(name).unwrap_or(found));
+        }
+        Ok(found)
     }
 
     /// `prototype`, `name`, `length` and script-defined properties of a
@@ -999,7 +1008,12 @@ impl Interp<'_> {
         let Some(handle) = zun_gc::with_current_heap(|heap| heap.boxed_function(target)) else {
             return Err(self.proto_type_error("proxy target is not a function"));
         };
-        let spread = self.read_array_values(array)?;
+        zun_gc::root!(array = array);
+        let mut spread = self.read_array_values(array.get())?;
+        // §10.5.12 step 6 is `Call(target, thisArgument, argumentsList)`.
+        if self.handle_takes_this(handle) {
+            spread.insert(0, this_argument);
+        }
         let result = self.invoke_function_value(handle, spread)?;
         let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
             .unwrap_or_else(zun_core::Any::null);
@@ -1067,6 +1081,20 @@ impl Interp<'_> {
         let Some(handle) = handle else {
             return Err(self.proto_type_error("value is not a constructor"));
         };
+        // §10.4.1.2: a bound function constructs its target with the bound
+        // arguments in front; the bound `this` is discarded.
+        if handle.is_bound() {
+            let values = self.read_array_values(array)?;
+            if let Some((token, mut bound)) = Self::bound_class(handle) {
+                bound.extend(values);
+                return self.construct_class_from_descriptor(token, bound);
+            }
+            let (handle, mut values) = self.unwrap_bound_chain(handle, values)?;
+            if self.handle_takes_this(handle) && !values.is_empty() {
+                values.remove(0);
+            }
+            return self.construct_ordinary_function(handle, handle, values, None);
+        }
         // §10.1.13 GetPrototypeFromConstructor: the instance's prototype is
         // `newTarget.[[Get]]("prototype")`, which for a proxy `newTarget` is
         // observable through its `get` trap.

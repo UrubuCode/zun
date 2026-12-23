@@ -32,7 +32,9 @@ pub mod wtf16;
 mod zstr;
 
 pub use any_value::{Any, AnyTag, ANY_ALIGN, ANY_PAYLOAD_OFFSET, ANY_SIZE, ANY_TAG_OFFSET};
-pub use arrays::{ArrayIterator, ArrayStorage};
+pub use arrays::{
+    ArrayIterator, ArrayStorage, ElementRefusal, ELEMENT_HIDDEN, ELEMENT_PINNED, ELEMENT_READ_ONLY,
+};
 pub use bigint::BigInt;
 pub use byte_buffer::{ByteBuffer, ByteSlice, ByteSliceMut, Bytes, BytesMut};
 pub use collection_iterators::{MapIterator, SetIterator};

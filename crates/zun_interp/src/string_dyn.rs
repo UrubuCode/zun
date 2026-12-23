@@ -140,21 +140,35 @@ impl<'a> Interp<'a> {
         let Ok(Value::Object(obj)) = unbox_arg(value) else {
             return Ok(false);
         };
-        // A `Symbol.match` accessor is read exactly once.
-        let getter = zun_gc::with_current_heap(|heap| {
-            heap.dynamic_symbol_getter(obj, zun_core::WellKnownSymbol::Match.id())
-        });
-        if let Some(getter) = getter {
-            let args = self.with_this_arg(getter, obj, Vec::new());
-            let result = self.invoke_function_value(getter, args)?;
-            return Ok(zun_gc::with_current_heap(|heap| is_truthy(&result, heap)));
-        }
-        Ok(zun_gc::with_current_heap(|heap| {
-            match heap.dynamic_get_symbol(obj, zun_core::WellKnownSymbol::Match.id()) {
-                Some(any) => is_truthy(&Value::Any(any), heap),
-                None => heap.regex_source(obj).is_some(),
+        // §7.2.8 step 2 is a `Get`: an inherited `@@match` counts, and an
+        // accessor is read exactly once.
+        let symbol = zun_core::WellKnownSymbol::Match.id();
+        let mut current = obj;
+        for _ in 0..256 {
+            let (getter, function, data) = zun_gc::with_current_heap(|heap| {
+                (
+                    heap.dynamic_symbol_getter(current, symbol),
+                    heap.dynamic_get_symbol_function(current, symbol),
+                    heap.dynamic_get_symbol(current, symbol),
+                )
+            });
+            if let Some(getter) = getter {
+                let args = self.with_this_arg(getter, obj, Vec::new());
+                let result = self.invoke_function_value(getter, args)?;
+                return Ok(zun_gc::with_current_heap(|heap| is_truthy(&result, heap)));
             }
-        }))
+            if function.is_some() {
+                return Ok(true);
+            }
+            if let Some(any) = data {
+                return Ok(zun_gc::with_current_heap(|heap| is_truthy(&Value::Any(any), heap)));
+            }
+            let next = zun_gc::with_current_heap(|heap| heap.dynamic_prototype(current))
+                .and_then(|link| link.as_object());
+            let Some(address) = next else { break };
+            current = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+        }
+        Ok(zun_gc::with_current_heap(|heap| heap.regex_source(obj).is_some()))
     }
 
     /// Whether an argument is `undefined` (an absent argument arrives as one).
@@ -578,6 +592,44 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// The `String.prototype.<name>.call(receiver, searcher, ..)` form of the
+    /// symbol-method hooks: `Some` when `searcher` is an object with a method the
+    /// program supplied, called with `receiver` as it is. `None` leaves every
+    /// other case (a null receiver, a regexp with built-in methods, a primitive
+    /// searcher, `replaceAll` / `matchAll` with their flag check) to the caller.
+    pub(super) fn string_symbol_hook(
+        &mut self,
+        name: &str,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, RunError> {
+        let (symbol, takes_extra) = match name {
+            "match" => (zun_core::WellKnownSymbol::Match, false),
+            "replace" => (zun_core::WellKnownSymbol::Replace, true),
+            "search" => (zun_core::WellKnownSymbol::Search, false),
+            "split" => (zun_core::WellKnownSymbol::Split, true),
+            _ => return Ok(None),
+        };
+        if matches!(unbox_arg(receiver), Ok(Value::Void | Value::Null)) {
+            return Ok(None);
+        }
+        let Some(Ok(Value::Object(searcher))) = args.first().map(unbox_arg) else {
+            return Ok(None);
+        };
+        let Some(handle) = self
+            .symbol_method(searcher, symbol.id())?
+            .filter(|handle| !handle.builtin_method().is_some_and(|k| k < 16))
+        else {
+            return Ok(None);
+        };
+        let mut call_args = vec![receiver.clone()];
+        if takes_extra {
+            call_args.push(args.get(1).cloned().unwrap_or(Value::Void));
+        }
+        let call_args = self.with_this_arg(handle, searcher, call_args);
+        self.invoke_function_value(handle, call_args).map(Some)
+    }
+
     /// `str.match/replace/search/split/matchAll/replaceAll(arg, extra?)` with a
     /// dynamic `arg`: call `arg[Symbol.<kind>](str, extra?)` when present,
     /// otherwise the String.prototype algorithm (kind 0 match, 1 replace,
@@ -632,8 +684,14 @@ impl<'a> Interp<'a> {
                 }));
             }
         }
+        // §22.1.3: the method is looked up on a regexp too, so one the program
+        // installed wins over the native matcher. The built-in methods of
+        // `RegExp.prototype` (kinds below 16) are what the matcher implements.
         let handler = match (&arg, regex_obj) {
             (Value::Object(obj), None) => self.symbol_method(*obj, symbol.id())?,
+            (Value::Object(obj), Some(_)) => self
+                .symbol_method(*obj, symbol.id())?
+                .filter(|handle| !handle.builtin_method().is_some_and(|k| k < 16)),
             _ => None,
         };
         // `"a".split(RegExp.prototype)` answers `["a"]`, where the other four
@@ -644,7 +702,7 @@ impl<'a> Interp<'a> {
         // `@@matchAll`, `@@search` and `@@replace` all reach
         // RegExpBuiltinExec, which requires it -- so for them the throw below
         // is correct, and making all five generic regressed four lines.
-        let mut regex_obj = regex_obj;
+        let mut regex_obj = regex_obj.filter(|_| handler.is_none());
         let mut handler = handler;
         if let (Some(handle), Value::Object(obj)) = (handler, &arg) {
             if kind == 3 && handle.builtin_method().is_some_and(|k| k < 16) {

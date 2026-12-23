@@ -1,5 +1,22 @@
 use super::Any;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+/// Element attribute bits (§6.2.6). Each one records an attribute the element
+/// **lacks**, so an ordinary element is `0` and needs no record at all.
+pub const ELEMENT_READ_ONLY: u8 = 1;
+/// The element was defined `enumerable: false`.
+pub const ELEMENT_HIDDEN: u8 = 2;
+/// The element was defined `configurable: false`.
+pub const ELEMENT_PINNED: u8 = 4;
+
+/// Why a plain `[[Set]]` of an element is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementRefusal {
+    /// The element is non-writable.
+    ReadOnly,
+    /// The write would add an index the array cannot take.
+    NotExtensible,
+}
 
 /// Largest dense prefix an array grows to eagerly. Growth past this (for
 /// example `a[4294967294] = x` or `a.length = 4294967295`) keeps the extra
@@ -24,10 +41,13 @@ pub struct ArrayStorage {
     /// fixed when the object is built, not the array's live length: writing
     /// `arguments[5]` adds an index without changing it.
     arguments_length: usize,
-    /// Indices a program defined `configurable: false`. Such an element cannot
-    /// be deleted, and `length` cannot shrink past it (§10.4.2.4). Empty, and
-    /// unallocated, for every other array.
-    pinned: BTreeSet<usize>,
+    /// Attribute bits of the elements a program restricted with
+    /// `defineProperty` (`ELEMENT_*`). Empty, and unallocated, for every other
+    /// array.
+    attributes: BTreeMap<usize, u8>,
+    /// `length` was defined `writable: false` (§10.4.2.4). Separate from
+    /// `integrity`: the elements stay writable.
+    length_fixed: bool,
 }
 
 impl ArrayStorage {
@@ -134,6 +154,10 @@ impl ArrayStorage {
         if index >= self.length {
             return None;
         }
+        // Storing a hole deletes the property, and its attributes with it.
+        if !self.attributes.is_empty() && value == Any::hole() {
+            self.attributes.remove(&index);
+        }
         if let Some(slot) = self.elements.get_mut(index) {
             return Some(std::mem::replace(slot, value));
         }
@@ -160,26 +184,79 @@ impl ArrayStorage {
             return None;
         }
         self.length -= 1;
-        self.drop_stale_pins();
+        self.drop_stale_attributes();
         if self.length < self.elements.len() {
             self.elements.pop()
         } else {
             Some(self.sparse.remove(&self.length).unwrap_or_else(Any::hole))
         }
     }
-    /// Make the element at `index` non-configurable.
-    pub fn pin(&mut self, index: usize) {
-        self.pinned.insert(index);
+    /// The `ELEMENT_*` bits recorded for `index` by `defineProperty`.
+    fn recorded_attributes(&self, index: usize) -> u8 {
+        self.attributes.get(&index).copied().unwrap_or(0)
     }
 
+    /// The `ELEMENT_*` bits in force at `index`: the recorded ones plus what
+    /// sealing and freezing imply for every element (§7.3.15).
+    pub fn element_attributes(&self, index: usize) -> u8 {
+        let mut bits = self.recorded_attributes(index);
+        if self.integrity >= 2 {
+            bits |= ELEMENT_PINNED;
+        }
+        if self.integrity >= 3 {
+            bits |= ELEMENT_READ_ONLY;
+        }
+        bits
+    }
+
+    /// Replace the recorded bits of `index`; `0` drops the record.
+    pub fn set_element_attributes(&mut self, index: usize, bits: u8) {
+        if bits == 0 {
+            self.attributes.remove(&index);
+        } else {
+            self.attributes.insert(index, bits);
+        }
+    }
+
+    /// Whether any element carries a recorded attribute.
+    pub fn has_element_attributes(&self) -> bool {
+        !self.attributes.is_empty()
+    }
+
+    /// Whether `index` was defined `configurable: false`.
     pub fn is_pinned(&self, index: usize) -> bool {
-        self.pinned.contains(&index)
+        self.recorded_attributes(index) & ELEMENT_PINNED != 0
     }
 
-    /// Forget the marks of indices a removal pushed past the end.
-    fn drop_stale_pins(&mut self) {
-        if !self.pinned.is_empty() {
-            self.pinned.split_off(&self.length);
+    /// Whether `length` is writable.
+    pub fn length_writable(&self) -> bool {
+        !self.length_fixed && self.integrity < 3
+    }
+
+    /// Make `length` non-writable. One way: there is no way back.
+    pub fn fix_length(&mut self) {
+        self.length_fixed = true;
+    }
+
+    /// Why a `[[Set]]` of element `index` is refused (§10.4.2.1 step 3.b,
+    /// §10.1.9.2 step 2.a), or `None` when it may proceed.
+    pub fn write_refusal(&self, index: usize) -> Option<ElementRefusal> {
+        // The ordinary array answers without touching the attribute map.
+        if self.integrity == 0 && !self.length_fixed && self.attributes.is_empty() {
+            return None;
+        }
+        if index >= self.length {
+            (self.integrity >= 1 || self.length_fixed).then_some(ElementRefusal::NotExtensible)
+        } else {
+            (self.element_attributes(index) & ELEMENT_READ_ONLY != 0)
+                .then_some(ElementRefusal::ReadOnly)
+        }
+    }
+
+    /// Forget the records of indices a removal pushed past the end.
+    fn drop_stale_attributes(&mut self) {
+        if !self.attributes.is_empty() {
+            self.attributes.split_off(&self.length);
         }
     }
 
@@ -187,17 +264,30 @@ impl ArrayStorage {
     /// element, so a caller that has to report the refusal compares the length
     /// afterwards.
     pub fn resize(&mut self, new_length: usize) {
-        let new_length = match self.pinned.last() {
-            Some(&highest) if new_length < self.length => new_length.max(highest + 1),
-            _ => new_length,
-        };
+        // §10.4.2.4 step 17: deletion runs downwards and stops at the first
+        // non-configurable element.
+        // Looked for on a shrink only, so growth never walks the map.
+        let highest_pinned = (new_length < self.length)
+            .then(|| {
+                self.attributes
+                    .iter()
+                    .rev()
+                    .find(|(_, bits)| **bits & ELEMENT_PINNED != 0)
+            })
+            .flatten()
+            .map(|(&index, _)| index);
+        let new_length = highest_pinned.map_or(new_length, |highest| new_length.max(highest + 1));
         if new_length < self.length {
             self.elements.truncate(new_length);
             self.sparse.split_off(&new_length);
         } else if self.sparse.is_empty() && new_length <= DENSE_LIMIT {
             self.elements.resize(new_length, Any::hole());
         }
+        let shrunk = new_length < self.length;
         self.length = new_length;
+        if shrunk {
+            self.drop_stale_attributes();
+        }
     }
 
     pub fn insert(&mut self, index: usize, value: Any) -> bool {
@@ -237,7 +327,7 @@ impl ArrayStorage {
         }
         if !self.is_sparse() {
             self.length -= 1;
-            self.drop_stale_pins();
+            self.drop_stale_attributes();
             return Some(self.elements.remove(index));
         }
         let removed = self.get(index);
@@ -260,7 +350,7 @@ impl ArrayStorage {
         for (key, v) in moved {
             self.sparse.insert(key - 1, v);
         }
-        self.drop_stale_pins();
+        self.drop_stale_attributes();
         removed
     }
     pub fn iter(&self) -> impl Iterator<Item = Any> + '_ {

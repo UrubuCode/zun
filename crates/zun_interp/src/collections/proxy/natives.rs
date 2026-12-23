@@ -271,8 +271,18 @@ impl<'a> Interp<'a> {
             // decides the brand once, at creation, so it has to reject one
             // here: `new new Proxy(() => 1, {construct(){…}})()` must be a
             // TypeError and must not reach the trap.
-            let constructor = !self.is_arrow_closure(handle)
-                && (self.function_is_constructor(handle) || self.coerce_ctor_name(handle).is_some());
+            // A bound function is a constructor only when its target is one
+            // (§10.4.1.3), and a method shorthand has no `[[Construct]]`
+            // (§15.4.4).
+            let plain = if handle.is_bound() && Self::bound_class(handle).is_none() {
+                self.unwrap_bound_chain(handle, Vec::new())
+                    .map_or(handle, |(target, _)| target)
+            } else {
+                handle
+            };
+            let constructor = !self.is_arrow_closure(plain)
+                && !self.is_method_closure(plain)
+                && (self.function_is_constructor(plain) || self.coerce_ctor_name(plain).is_some());
             return (true, constructor);
         }
         if let Some(descriptor) =

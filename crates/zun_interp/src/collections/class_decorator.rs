@@ -346,7 +346,27 @@ impl<'a> Interp<'a> {
                                     || heap.is_instance_bag(obj)
                                     || super::inherits_object_prototype(heap, obj)
                             }),
-                            Some(true) => true,
+                            // The native brand normally implies the chain: an
+                            // ordinary `new Map()` carries no explicit
+                            // prototype link and `getPrototypeOf` answers
+                            // `Map.prototype` from the brand itself.
+                            //
+                            // But §7.3.22 OrdinaryHasInstance asks the *chain*,
+                            // and `Reflect.construct(Map, [], Alien)` gives a
+                            // real Map linked to `Alien.prototype`, which does
+                            // not reach `Map.prototype`. There the brand must
+                            // not win. So an explicit link is followed; only
+                            // its absence falls back to the brand.
+                            Some(true) => {
+                                let link =
+                                    zun_gc::with_current_heap(|heap| heap.dynamic_prototype(obj));
+                                match link {
+                                    Some(link) => {
+                                        self.chain_reaches_builtin(Value::Any(link), &ctor)?
+                                    }
+                                    None => true,
+                                }
+                            }
                             _ => {
                                 // A user subclass of a built-in extends its
                                 // `__Builtin<Name>` wrapper base.

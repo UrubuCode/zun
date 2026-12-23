@@ -72,8 +72,17 @@ impl<'a> Interp<'a> {
         // properties.
         if let Some(len) = zun_gc::with_current_heap(|heap| heap.array_len(obj)) {
             let mut out: Vec<(String, Value)> = Vec::new();
-            let present = zun_gc::with_current_heap(|heap| heap.array_present_indices(obj))
+            let mut present = zun_gc::with_current_heap(|heap| heap.array_present_indices(obj))
                 .unwrap_or_default();
+            // An index defined `enumerable: false` is not an entry (§7.3.23).
+            // Only an array that recorded attributes is filtered.
+            zun_gc::with_current_heap(|heap| {
+                if heap.array_has_element_attributes(obj) {
+                    present.retain(|&index| {
+                        heap.array_element_attributes(obj, index) & zun_core::ELEMENT_HIDDEN == 0
+                    });
+                }
+            });
             let _ = len;
             for index in present {
                 let element = zun_gc::with_current_heap(|heap| {
@@ -486,20 +495,27 @@ impl<'a> Interp<'a> {
             }
         }
         // Arrays: indexed elements and the `length` data property.
-        if let Some((len, level)) = zun_gc::with_current_heap(|heap| {
+        if let Some((len, length_writable)) = zun_gc::with_current_heap(|heap| {
             heap.array_len(obj)
-                .map(|len| (len, heap.array_integrity(obj)))
+                .map(|len| (len, heap.array_length_is_writable(obj)))
         }) {
             let entry = if key == "length" {
-                Some((zun_core::Any::int(len as i64), level < 3, false, false))
+                Some((zun_core::Any::int(len as i64), length_writable, false, false))
             } else {
                 match key.parse::<usize>() {
                     Ok(index) if index < len => {
                         zun_gc::with_current_heap(|heap| {
-                            let configurable =
-                                level < 2 && !heap.array_index_is_pinned(obj, index);
+                            let bits = heap.array_element_attributes(obj, index);
                             heap.array_get(obj, index)
-                                .map(|value| (value, level < 3, true, configurable))
+                                .filter(|value| !value.is_hole())
+                                .map(|value| {
+                                    (
+                                        value,
+                                        bits & zun_core::ELEMENT_READ_ONLY == 0,
+                                        bits & zun_core::ELEMENT_HIDDEN == 0,
+                                        bits & zun_core::ELEMENT_PINNED == 0,
+                                    )
+                                })
                         })
                     }
                     _ => None,

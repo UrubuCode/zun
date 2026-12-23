@@ -978,7 +978,7 @@ impl Interp<'_> {
                         continue;
                     }
                     if let Err(RunError::Native(message)) =
-                        self.guard_array(array, integrity::ArrayOp::Write)
+                        self.guard_element_write(array, index as usize)
                     {
                         throw_native!(self, body, stack, pc, next - size, message);
                     }
@@ -1039,9 +1039,7 @@ impl Interp<'_> {
                         continue;
                     }
                     if zun_gc::with_current_heap(|heap| heap.array_len(array)) != Some(0) {
-                        if let Err(RunError::Native(message)) =
-                            self.guard_array(array, integrity::ArrayOp::Remove)
-                        {
+                        if let Err(RunError::Native(message)) = self.guard_array_pop(array) {
                             throw_native!(self, body, stack, pc, next - size, message);
                         }
                     }
@@ -1061,9 +1059,7 @@ impl Interp<'_> {
                             throw_native!(self, body, stack, pc, next - size, message)
                         }
                     };
-                    if let Err(RunError::Native(message)) =
-                        self.guard_array(array, integrity::ArrayOp::Add)
-                    {
+                    if let Err(RunError::Native(message)) = self.guard_array_append(array) {
                         throw_native!(self, body, stack, pc, next - size, message);
                     }
                     let any = zun_gc::with_current_heap_mut(|heap| match &value {
@@ -1609,7 +1605,8 @@ impl Interp<'_> {
                                 "proxyApply",
                                 &[
                                     Value::Object(proxy.get()),
-                                    Value::Null,
+                                    // §13.3.6: a plain call has no `this`.
+                                    Value::Void,
                                     Value::Object(array.get()),
                                 ],
                             );

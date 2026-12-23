@@ -110,7 +110,70 @@ pub(crate) fn array_refusal(level: u8, op: ArrayOp) -> Option<&'static str> {
     }
 }
 
+/// The `TypeError` of a refused store to a non-writable array `length`.
+pub(crate) const LENGTH_READ_ONLY: &str =
+    "TypeError: Cannot assign to read only property 'length' of object '[object Array]'";
+
+/// The `TypeError` message of a refused element write.
+pub(crate) fn element_refusal_message(refusal: zun_core::ElementRefusal) -> &'static str {
+    let (level, op) = match refusal {
+        zun_core::ElementRefusal::ReadOnly => (LEVEL_FROZEN, ArrayOp::Write),
+        zun_core::ElementRefusal::NotExtensible => (LEVEL_NON_EXTENSIBLE, ArrayOp::Add),
+    };
+    array_refusal(level, op).unwrap_or(LENGTH_READ_ONLY)
+}
+
 impl Interp<'_> {
+    /// Refuse a `[[Set]]` of element `index`: a non-writable element
+    /// (§10.1.9.2 step 2.a), or an index the array cannot take (§10.4.2.1
+    /// step 3.b). One table lookup.
+    pub(crate) fn guard_element_write(
+        &self,
+        array: zun_gc::Obj,
+        index: usize,
+    ) -> Result<(), RunError> {
+        match zun_gc::with_current_heap(|heap| heap.array_write_refusal(array, index)) {
+            Some(refusal) => Err(RunError::Native(element_refusal_message(refusal).into())),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse an append: the array is non-extensible, or its `length` is
+    /// non-writable.
+    pub(crate) fn guard_array_append(&self, array: zun_gc::Obj) -> Result<(), RunError> {
+        let (level, length_writable, _) =
+            zun_gc::with_current_heap(|heap| heap.array_guard_state(array));
+        if let Some(message) = array_refusal(level, ArrayOp::Add) {
+            return Err(RunError::Native(message.into()));
+        }
+        if !length_writable {
+            return Err(RunError::Native(LENGTH_READ_ONLY.into()));
+        }
+        Ok(())
+    }
+
+    /// Refuse a `pop` of a non-empty array: it deletes the last index and then
+    /// sets `length` (§23.1.3.22).
+    pub(crate) fn guard_array_pop(&self, array: zun_gc::Obj) -> Result<(), RunError> {
+        let refusal = zun_gc::with_current_heap(|heap| {
+            let (level, length_writable, has_attributes) = heap.array_guard_state(array);
+            if let Some(message) = array_refusal(level, ArrayOp::Remove) {
+                return Some(message);
+            }
+            if has_attributes {
+                let last = heap.array_len(array).unwrap_or(0).saturating_sub(1);
+                if heap.array_index_is_pinned(array, last) {
+                    return array_refusal(LEVEL_SEALED, ArrayOp::Remove);
+                }
+            }
+            (!length_writable).then_some(LENGTH_READ_ONLY)
+        });
+        match refusal {
+            Some(message) => Err(RunError::Native(message.into())),
+            None => Ok(()),
+        }
+    }
+
     /// Refuse (with a `TypeError`) a mutation `op` on `array` when its
     /// integrity level forbids it. Non-arrays pass.
     pub(crate) fn guard_array(&self, array: zun_gc::Obj, op: ArrayOp) -> Result<(), RunError> {
@@ -133,9 +196,42 @@ impl Interp<'_> {
         let Some(array) = args.first().and_then(object) else {
             return Ok(());
         };
-        let level = zun_gc::with_current_heap(|heap| heap.array_integrity(array));
-        if level == 0 {
+        let (level, length_writable, has_attributes) =
+            zun_gc::with_current_heap(|heap| heap.array_guard_state(array));
+        if level == 0 && length_writable && !has_attributes {
             return Ok(());
+        }
+        // Each of these ends by setting `length`, or changes it.
+        if !length_writable && !matches!(name, "arraySortBy" | "arraySortDefault" | "arrayReverse")
+        {
+            return Err(RunError::Native(LENGTH_READ_ONLY.into()));
+        }
+        // They move values between indices, so a non-writable element stops
+        // them. Coarser than the specification, which throws only on reaching
+        // that index.
+        if has_attributes {
+            let (read_only, last_pinned) = zun_gc::with_current_heap(|heap| {
+                let read_only = heap
+                    .array_present_indices(array)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .any(|index| {
+                        heap.array_element_attributes(array, index) & zun_core::ELEMENT_READ_ONLY
+                            != 0
+                    });
+                let last = heap.array_len(array).unwrap_or(0).saturating_sub(1);
+                (read_only, heap.array_index_is_pinned(array, last))
+            });
+            if read_only {
+                return Err(RunError::Native(
+                    element_refusal_message(zun_core::ElementRefusal::ReadOnly).into(),
+                ));
+            }
+            if last_pinned && name == "arrayShift" {
+                return Err(RunError::Native(
+                    "TypeError: Cannot delete property of [object Array]".into(),
+                ));
+            }
         }
         let length = zun_gc::with_current_heap(|heap| heap.array_len(array)).unwrap_or(0);
         if name == "arraySpliceInsert" {

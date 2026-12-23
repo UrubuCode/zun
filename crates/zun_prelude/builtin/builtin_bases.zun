@@ -906,7 +906,10 @@ function __zunArraySpeciesResult(receiver: any, method: string, plain: any): any
     if (__zunCtor === undefined || __zunCtor === Array) {
         return plain;
     }
-    if (typeof __zunCtor !== "function") {
+    // §10.4.2.3 step 7, IsConstructor. An arrow or a method owns no
+    // `prototype`; a bound function owns none either but may construct.
+    if (typeof __zunCtor !== "function"
+        || (__zunCtor.prototype === undefined && !String(__zunCtor.name).startsWith("bound "))) {
         throw new TypeError("object.constructor[Symbol.species] is not a constructor");
     }
     const count: number = plain.length;

@@ -271,10 +271,10 @@ impl<'a> Interp<'a> {
                     source
                 } else {
                     let target = zun_gc::with_current_heap_mut(|heap| heap.alloc_array(0));
+                    // §20.1.2.7: whatever the iteration throws propagates unchanged.
                     self.drive_iterable(source, target, |heap, array, value| {
                         heap.array_push(array, value);
-                    })
-                    .map_err(|_| not_iterable())?
+                    })?
                 };
                 // Keep-alive: the result object and the interned keys are allocated while the
                 // entries array is still being read.
@@ -654,6 +654,14 @@ impl<'a> Interp<'a> {
                             .and_then(|any| any.as_object())
                             .map(|addr| unsafe { zun_gc::Obj::from_addr(addr as *mut u64) })
                             .ok_or(RunError::BadToken)?;
+                    zun_gc::root!(desc = desc);
+                    // §10.4.2.4 steps 3-5.
+                    self.coerce_array_length_descriptor(
+                        obj.get(),
+                        &crate::property_ops::PropKey::Str(name.clone()),
+                        desc.get(),
+                    )?;
+                    let desc = desc.get();
                     let obj = obj.get();
                     let key_value = Value::Str(name.as_str().into());
                     let defined = match self.typed_view_define_element(obj, &key_value, desc)? {
@@ -925,6 +933,12 @@ impl<'a> Interp<'a> {
                 }
             }
             "objectGetOwnPropertyDescriptors" => {
+                // §20.1.2.9: a proxy is asked for its keys once.
+                if let Some(proxy) = args.first().and_then(object) {
+                    if Self::is_proxy(proxy) {
+                        return self.proxy_own_descriptors(proxy);
+                    }
+                }
                 // A primitive is read through its box: a string owns its code units and
                 // `length`; a number or boolean owns nothing.
                 match unbox_arg(args.first().ok_or(RunError::BadToken)?) {

@@ -24,7 +24,9 @@
 //! trap calls the specification prescribes, and a chain of `n` proxies costs
 //! `n` levels of re-entry, never more.
 
+mod callable;
 pub(crate) mod consumers;
+mod copy;
 pub(crate) mod integrity;
 pub(crate) mod internal;
 pub(crate) mod invariants;

@@ -584,6 +584,9 @@ impl<'a> Interp<'a> {
                 self.reflect_set(args)
             }
             "reflectConstructNew" => {
+                if let Some(result) = self.reflect_construct_with_proxy(args)? {
+                    return Ok(result);
+                }
                 if let Some(Value::Function(handle)) =
                     args.first().and_then(|arg| unbox_arg(arg).ok())
                 {
@@ -645,6 +648,28 @@ impl<'a> Interp<'a> {
                 // instance of the subclass (it owns the native storage and the
                 // subclass methods) instead of a raw collection with a swapped
                 // prototype.
+                //
+                // This is not what the spec says, and the difference is
+                // measured: §28.1.2 runs *Map*'s [[Construct]], which does
+                // OrdinaryCreateFromConstructor(newTarget, "%Map.prototype%")
+                // and takes only `newTarget.prototype` from the subclass, so
+                // the subclass's field initializers never run and
+                // `"tag" in rc` is false. Zun answers true.
+                //
+                // Removing this shortcut was tried: the prototype-swap path
+                // leaves a raw native Map, and the prelude models a Map
+                // subclass with a private `#inner` field, so `rc.first()`
+                // (which calls `this.keys()`) then throws "Cannot read private
+                // member #inner from an object whose class did not declare
+                // it". That took the fixture from 2 differing lines to dying
+                // at line 35.
+                //
+                // The honest fix is to allocate with the subclass's shape --
+                // so `#inner` exists -- while skipping its field initializers
+                // and constructor body, which is a third construction mode
+                // this code does not have. `unset_fields.rs` in sema suggests
+                // the "declared but unset" state needed for `in` to answer
+                // false already exists to build on.
                 if self.user_class_rid(token).is_none() {
                     if let Some(sub) = args
                         .get(2)
@@ -799,6 +824,86 @@ impl<'a> Interp<'a> {
 impl<'a> Interp<'a> {
     /// The object stored in a function's `prototype` property, if any. A
     /// missing or primitive value yields `None`.
+    /// `Reflect.construct(target, args, newTarget)` (§28.1.2) where the target
+    /// or the `newTarget` is a proxy. `Ok(None)` when neither is.
+    fn reflect_construct_with_proxy(&mut self, args: &[Value]) -> Result<Option<Value>, RunError> {
+        let proxy_in = |value: Option<&Value>| {
+            value.and_then(object).filter(|found| {
+                zun_gc::with_current_heap(|heap| {
+                    heap.proxy_target(*found).is_some() || heap.proxy_is_revoked(*found)
+                })
+            })
+        };
+        let target_proxy = proxy_in(args.first());
+        let new_target_proxy = proxy_in(args.get(2));
+        if target_proxy.is_none() && new_target_proxy.is_none() {
+            return Ok(None);
+        }
+        use crate::property_ops::PropKey;
+        // Steps 1 and 3: both have to be constructors before anything runs.
+        if let Some(proxy) = new_target_proxy {
+            if !zun_gc::with_current_heap(|heap| heap.proxy_is_constructor(proxy)) {
+                return Err(self.proto_type_error("value is not a constructor"));
+            }
+        }
+        let new_target = args.get(2).ok_or(RunError::BadToken)?;
+        let new_target = unbox_arg(new_target).unwrap_or_else(|_| new_target.clone());
+        if target_proxy.is_some() {
+            if let Value::Function(handle) = &new_target {
+                if !self.function_is_constructor(*handle) {
+                    return Err(self.proto_type_error("value is not a constructor"));
+                }
+            }
+            return self
+                .col_proxy("proxyConstruct", &[args[0].clone(), args[1].clone(), new_target])
+                .map(Some);
+        }
+        // An ordinary target with a proxy `newTarget`: the instance takes
+        // `newTarget.prototype`, read through the `get` trap.
+        let Some(proxy) = new_target_proxy else {
+            return Ok(None);
+        };
+        zun_gc::root!(proxy = proxy);
+        let array = object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+        let values = self.read_array_values(array)?;
+        let target = unbox_arg(&args[0]).unwrap_or_else(|_| args[0].clone());
+        if let Value::Function(handle) = target {
+            if !self.function_is_constructor(handle) {
+                return Err(self.proto_type_error("value is not a constructor"));
+            }
+            let key = PropKey::Str("prototype".to_owned());
+            let found = self.proxy_get(proxy.get(), &key, Value::Object(proxy.get()))?;
+            let prototype = object(&found);
+            zun_gc::root!(prototype = prototype);
+            return self
+                .construct_ordinary_function_with(
+                    handle,
+                    handle,
+                    values,
+                    Some(Value::Object(proxy.get())),
+                    Some(prototype.get()),
+                )
+                .map(Some);
+        }
+        let token = Self::class_token_of(&target)
+            .ok_or_else(|| RunError::Native("TypeError: value is not a constructor".into()))?;
+        let built =
+            self.construct_class_with_new_target(token, values, Value::Object(proxy.get()))?;
+        let built = crate::collections::proxy::trap::RootedValue::new(built);
+        let key = PropKey::Str("prototype".to_owned());
+        let found = self.proxy_get(proxy.get(), &key, Value::Object(proxy.get()))?;
+        if let (Some(prototype), Some(result)) = (object(&found), object(&built.get())) {
+            zun_gc::with_current_heap_mut(|heap| {
+                heap.ensure_instance_bag(result);
+                heap.dynamic_set_prototype(
+                    result,
+                    Some(zun_core::Any::object(prototype.addr() as usize)),
+                )
+            });
+        }
+        Ok(Some(built.get()))
+    }
+
     pub(super) fn function_prototype_property(handle: zun_core::FunctionHandle) -> Option<zun_gc::Obj> {
         let bag = crate::function_expando_bag(handle);
         zun_gc::with_current_heap(|heap| heap.dynamic_get(bag, "prototype"))

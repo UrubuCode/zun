@@ -579,6 +579,15 @@ impl<'a> Interp<'a> {
             "dynamicSetSymbolFunction" => self.col_class_decorator(name, args),
             "instanceofBuiltin" => self.col_class_decorator(name, args),
             "instanceofDynamic" => {
+                // §13.10.2: a proxy on the right answers through its traps.
+                if let Some(proxy) = args.get(1).and_then(object).filter(|found| {
+                    zun_gc::with_current_heap(|heap| {
+                        heap.proxy_target(*found).is_some() || heap.proxy_is_revoked(*found)
+                    })
+                }) {
+                    let value = args.first().ok_or(RunError::BadToken)?.clone();
+                    return self.proxy_has_instance(value, proxy);
+                }
                 // `x instanceof boundClass` tests against the class (§7.3.22).
                 let class = args.get(1).and_then(|right| match unbox_arg(right) {
                     Ok(Value::Function(handle)) => Self::bound_class(handle),
@@ -823,7 +832,7 @@ impl<'a> Interp<'a> {
             "objectKeys" => self.col_object_core(name, args),
             "objectValues" => self.col_object_core(name, args),
             "objectEntries" => self.col_object_core(name, args),
-            "objectAssign" => self.col_object_core(name, args),
+            "objectAssign" => self.col_object_assign(name, args),
             "globalSet" => self.col_object_core(name, args),
             "globalDefineBuiltin" => self.col_object_core(name, args),
             "globalGet" => self.col_object_core(name, args),
