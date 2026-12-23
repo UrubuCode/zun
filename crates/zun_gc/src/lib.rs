@@ -1415,6 +1415,13 @@ impl Heap {
                     finalizer.unregister_token = mapped_token;
                 }
             }
+            if finalizer.registry != 0 {
+                let mapped_registry = map(finalizer.registry);
+                if mapped_registry != finalizer.registry {
+                    rewritten += 1;
+                    finalizer.registry = mapped_registry;
+                }
+            }
             if let Some(callback) = finalizer.callback {
                 if let Some(environment) = callback.environment() {
                     let mapped_environment = map(environment);

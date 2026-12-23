@@ -350,6 +350,15 @@ impl Interp<'_> {
     ) -> Result<Value, RunError> {
         let size = kind.size();
         let first = args.first().cloned().unwrap_or(Value::Void);
+        // A BigInt is carried on the heap, so it would otherwise reach the
+        // array-like branch below and produce an empty view. §23.2.5.1 sends a
+        // non-object first argument through ToIndex, whose ToNumber refuses a
+        // BigInt.
+        if matches!(unbox_arg(&first), Ok(Value::Object(o))
+            if zun_gc::with_current_heap(|h| h.bigint_value(o).is_some()))
+        {
+            return Err(self.view_error("TypeError", "Cannot convert a BigInt value to a number"));
+        }
         let Some(source) = object(&first) else {
             // A length (ToIndex of any primitive).
             let length = self.view_to_index(Some(&first), "typed array length")?;

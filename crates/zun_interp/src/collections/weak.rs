@@ -222,19 +222,25 @@ impl<'a> Interp<'a> {
                     let cleanup = heap
                         .finalization_registry_cleanup(registry)
                         .ok_or(RunError::BadToken)?;
-                    heap.finalization_register_identity(target, held, cleanup, unregister_token);
+                    heap.finalization_register_identity(
+                        target,
+                        held,
+                        cleanup,
+                        unregister_token,
+                        registry.addr() as usize,
+                    );
                     Ok::<(), RunError>(())
                 })?;
                 Ok(Value::Void)
             }
             "finalizationUnregister" => {
-                let _registry =
+                let registry =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let token = args.get(1).and_then(weak_identity).ok_or_else(|| {
                     RunError::Native("TypeError: Invalid unregisterToken".into())
                 })?;
                 Ok(Value::Bool(zun_gc::with_current_heap_mut(|heap| {
-                    heap.finalization_unregister_identity(token)
+                    heap.finalization_unregister_identity(token, registry.addr() as usize)
                 })))
             }
             _ => Err(RunError::BadToken),

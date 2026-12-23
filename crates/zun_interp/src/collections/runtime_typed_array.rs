@@ -255,6 +255,28 @@ impl<'a> Interp<'a> {
                     _ => return Err(RunError::BadToken),
                 };
                 let kind = kind_arg(args.get(2))?;
+                // §23.2.5.1.3: a detached buffer is a TypeError, and on a
+                // fixed-length buffer the remaining byte length must be a
+                // multiple of the element size. Only a resizable buffer tracks.
+                let (detached, resizable, len) = zun_gc::with_current_heap(|heap| {
+                    (
+                        heap.buffer_detached(buffer).unwrap_or(false),
+                        heap.buffer_resizable(buffer).unwrap_or(false),
+                        heap.buffer_len(buffer).unwrap_or(0),
+                    )
+                });
+                if detached {
+                    return Err(RunError::Native(
+                        "TypeError: Cannot perform Construct on a detached ArrayBuffer".into(),
+                    ));
+                }
+                let size = kind.size();
+                if !resizable && offset <= len && (len - offset) % size != 0 {
+                    return Err(RunError::Native(format!(
+                        "RangeError: byte length of {} should be a multiple of {size}",
+                        kind.js_name()
+                    )));
+                }
                 let view = zun_gc::with_current_heap_mut(|heap| {
                     heap.alloc_typed_array_tracking(buffer, offset, kind)
                 })
@@ -315,7 +337,7 @@ impl<'a> Interp<'a> {
             match name {
                 "typedArrayForEach" => {}
                 "typedArrayMap" => {
-                    crate::typed_arrays::write_element(result.get(), index, &produced);
+                    self.view_write(result.get(), index, &produced)?;
                 }
                 "typedArrayFilter" => {
                     if zun_gc::with_current_heap(|heap| is_truthy(&produced, heap)) {
@@ -496,7 +518,7 @@ impl<'a> Interp<'a> {
                 Value::Any(zun_core::Any::float(index as f64)),
             ];
             let produced = self.invoke_callback(callback.get(), callback_args)?;
-            crate::typed_arrays::write_element(result.get(), index, &produced);
+            self.view_write(result.get(), index, &produced)?;
         }
         Ok(Value::Object(result.get()))
     }

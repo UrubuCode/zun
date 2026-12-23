@@ -40,6 +40,26 @@ fn a_holdable_token_is_accepted() {
     assert_eq!(register(", (() => {})"), ["ok"]);
 }
 
+/// §26.2.3.3 removes only cells of the registry `unregister` was called on.
+/// The heap scanned every finalizer by token alone, so two registries sharing
+/// one token cleared each other.
+#[test]
+fn unregister_does_not_reach_another_registrys_cell() {
+    let out = run_oxc(
+        "const a = new FinalizationRegistry((_h: any) => {});\n\
+         const b = new FinalizationRegistry((_h: any) => {});\n\
+         const token: any = {};\n\
+         const target: any = {};\n\
+         a.register(target, 'a-cell', token);\n\
+         b.register(target, 'b-cell', token);\n\
+         console.log(b.unregister(token));\n\
+         console.log(a.unregister(token));\n\
+         console.log(a.unregister(token));",
+    );
+    // `b`'s cell goes, `a`'s survives and can still be unregistered once.
+    assert_eq!(out, ["true", "true", "false"]);
+}
+
 #[test]
 fn reflect_accepts_a_registry_and_a_promise_as_targets() {
     let out = run_oxc(

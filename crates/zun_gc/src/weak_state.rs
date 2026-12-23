@@ -34,6 +34,12 @@ pub(super) struct FinalizerEntry {
     /// unregister token can never be removed. Held weakly — the token address
     /// is rewritten on compaction but does not keep the token object alive.
     pub(super) unregister_token: usize,
+    /// Address identity of the registry that owns this cell, or `0` when the
+    /// registration was made outside one. §26.2.3.3 removes only cells of the
+    /// registry `unregister` was called on, so two registries sharing a token
+    /// must not clear each other. Held weakly, like the token: the address is
+    /// rewritten on compaction but keeps nothing alive.
+    pub(super) registry: usize,
     /// The unregister token when it is a function, without its environment:
     /// `unregister_token` is then that environment, or `0` if it has none.
     pub(super) unregister_function: Option<zun_core::FunctionHandle>,

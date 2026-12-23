@@ -644,6 +644,7 @@ impl Heap {
             callback_id,
             callback: None,
             unregister_token: 0,
+            registry: 0,
             unregister_function: None,
             queued: false,
         });
@@ -678,7 +679,7 @@ impl Heap {
             address: unregister_token,
             function: None,
         });
-        self.finalization_register_identity(target.into(), held, callback, token)
+        self.finalization_register_identity(target.into(), held, callback, token, 0)
     }
 
     /// [`Heap::finalization_register_with_held`] for a target and a token that
@@ -689,6 +690,7 @@ impl Heap {
         held: zun_core::Any,
         callback: zun_core::FunctionHandle,
         token: Option<WeakIdentity>,
+        registry: usize,
     ) -> FinalizationId {
         let id = FinalizationId(self.finalizers.len() as u32);
         self.finalizers.push(FinalizerEntry {
@@ -697,6 +699,7 @@ impl Heap {
             callback_id: callback.method_rid() as u64,
             callback: Some(callback),
             unregister_token: token.map_or(0, |token| token.address),
+            registry,
             unregister_function: token.and_then(|token| token.function),
             queued: false,
         });
@@ -744,15 +747,26 @@ impl Heap {
     /// registration was removed. A zero address never matches, so registrations
     /// made without an unregister token are never affected.
     pub fn finalization_unregister_by_token(&mut self, unregister_token: usize) -> bool {
-        self.finalization_unregister_identity(WeakIdentity {
-            address: unregister_token,
-            function: None,
-        })
+        self.finalization_unregister_identity(
+            WeakIdentity {
+                address: unregister_token,
+                function: None,
+            },
+            0,
+        )
     }
 
     /// [`Heap::finalization_unregister_by_token`] for a token that may be a
     /// function.
-    pub fn finalization_unregister_identity(&mut self, token: WeakIdentity) -> bool {
+    ///
+    /// `registry` restricts the removal to that registry's own cells
+    /// (§26.2.3.3). A zero `registry` matches any, which is what the
+    /// registry-less registration helpers want.
+    pub fn finalization_unregister_identity(
+        &mut self,
+        token: WeakIdentity,
+        registry: usize,
+    ) -> bool {
         if token.address == 0 && token.function.is_none() {
             return false;
         }
@@ -760,6 +774,7 @@ impl Heap {
         for entry in &mut self.finalizers {
             if entry.unregister_token == token.address
                 && entry.unregister_function == token.function
+                && (registry == 0 || entry.registry == registry)
                 && !entry.queued
             {
                 entry.target = 0;
