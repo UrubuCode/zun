@@ -95,3 +95,17 @@ fn arrays_and_array_subclasses_inherit_unscopables() {
     );
     assert_eq!(out, ["true,true"]);
 }
+
+// A computed-key class member writes module bindings like any method does.
+#[test]
+fn a_static_symbol_getter_writes_the_module_binding_the_module_reads() {
+    let out = run_oxc(
+        r#"let calls = 0;
+        class RegSub extends RegExp {
+            static get [Symbol.species]() { calls++; return RegExp; }
+        }
+        console.log("a1b2c".split(new RegSub("\\d", "") as any).join(","));
+        console.log(calls > 0);"#,
+    );
+    assert_eq!(out, ["a,b,c", "true"]);
+}

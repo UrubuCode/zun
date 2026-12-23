@@ -545,6 +545,9 @@ pub struct Heap {
     /// The hidden key that lists the declared fields a script deleted from an
     /// instance; made by the first such deletion (see [`deleted_fields`]).
     deleted_fields_key: Option<zun_core::SymbolId>,
+    /// The hidden key that orders the deleted fields stored again (see
+    /// [`deleted_fields`]); made by the first such store.
+    readded_fields_key: Option<zun_core::SymbolId>,
     /// Private symbol under which an instance records a `new.target` that is
     /// not its own class (see `new_target.rs`).
     new_target_key: Option<zun_core::SymbolId>,

@@ -578,3 +578,32 @@ fn a_base_constructor_sees_no_derived_field_but_the_derived_static() {
         &["undefined|static-ready installed"],
     );
 }
+
+#[test]
+fn a_deleted_field_stored_again_lists_after_the_keys_it_followed() {
+    agrees(
+        "re-added field order",
+        r#"class Keys {
+             b: string = "b";
+             a: string = "a";
+             constructor() { (this as any).z = "z"; (this as any).y = "y"; }
+           }
+           const k: any = new Keys();
+           delete k.a;
+           k.a = "again";
+           console.log(Object.keys(k).join(","));
+           k.w = 1;
+           delete k.y;
+           const seen: string[] = [];
+           for (const name in k) seen.push(name);
+           console.log(seen.join(","));
+           delete k.a;
+           k.a = "third";
+           console.log(JSON.stringify(k));"#,
+        &[
+            "b,z,y,a",
+            "b,z,a,w",
+            r#"{"b":"b","z":"z","w":1,"a":"third"}"#,
+        ],
+    );
+}

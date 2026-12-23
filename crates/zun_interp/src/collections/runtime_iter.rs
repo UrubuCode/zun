@@ -968,6 +968,9 @@ impl<'a> Interp<'a> {
             }
         }
         if name == "size" {
+            if let Some(value) = self.relinked_collection_size(object)? {
+                return Ok(value);
+            }
             let size = zun_gc::with_current_heap(|heap| {
                 heap.map_len(object).or_else(|| heap.set_len(object))
             });

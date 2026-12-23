@@ -511,6 +511,16 @@ fn check_once(
                 };
                 checker.collect_assigned_outer_names(method, names);
             }
+            // `static get [Symbol.species]()` writes module bindings too.
+            for symbol_method in &class.symbol_methods {
+                let function = &symbol_method.function;
+                let names = if function.span.start >= prelude_start {
+                    &mut assigned_by_prelude
+                } else {
+                    &mut assigned
+                };
+                checker.collect_assigned_outer_names(function, names);
+            }
         }
         assigned_by_prelude.retain(|name| !user_globals.contains(name));
         assigned.extend(assigned_by_prelude);

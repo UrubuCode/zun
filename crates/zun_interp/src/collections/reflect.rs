@@ -723,33 +723,16 @@ impl<'a> Interp<'a> {
                                 // Residual divergence: a field *initializer*
                                 // with a side effect still runs, where the spec
                                 // never evaluates it.
-                                if let Value::Object(object) = built {
-                                    let range =
-                                        self.type_field_range(zun_metadata::Token::new(
-                                            zun_metadata::TableKind::TypeDef,
-                                            sub,
-                                        ));
-                                    if let Ok((start, count)) = range {
-                                        let names: Vec<String> = (0..count as u32)
-                                            .filter_map(|at| {
-                                                let def = self
-                                                    .module
-                                                    .tables
-                                                    .field_defs
-                                                    .get((start + at) as usize)?;
-                                                (!def.is_static).then(|| {
-                                                    self.module.strings.get(def.name).to_string()
-                                                })
-                                            })
-                                            .collect();
-                                        zun_gc::with_current_heap_mut(|heap| {
-                                            for name in &names {
-                                                heap.delete_field(object, name);
-                                            }
-                                        });
-                                    }
+                                let Value::Object(object) = built else {
+                                    return Ok(built);
+                                };
+                                zun_gc::root!(object = object);
+                                for name in self.subclass_field_names(sub, &base_name) {
+                                    // Not the note alone: a dynamic slot that
+                                    // still holds a value reads as present.
+                                    self.delete_declared_member(object.get(), &name)?;
                                 }
-                                return Ok(built);
+                                return Ok(Value::Object(object.get()));
                             }
                         }
                     }
@@ -884,6 +867,31 @@ impl<'a> Interp<'a> {
 }
 
 impl<'a> Interp<'a> {
+    /// The public instance fields the class `sub` and its bases declare on top
+    /// of the built-in wrapper `base_name`, whose own slots lead the layout.
+    fn subclass_field_names(&self, sub: u32, base_name: &str) -> Vec<String> {
+        let range = |rid: u32| {
+            self.type_field_range(zun_metadata::Token::new(
+                zun_metadata::TableKind::TypeDef,
+                rid,
+            ))
+        };
+        let Ok((start, count)) = range(sub) else {
+            return Vec::new();
+        };
+        let inherited = self
+            .type_rid_of(base_name)
+            .and_then(|rid| range(rid).ok())
+            .map_or(0, |(_, count)| count);
+        (inherited..count)
+            .filter_map(|at| {
+                let def = self.module.tables.field_defs.get(start as usize + at - 1)?;
+                (!def.is_static && !def.is_private)
+                    .then(|| self.module.strings.get(def.name).to_string())
+            })
+            .collect()
+    }
+
     /// The object stored in a function's `prototype` property, if any. A
     /// missing or primitive value yields `None`.
     /// `Reflect.construct(target, args, newTarget)` (§28.1.2) where the target

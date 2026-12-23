@@ -259,21 +259,45 @@ impl<'a> Interp<'a> {
         // Expando properties of a typed instance follow its declared fields;
         // canonical integer keys sort first, as for any ordinary object.
         if zun_gc::with_current_heap(|heap| heap.is_instance_bag(obj)) {
+            // A deleted field stored again is taken out of the layout order
+            // and listed among the expandos, after the key it was added after.
+            let mut moved: Vec<(Option<String>, (String, Value))> = Vec::new();
+            for (name, anchor) in
+                zun_gc::with_current_heap(|heap| heap.readded_fields(obj))
+            {
+                if let Some(at) = out.iter().position(|(key, _)| *key == name) {
+                    moved.push((anchor, out.remove(at)));
+                }
+            }
             let extras: Vec<(String, Value)> = zun_gc::with_current_heap(|heap| {
-                heap.dynamic_keys(obj)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|key| heap.dynamic_is_enumerable(obj, key))
-                    .filter_map(|key| {
-                        // A function-valued expando rides in the function slot.
-                        if let Some(function) = heap.dynamic_get_function(obj, &key) {
-                            return Some((key, Value::Function(function)));
+                let mut extras = Vec::new();
+                let mut place = |after: Option<&str>, extras: &mut Vec<(String, Value)>| {
+                    moved.retain(|(anchor, entry)| {
+                        let here = anchor.as_deref() == after;
+                        if here {
+                            extras.push(entry.clone());
                         }
-                        heap.dynamic_get(obj, &key)
-                            .and_then(|any| Value::unbox_any(any, heap))
-                            .map(|value| (key, value))
-                    })
-                    .collect()
+                        !here
+                    });
+                };
+                place(None, &mut extras);
+                for key in heap.dynamic_keys(obj).unwrap_or_default() {
+                    if heap.dynamic_is_enumerable(obj, &key) {
+                        // A function-valued expando rides in the function slot.
+                        let value = match heap.dynamic_get_function(obj, &key) {
+                            Some(function) => Some(Value::Function(function)),
+                            None => heap
+                                .dynamic_get(obj, &key)
+                                .and_then(|any| Value::unbox_any(any, heap)),
+                        };
+                        if let Some(value) = value {
+                            extras.push((key.clone(), value));
+                        }
+                    }
+                    place(Some(&key), &mut extras);
+                }
+                extras.extend(moved.drain(..).map(|(_, entry)| entry));
+                extras
             });
             out.extend(extras);
             let is_index = |key: &str| {

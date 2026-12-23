@@ -592,6 +592,9 @@ impl Heap {
     }
 
     pub fn dynamic_remove(&mut self, object: Obj, name: &str) -> Option<zun_core::Any> {
+        if self.readded_fields_key.is_some() {
+            self.reanchor_readded_fields(object, name);
+        }
         self.dynamic_objects
             .get_mut(&(object.addr() as usize))?
             .remove(name)

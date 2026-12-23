@@ -511,6 +511,20 @@ impl Interp<'_> {
         // `size` of a Map / Set reached through `any`.
         if name == "size" {
             if let Value::Object(obj) = &concrete {
+                match self.relinked_collection_size(*obj) {
+                    Ok(Some(value)) => {
+                        push(stack, value);
+                        return Ok(ArmFlow::Continue);
+                    }
+                    Ok(None) => {}
+                    Err(RunError::Thrown(exception)) => {
+                        if self.route_exception(body, stack, pc, next - size, &exception) {
+                            return Ok(ArmFlow::Continue);
+                        }
+                        return Err(RunError::Thrown(exception));
+                    }
+                    Err(error) => return Err(error),
+                }
                 // An own `size` shadows the prototype accessor, as any own
                 // property shadows an inherited one. This branch used to win
                 // outright, so `Object.defineProperty(map, "size", {value: 99})`
@@ -2713,6 +2727,73 @@ impl Interp<'_> {
                 Value::Function(_)
             )
         })
+    }
+
+    /// `size` of a `Map` / `Set` whose prototype chain was replaced by one
+    /// that does not reach the built-in prototype: it is then whatever that
+    /// chain says (§10.1.8 [[Get]]), not the native count. `None` when the
+    /// native answer applies.
+    pub(crate) fn relinked_collection_size(
+        &mut self,
+        object: zun_gc::Obj,
+    ) -> Result<Option<Value>, RunError> {
+        let (is_map, is_set, link, own) = zun_gc::with_current_heap(|heap| {
+            (
+                heap.map_len(object).is_some(),
+                heap.set_len(object).is_some(),
+                heap.dynamic_prototype(object),
+                heap.dynamic_has_own(object, "size")
+                    || heap.dynamic_accessor_getter(object, "size").is_some(),
+            )
+        });
+        let Some(mut link) = link.filter(|_| (is_map || is_set) && !own) else {
+            return Ok(None);
+        };
+        let (builtin, wrapper) = if is_map {
+            ("Map", "__BuiltinMap")
+        } else {
+            ("Set", "__BuiltinSet")
+        };
+        // The prelude wrapper's prototype also stands for the built-in one.
+        let ends = [
+            self.builtin_prototype_by_name(builtin),
+            self.type_rid_of(wrapper)
+                .map(|rid| self.class_prototype_object(rid)),
+        ]
+        .map(|proto| proto.map(|proto| proto.addr() as usize));
+        for _ in 0..256 {
+            let Some(address) = link.as_object() else {
+                break;
+            };
+            if ends.contains(&Some(address)) {
+                return Ok(None);
+            }
+            let holder = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
+            let (getter, accessor, data, function, next) = zun_gc::with_current_heap(|heap| {
+                (
+                    heap.dynamic_accessor_getter(holder, "size"),
+                    heap.dynamic_is_accessor(holder, "size"),
+                    heap.dynamic_get(holder, "size"),
+                    heap.dynamic_get_function(holder, "size"),
+                    heap.dynamic_prototype(holder),
+                )
+            });
+            if let Some(getter) = getter {
+                let args = self.with_this_arg(getter, object, Vec::new());
+                return self.invoke_function_value(getter, args).map(Some);
+            }
+            if accessor {
+                break;
+            }
+            if let Some(found) = data.map(Value::Any).or(function.map(Value::Function)) {
+                return Ok(Some(found));
+            }
+            let Some(next) = next else {
+                break;
+            };
+            link = next;
+        }
+        Ok(Some(Value::Void))
     }
 
     /// The static `name` of the user class a constructor record stands for, or
