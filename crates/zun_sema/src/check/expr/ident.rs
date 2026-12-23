@@ -112,9 +112,34 @@ impl Checker<'_> {
         // A `let`/`const` read before its declaration in an enclosing block of
         // this function: the temporal dead zone, a ReferenceError when the
         // read is evaluated.
-        // (A class name is not a binding read: `const C = class {}` is lowered
-        // to a hoisted class whose initializer names the class itself.)
-        if cx.in_dead_zone(&text) && !self.classes_by_name.contains_key(&text) {
+        // A class binding has a dead zone too (§15.7.14 evaluates the class
+        // with its binding uninitialised), but the exclusion below used to
+        // cover every class, because `const C = class {}` is lowered to a
+        // hoisted class whose own initializer names `C` -- a self-reference at
+        // the class's own position, which would wrongly throw.
+        //
+        // So the exclusion is now that case only: a read *inside* the class's
+        // own span.
+        //
+        // INERT TODAY, and kept because it is the half that will be needed. A
+        // block-local class is hoisted out of its block's statement list, so it
+        // never enters `in_dead_zone` and this test never fires -- which is why
+        // `runtime-error-sites` still diverges on `class-tdz`. Closing that
+        // needs the class to join `declare_forward_captures`, i.e. a cell with
+        // the uninitialised mark that the reading closure tests at run time.
+        // A *static* throw here would be wrong: a closure written above the
+        // class and called after it is initialised must not throw, and only the
+        // run-time mark can tell the two apart.
+        let inside_own_class = self
+            .classes_by_name
+            .get(&text)
+            .map(|&index| &self.classes[index as usize])
+            .is_some_and(|class| {
+                !class.local
+                    || class.is_expression
+                    || (span.start >= class.span_start && span.start < class.span_end)
+            });
+        if cx.in_dead_zone(&text) && !inside_own_class {
             if let Some(dead) = self.dead_zone_access(&text, Ty::Any, span) {
                 return dead;
             }
