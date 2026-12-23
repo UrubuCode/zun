@@ -37,11 +37,26 @@ impl Heap {
 
     /// The typed-array view's byte offset into its backing buffer
     /// (`typedArray.byteOffset`). Kind-independent: the view carries its own
-    /// byte offset regardless of element width.
+    /// byte offset regardless of element width. An out-of-bounds view reports
+    /// +0 (ECMA-262 §23.2.3.3).
     pub fn typed_array_byte_offset(&self, object: Obj) -> Option<usize> {
+        if self.typed_array_out_of_bounds(object)? {
+            return Some(0);
+        }
         self.typed_views
             .get(&(object.addr() as usize))
             .map(|(_, view)| view.byte_offset())
+    }
+
+    /// `IsTypedArrayOutOfBounds` (ECMA-262 §10.4.5.13): the buffer is detached,
+    /// or the view no longer resolves against the buffer's current length.
+    /// `None` if `object` is not a typed-array view.
+    pub fn typed_array_out_of_bounds(&self, object: Obj) -> Option<bool> {
+        let (buffer, view) = self.typed_views.get(&(object.addr() as usize))?;
+        if self.buffer_detached(*buffer) == Some(true) {
+            return Some(true);
+        }
+        Some(view.resolve(self.buffer_len(*buffer)?).is_none())
     }
 
     /// The backing `ArrayBuffer` of a typed-array view (`typedArray.buffer`).

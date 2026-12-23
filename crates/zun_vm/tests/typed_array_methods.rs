@@ -79,14 +79,14 @@ fn bulk_set_copies_a_source_at_an_offset() {
             let b = new ArrayBuffer(32);
             let a = new Int32Array(b, 0, 8);
             let src = Int32Array.of(5, 6, 7);
-            print(a.set(src, 2));
+            a.set(src, 2);
             print(a.get(2));
             print(a.get(3));
             print(a.get(4));
             print(a.get(0));
         }",
     );
-    assert_eq!(out, vec!["true", "5", "6", "7", "0"]);
+    assert_eq!(out, vec!["5", "6", "7", "0"]);
 }
 
 #[test]
@@ -95,25 +95,30 @@ fn bulk_set_from_a_plain_array() {
         "function main() {
             let b = new ArrayBuffer(32);
             let a = new Int32Array(b, 0, 8);
-            print(a.set([100, 200], 1));
+            a.set([100, 200], 1);
             print(a.get(1));
             print(a.get(2));
         }",
     );
-    assert_eq!(out, vec!["true", "100", "200"]);
+    assert_eq!(out, vec!["100", "200"]);
 }
 
 #[test]
-fn bulk_set_out_of_range_reports_false() {
+fn bulk_set_out_of_range_throws() {
     let out = run_source(
         "function main() {
             let b = new ArrayBuffer(32);
             let a = new Int32Array(b, 0, 8);
             let src = Int32Array.of(1, 2, 3);
-            print(a.set(src, 7));
+            try {
+                a.set(src, 7);
+                print(\"no throw\");
+            } catch (e: any) {
+                print(String(e.constructor.name));
+            }
         }",
     );
-    assert_eq!(out, vec!["false"]);
+    assert_eq!(out, vec!["RangeError"]);
 }
 
 #[test]

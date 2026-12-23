@@ -49,6 +49,55 @@ impl Interp<'_> {
         }
     }
 
+    /// ECMAScript ToNumber for a value bound for a view: a BigInt and a Symbol
+    /// are a TypeError (§7.1.4). `dyn_to_number` alone answers NaN for a Symbol
+    /// and also serves `Number(big)`, which converts.
+    pub(crate) fn view_to_number(&mut self, value: &Value) -> Result<f64, RunError> {
+        let value = unbox_arg(value)?;
+        if matches!(&value, Value::Object(o) if zun_gc::with_current_heap(|h| h.bigint_value(*o).is_some()))
+        {
+            return Err(self.view_error("TypeError", "Cannot convert a BigInt value to a number"));
+        }
+        if matches!(&value, Value::Any(any) if any.as_symbol().is_some()) {
+            return Err(self.view_error("TypeError", "Cannot convert a Symbol value to a number"));
+        }
+        self.dyn_to_number(&value)
+    }
+
+    /// `ValidateTypedArray` (§23.2.4.4): a detached or out-of-bounds view is a
+    /// TypeError naming the `%TypedArray%.prototype` method.
+    pub(crate) fn validate_typed_array(
+        &mut self,
+        view: zun_gc::Obj,
+        method: &str,
+    ) -> Result<(), RunError> {
+        if zun_gc::with_current_heap(|h| h.typed_array_out_of_bounds(view)) == Some(true) {
+            return Err(self.detached_view_error(method));
+        }
+        Ok(())
+    }
+
+    fn detached_view_error(&mut self, method: &str) -> RunError {
+        self.view_error(
+            "TypeError",
+            &format!("Cannot perform %TypedArray%.prototype.{method} on a detached ArrayBuffer"),
+        )
+    }
+
+    /// Runs a `%TypedArray%.prototype` member for a statically typed native:
+    /// the same kernel an `any` receiver reaches, with the arguments unboxed
+    /// the way [`Self::typed_view_call`] unboxes them.
+    pub(crate) fn typed_array_apply(
+        &mut self,
+        view: zun_gc::Obj,
+        member: &str,
+        args: &[Value],
+    ) -> Result<Value, RunError> {
+        let args: Vec<Value> = args.iter().map(unbox_arg).collect::<Result<_, _>>()?;
+        self.typed_array_call(view, member, &args)?
+            .ok_or(RunError::BadToken)
+    }
+
     /// ECMAScript ToIndex: undefined is 0, a negative or out-of-range integer
     /// is a RangeError.
     fn view_to_index(&mut self, value: Option<&Value>, what: &str) -> Result<usize, RunError> {
@@ -56,11 +105,7 @@ impl Interp<'_> {
             None | Some(Value::Void) => return Ok(0),
             Some(other) => unbox_arg(other)?,
         };
-        if matches!(&value, Value::Object(o) if zun_gc::with_current_heap(|h| h.bigint_value(*o).is_some()))
-        {
-            return Err(self.view_error("TypeError", "Cannot convert a BigInt value to a number"));
-        }
-        let n = integer_of(self.dyn_to_number(&value)?);
+        let n = integer_of(self.view_to_number(&value)?);
         if n < 0.0 || n > 9007199254740991.0 {
             // V8 names the offending length for a typed array.
             let shown = if what == "typed array length" {
@@ -88,15 +133,7 @@ impl Interp<'_> {
             None | Some(Value::Void) => return Ok(default),
             Some(other) => unbox_arg(other)?,
         };
-        // ToIntegerOrInfinity refuses the two primitives ToNumber cannot read.
-        if matches!(&value, Value::Object(o) if zun_gc::with_current_heap(|h| h.bigint_value(*o).is_some()))
-        {
-            return Err(self.view_error("TypeError", "Cannot convert a BigInt value to a number"));
-        }
-        if matches!(&value, Value::Any(any) if any.as_symbol().is_some()) {
-            return Err(self.view_error("TypeError", "Cannot convert a Symbol value to a number"));
-        }
-        let n = integer_of(self.dyn_to_number(&value)?);
+        let n = integer_of(self.view_to_number(&value)?);
         Ok(if n < 0.0 {
             (len as f64 + n).max(0.0) as usize
         } else {
@@ -139,6 +176,18 @@ impl Interp<'_> {
         // Converting the value runs a user `valueOf`, which can collect and move the
         // view; the element is written to its relocated address.
         zun_gc::root!(view = view);
+        let converted = self.view_convert(kind, value)?;
+        crate::typed_arrays::write_element(view.get(), index, &converted);
+        Ok(())
+    }
+
+    /// Converts a JavaScript value to the representation an element of `kind`
+    /// stores. Runs user `valueOf`, so a caller holding a view must root it.
+    pub(crate) fn view_convert(
+        &mut self,
+        kind: TypedElement,
+        value: &Value,
+    ) -> Result<Value, RunError> {
         let value = unbox_arg(value)?;
         let converted = if is_bigint_kind(kind) {
             // Zun has native 64-bit integers, so a plain int or float writes
@@ -160,13 +209,7 @@ impl Interp<'_> {
                 Value::Int(bits as i64, NumKind::I64)
             }
         } else {
-            if matches!(&value, Value::Object(o) if zun_gc::with_current_heap(|h| h.bigint_value(*o).is_some()))
-            {
-                return Err(
-                    self.view_error("TypeError", "Cannot convert a BigInt value to a number")
-                );
-            }
-            let n = self.dyn_to_number(&value)?;
+            let n = self.view_to_number(&value)?;
             match kind.js_name() {
                 "Int8Array" | "Uint8Array" => Value::Int(wrap_bits(n, 8), NumKind::I64),
                 "Int16Array" | "Uint16Array" => Value::Int(wrap_bits(n, 16), NumKind::I64),
@@ -193,8 +236,7 @@ impl Interp<'_> {
                 _ => Value::Float(n, NumKind::F64),
             }
         };
-        crate::typed_arrays::write_element(view.get(), index, &converted);
-        Ok(())
+        Ok(converted)
     }
 
     pub(crate) fn view_collect(&mut self, view: zun_gc::Obj) -> Vec<Value> {
@@ -732,17 +774,7 @@ impl Interp<'_> {
                 let big = self.to_bigint_operand(&value)?;
                 Some(big.as_uint_n(64).to_u64().unwrap_or(0))
             } else {
-                // ToNumber of a BigInt is a TypeError; `dyn_to_number` also
-                // serves the explicit `Number(big)`, which converts, so the
-                // check belongs to this write.
-                if matches!(unbox_arg(&value)?, Value::Object(o)
-                    if zun_gc::with_current_heap(|h| h.bigint_value(o).is_some()))
-                {
-                    return Err(
-                        self.view_error("TypeError", "Cannot convert a BigInt value to a number")
-                    );
-                }
-                let n = self.dyn_to_number(&value)?;
+                let n = self.view_to_number(&value)?;
                 Some(match signed_name {
                     "f16" => {
                         u64::from(u16::from_le_bytes(zun_core::Half::from_f64(n).to_le_bytes()))
@@ -804,7 +836,9 @@ impl Interp<'_> {
         Ok(Some(value))
     }
 
-    fn typed_array_call(
+    /// The one semantic kernel of `%TypedArray%.prototype`: an `any` receiver
+    /// and the statically typed natives both end up here. `args` are unboxed.
+    pub(crate) fn typed_array_call(
         &mut self,
         view: zun_gc::Obj,
         member: &str,
@@ -819,8 +853,52 @@ impl Interp<'_> {
                 return Ok(Some(result));
             }
         }
+        // ValidateTypedArray. `subarray` alone accepts an out-of-bounds view and
+        // only fails on a detached buffer (§23.2.5.1.3 step 5).
+        if member == "subarray" {
+            let detached = zun_gc::with_current_heap(|h| {
+                h.typed_array_buffer(view)
+                    .and_then(|buffer| h.buffer_detached(buffer))
+            });
+            if detached == Some(true) {
+                return Err(self.detached_view_error(member));
+            }
+        } else if matches!(
+            member,
+            "at" | "indexOf"
+                | "lastIndexOf"
+                | "includes"
+                | "join"
+                | "toString"
+                | "toLocaleString"
+                | "reverse"
+                | "toReversed"
+                | "fill"
+                | "set"
+                | "slice"
+                | "copyWithin"
+                | "with"
+                | "sort"
+                | "toSorted"
+                | "forEach"
+                | "map"
+                | "filter"
+                | "some"
+                | "every"
+                | "find"
+                | "findIndex"
+                | "findLast"
+                | "findLastIndex"
+                | "reduce"
+                | "reduceRight"
+                | "keys"
+                | "values"
+                | "entries"
+        ) {
+            self.validate_typed_array(view, member)?;
+        }
         let len = crate::typed_arrays::element_len(view).unwrap_or(0);
-        let truthy = |v: &Value| zun_gc::with_current_heap(|h| crate::collections::is_truthy(v, h));
+        let truthy =|v: &Value| zun_gc::with_current_heap(|h| crate::collections::is_truthy(v, h));
         let callback = |args: &[Value]| match args.first() {
             Some(Value::Function(handle)) => Some(*handle),
             _ => None,
@@ -831,7 +909,7 @@ impl Interp<'_> {
         match member {
             "at" => {
                 let n = match args.first() {
-                    Some(v) => integer_of(self.dyn_to_number(v)?),
+                    Some(v) => integer_of(self.view_to_number(v)?),
                     None => 0.0,
                 };
                 let index = if n < 0.0 { len as f64 + n } else { n };
@@ -843,24 +921,44 @@ impl Interp<'_> {
             "indexOf" | "lastIndexOf" | "includes" => {
                 let needle = args.first().cloned().unwrap_or(Value::Void);
                 let items = self.view_collect(view);
+                let bigint = is_bigint_kind(kind);
                 let same = |a: &Value, b: &Value, zero: bool| -> bool {
+                    // A statically typed needle is a native integer, an `any`
+                    // one a number; both denote a JavaScript Number.
+                    let number = |value: &Value| match value {
+                        Value::Int(n, _) => Some(*n as f64),
+                        Value::Float(f, _) => Some(*f),
+                        _ => None,
+                    };
                     zun_gc::with_current_heap(|h| match (a, b) {
-                        (Value::Float(x, _), Value::Float(y, _)) => {
-                            x == y || (zero && x.is_nan() && y.is_nan())
-                        }
                         (Value::Object(x), Value::Object(y)) => {
                             match (h.bigint_value(*x), h.bigint_value(*y)) {
                                 (Some(p), Some(q)) => p.cmp(q) == std::cmp::Ordering::Equal,
                                 _ => false,
                             }
                         }
+                        // A native 64-bit integer stands for a BigInt, as it
+                        // does when written into such a view.
+                        (Value::Object(x), Value::Int(n, k @ (NumKind::I64 | NumKind::U64))) => {
+                            let needle = if matches!(k, NumKind::U64) {
+                                zun_core::BigInt::from_u64(*n as u64)
+                            } else {
+                                zun_core::BigInt::from_i64(*n)
+                            };
+                            h.bigint_value(*x)
+                                .is_some_and(|p| p.cmp(&needle) == std::cmp::Ordering::Equal)
+                        }
+                        _ if !bigint => match (number(a), number(b)) {
+                            (Some(x), Some(y)) => x == y || (zero && x.is_nan() && y.is_nan()),
+                            _ => false,
+                        },
                         _ => false,
                     })
                 };
                 let includes = member == "includes";
                 if member == "lastIndexOf" {
                     let from = match args.get(1) {
-                        Some(v) => integer_of(self.dyn_to_number(v)?),
+                        Some(v) => integer_of(self.view_to_number(v)?),
                         None => len as f64 - 1.0,
                     };
                     let start = if from < 0.0 { len as f64 + from } else { from.min(len as f64 - 1.0) };
@@ -910,54 +1008,24 @@ impl Interp<'_> {
                 Ok(Some(Value::Object(self.view_new_like(kind, &items)?)))
             }
             "fill" => {
+                // Converting the value and the bounds runs user `valueOf`.
+                zun_gc::root!(view_g = view);
+                // The value is converted exactly once, before the range is
+                // computed (§23.2.3.9 steps 4-5).
                 let value = args.first().cloned().unwrap_or(Value::Void);
+                let converted = self.view_convert(kind, &value)?;
                 let begin = self.view_relative(args.get(1), len, 0)?;
                 let end = self.view_relative(args.get(2), len, len)?;
-                // Convert once (it may throw), then store across the range.
-                // Each write can run a user `valueOf` and move the view.
-                zun_gc::root!(view_g = view);
+                // A conversion may have detached or shrunk the buffer.
+                self.validate_typed_array(view_g.get(), member)?;
+                let end = end.min(crate::typed_arrays::element_len(view_g.get()).unwrap_or(0));
                 for i in begin..end {
-                    self.view_write(view_g.get(), i, &value)?;
+                    crate::typed_arrays::write_element(view_g.get(), i, &converted);
                 }
                 Ok(Some(Value::Object(view_g.get())))
             }
             "set" => {
-                let source = args.first().cloned().unwrap_or(Value::Void);
-                let offset_n = match args.get(1) {
-                    Some(v) => integer_of(self.dyn_to_number(v)?),
-                    None => 0.0,
-                };
-                if offset_n < 0.0 {
-                    return Err(self.view_error("RangeError", "offset is out of bounds"));
-                }
-                let offset = offset_n as usize;
-                let items: Vec<Value> = match object(&source) {
-                    Some(src) if crate::typed_arrays::element_len(src).is_some() => {
-                        self.view_collect(src)
-                    }
-                    Some(src) => {
-                        let array = match zun_gc::with_current_heap(|h| h.array_len(src)) {
-                            Some(_) => src,
-                            None => {
-                                let drained = self.call_managed_collection(
-                                    "arrayFromArrayLike",
-                                    &[Value::Object(src)],
-                                )?;
-                                object(&drained).ok_or(RunError::BadToken)?
-                            }
-                        };
-                        self.read_array_values(array)?
-                    }
-                    None => Vec::new(),
-                };
-                if offset.checked_add(items.len()).is_none_or(|end| end > len) {
-                    return Err(self.view_error("RangeError", "offset is out of bounds"));
-                }
-                // Each write can run a user `valueOf` and move the view.
-                zun_gc::root!(view_g = view);
-                for (i, v) in items.iter().enumerate() {
-                    self.view_write(view_g.get(), offset + i, v)?;
-                }
+                self.typed_array_set(view, args.first(), args.get(1))?;
                 Ok(Some(Value::Void))
             }
             "subarray" => {
@@ -994,7 +1062,7 @@ impl Interp<'_> {
             }
             "with" => {
                 let n = match args.first() {
-                    Some(v) => integer_of(self.dyn_to_number(v)?),
+                    Some(v) => integer_of(self.view_to_number(v)?),
                     None => 0.0,
                 };
                 let index = if n < 0.0 { len as f64 + n } else { n };

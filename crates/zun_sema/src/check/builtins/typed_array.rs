@@ -124,7 +124,7 @@ impl Checker<'_> {
                         self,
                         "typedArraySetFrom",
                         vec![receiver, first, offset],
-                        Ty::Boolean,
+                        Ty::Void,
                     )
                 } else {
                     // Indexed set: the generic per-kind `<native>Set`.

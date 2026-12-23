@@ -49,6 +49,7 @@ mod string_roots;
 mod typed_arrays;
 mod typed_dyn;
 mod typed_generic;
+mod typed_set;
 mod unwind;
 pub mod value;
 

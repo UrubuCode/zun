@@ -401,7 +401,7 @@ macro_rules! buffer_module {
             // dispatch id shifts. The search value and reduce accumulator are
             // `Opaque` so a value of any numeric kind crosses without a
             // per-kind signature.
-            NativeFn { name: "typedArraySetFrom", params: &[Opaque, Opaque, U64], ret: Bool, effects: Effects::DEFAULT, imp: unavailable },
+            NativeFn { name: "typedArraySetFrom", params: &[Opaque, Opaque, U64], ret: Void, effects: Effects::DEFAULT, imp: unavailable },
             NativeFn { name: "typedArraySlice", params: &[Opaque, I64, I64], ret: Opaque, effects: Effects::DEFAULT, imp: unavailable },
             NativeFn { name: "typedArrayCopyWithin", params: &[Opaque, I64, I64, I64], ret: Opaque, effects: Effects::DEFAULT, imp: unavailable },
             NativeFn { name: "typedArrayIndexOf", params: &[Opaque, Opaque, I64], ret: I64, effects: Effects::DEFAULT, imp: unavailable },

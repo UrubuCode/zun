@@ -984,16 +984,6 @@ pub(super) fn prototype_from_arg(value: &Value) -> Option<zun_core::Any> {
     }
 }
 
-/// An integer index argument, accepting either numeric representation and
-/// truncating a float toward zero (the IL carries relative indices as `i64`).
-pub(super) fn int_arg(value: Option<&Value>) -> Result<i64, RunError> {
-    match value.ok_or(RunError::BadToken)? {
-        Value::Int(value, _) => Ok(*value),
-        Value::Float(value, _) => Ok(*value as i64),
-        _ => Err(RunError::BadToken),
-    }
-}
-
 /// The target element kind a `from`/`of` static carries, decoded from its
 /// table-order discriminant argument.
 pub(super) fn kind_arg(value: Option<&Value>) -> Result<zun_core::TypedElement, RunError> {
@@ -1002,31 +992,6 @@ pub(super) fn kind_arg(value: Option<&Value>) -> Result<zun_core::TypedElement, 
             zun_core::TypedElement::from_index(*value as u32).ok_or(RunError::BadToken)
         }
         _ => Err(RunError::BadToken),
-    }
-}
-
-/// Numeric equality between a typed-array element and a search value.
-/// `indexOf` uses strict equality (NaN never matches); `includes` uses
-/// SameValueZero (NaN matches NaN). Comparison is on `f64` for mixed kinds;
-/// two integers compare exactly.
-pub(super) fn numeric_same(element: &Value, needle: &Value, same_value_zero: bool) -> bool {
-    if let (Value::Int(a, _), Value::Int(b, _)) = (element, needle) {
-        return a == b;
-    }
-    let as_f64 = |value: &Value| match value {
-        Value::Int(value, _) => Some(*value as f64),
-        Value::Float(value, _) => Some(*value),
-        _ => None,
-    };
-    match (as_f64(element), as_f64(needle)) {
-        (Some(a), Some(b)) => {
-            if a.is_nan() && b.is_nan() {
-                same_value_zero
-            } else {
-                a == b
-            }
-        }
-        _ => false,
     }
 }
 

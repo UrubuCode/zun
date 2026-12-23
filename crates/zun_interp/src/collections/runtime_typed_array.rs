@@ -27,146 +27,22 @@ impl<'a> Interp<'a> {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, RunError>> {
-        // A relative index (JS `slice`/`copyWithin` style): negative counts
-        // from the end; the result is clamped into `0..=length`.
-        let relative = |value: i64, length: usize| -> usize {
-            if value < 0 {
-                (length as i64 + value).max(0) as usize
-            } else {
-                (value as usize).min(length)
-            }
-        };
         match name {
-            "typedArraySetFrom" => Some((|| {
-                let view =
-                    obj(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let src = obj(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let offset = match args.get(2).ok_or(RunError::BadToken)? {
-                    Value::Int(value, _) => *value as usize,
-                    _ => return Err(RunError::BadToken),
-                };
-                let elements = source_elements(src).ok_or(RunError::BadToken)?;
-                let length = crate::typed_arrays::element_len(view).ok_or(RunError::BadToken)?;
-                // Out of range reports `false` rather than throwing a
-                // RangeError (the whole set surface here yields a bool).
-                if offset
-                    .checked_add(elements.len())
-                    .is_none_or(|end| end > length)
-                {
-                    return Ok(Value::Bool(false));
-                }
-                for (index, value) in elements.iter().enumerate() {
-                    if crate::typed_arrays::write_element(view, offset + index, value) != Some(true)
-                    {
-                        return Ok(Value::Bool(false));
-                    }
-                }
-                Ok(Value::Bool(true))
-            })()),
-            "typedArraySlice" => Some((|| {
-                let view =
-                    obj(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let (start, end) = (int_arg(args.get(1))?, int_arg(args.get(2))?);
-                let element = crate::typed_arrays::element_of(view).ok_or(RunError::BadToken)?;
-                let length = crate::typed_arrays::element_len(view).ok_or(RunError::BadToken)?;
-                let begin = relative(start, length);
-                let finish = relative(end, length).max(begin);
-                // Read the source range before allocating the result so the
-                // view is never read across the allocation that could move it.
-                let mut values = Vec::with_capacity(finish - begin);
-                for index in begin..finish {
-                    values.push(
-                        crate::typed_arrays::read_element(view, index).ok_or(RunError::BadToken)?,
-                    );
-                }
-                let result = crate::typed_arrays::alloc_of(element, values.len())
-                    .ok_or(RunError::BadToken)?;
-                for (index, value) in values.iter().enumerate() {
-                    crate::typed_arrays::write_element(result, index, value);
-                }
-                Ok(Value::Object(result))
-            })()),
-            "typedArrayCopyWithin" => Some((|| {
-                let view =
-                    obj(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let target = int_arg(args.get(1))?;
-                let start = int_arg(args.get(2))?;
-                let end = int_arg(args.get(3))?;
-                let length = crate::typed_arrays::element_len(view).ok_or(RunError::BadToken)?;
-                let dest = relative(target, length);
-                let from = relative(start, length);
-                let to = relative(end, length).max(from);
-                // The copied count is bounded by what fits at the destination.
-                let count = (to - from).min(length - dest);
-                // Snapshot the source range first: source and destination may
-                // overlap, so a straight element-by-element copy would clobber.
-                let mut values = Vec::with_capacity(count);
-                for index in 0..count {
-                    values.push(
-                        crate::typed_arrays::read_element(view, from + index)
-                            .ok_or(RunError::BadToken)?,
-                    );
-                }
-                for (index, value) in values.iter().enumerate() {
-                    crate::typed_arrays::write_element(view, dest + index, value);
-                }
-                Ok(Value::Object(view))
-            })()),
-            "typedArrayIndexOf" | "typedArrayIncludes" => Some((|| {
-                let view =
-                    obj(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                // The search value arrives boxed to `Any`; unbox it to the
-                // concrete numeric value the elements compare against.
-                let needle = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Any(any) => {
-                        zun_gc::with_current_heap(|heap| Value::unbox_any(*any, heap))
-                            .ok_or(RunError::BadToken)?
-                    }
-                    other => other.clone(),
-                };
-                let from = int_arg(args.get(2))?;
-                let length = crate::typed_arrays::element_len(view).ok_or(RunError::BadToken)?;
-                let start = relative(from, length);
-                let includes = name == "typedArrayIncludes";
-                for index in start..length {
-                    let element =
-                        crate::typed_arrays::read_element(view, index).ok_or(RunError::BadToken)?;
-                    if numeric_same(&element, &needle, includes) {
-                        return Ok(if includes {
-                            Value::Bool(true)
-                        } else {
-                            Value::Int(index as i64, zun_il::NumKind::I64)
-                        });
-                    }
-                }
-                Ok(if includes {
-                    Value::Bool(false)
-                } else {
-                    Value::Int(-1, zun_il::NumKind::I64)
-                })
-            })()),
-            "typedArrayJoin" => Some((|| {
-                let view =
-                    obj(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let separator = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Str(text) => text.to_string(),
-                    _ => return Err(RunError::BadToken),
-                };
-                let length = crate::typed_arrays::element_len(view).ok_or(RunError::BadToken)?;
-                let mut parts = Vec::with_capacity(length);
-                for index in 0..length {
-                    let element =
-                        crate::typed_arrays::read_element(view, index).ok_or(RunError::BadToken)?;
-                    let text = zun_gc::with_current_heap_mut(|heap| {
-                        element
-                            .box_any(heap)
-                            .and_then(|any| stringify_any(any, heap))
-                    })
-                    .unwrap_or_default();
-                    parts.push(text);
-                }
-                Ok(Value::Str(parts.join(&separator).into()))
-            })()),
+            // Thin adapters over the `any`-receiver kernel, so a statically typed
+            // view validates, coerces and throws exactly as a dynamic one does.
+            "typedArraySetFrom" => Some(self.typed_array_adapter("set", args)),
+            "typedArraySlice" => Some(self.typed_array_adapter("slice", args)),
+            "typedArrayCopyWithin" => Some(self.typed_array_adapter("copyWithin", args)),
+            "typedArrayJoin" => Some(self.typed_array_adapter("join", args)),
+            "typedArrayIncludes" => Some(self.typed_array_adapter("includes", args)),
+            // The native's ABI returns an integer index where the kernel
+            // answers a `number`.
+            "typedArrayIndexOf" => Some(self.typed_array_adapter("indexOf", args).map(
+                |found| match found {
+                    Value::Float(index, _) => Value::Int(index as i64, zun_il::NumKind::I64),
+                    other => other,
+                },
+            )),
             "typedArrayForEach"
             | "typedArrayMap"
             | "typedArrayFilter"
@@ -181,6 +57,13 @@ impl<'a> Interp<'a> {
             "typedArrayFrom" | "typedArrayOf" => Some(self.typed_array_from_or_of(args)),
             _ => self.typed_array_rest(name, args),
         }
+    }
+
+    /// A `typedArray*` native as a `%TypedArray%.prototype.<member>` call:
+    /// the receiver is the first argument, the rest are passed through.
+    fn typed_array_adapter(&mut self, member: &str, args: &[Value]) -> Result<Value, RunError> {
+        let view = obj(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+        self.typed_array_apply(view, member, &args[1..])
     }
 
     /// `K.from(source)` and `K.of(..)`: every element goes through the
