@@ -566,7 +566,10 @@ impl<'a> Interp<'a> {
             "decoratorRunInitializers" => self.col_class_decorator(name, args),
             "classBox" => self.col_class_decorator(name, args),
             "reflectConstruct" | "reflectConstructNew" => self.col_reflect(name, args),
-            "proxyConstruct" => self.col_proxy(name, args),
+            "proxyConstruct" => match self.construct_if_bound_class(args) {
+                Some(built) => built,
+                None => self.col_proxy(name, args),
+            },
             "applyDecorator" => self.col_class_decorator(name, args),
             "classSetSymbolFunction" | "classSetSymbolGetter" => {
                 self.col_class_decorator(name, args)
@@ -575,7 +578,20 @@ impl<'a> Interp<'a> {
             "classSetFieldDefault" => self.col_class_decorator(name, args),
             "dynamicSetSymbolFunction" => self.col_class_decorator(name, args),
             "instanceofBuiltin" => self.col_class_decorator(name, args),
-            "instanceofDynamic" => self.col_class_decorator(name, args),
+            "instanceofDynamic" => {
+                // `x instanceof boundClass` tests against the class (§7.3.22).
+                let class = args.get(1).and_then(|right| match unbox_arg(right) {
+                    Ok(Value::Function(handle)) => Self::bound_class(handle),
+                    _ => None,
+                });
+                match (args.first(), class) {
+                    (Some(value), Some((token, _))) => {
+                        let class = zun_core::Any::class_descriptor(token);
+                        self.col_class_decorator(name, &[value.clone(), Value::Any(class)])
+                    }
+                    _ => self.col_class_decorator(name, args),
+                }
+            }
             "stringCoerce" | "stringCoerceStrict" => self.col_string_num(name, args),
             "splitLimit" => self.col_string_num(name, args),
             "numberCoerce" => self.col_string_num(name, args),
@@ -764,7 +780,12 @@ impl<'a> Interp<'a> {
             "arrayWith" => self.col_array_mutate(name, args),
             "arrayToSpliced" => self.col_array_mutate(name, args),
             "arrayConcat" => self.col_array_mutate(name, args),
-            "arrayIsArray" => self.col_array_construct(name, args),
+            "arrayIsArray" => {
+                if let Some(value) = args.first() {
+                    self.proxy_check_is_array(value)?;
+                }
+                self.col_array_construct(name, args)
+            }
             "arrayDestructure" => self.col_array_construct(name, args),
             "arrayLikeFill" => self.col_array_construct(name, args),
             "arrayLikeReverse" => self.col_array_construct(name, args),

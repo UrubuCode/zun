@@ -86,15 +86,22 @@ impl<'a> Interp<'a> {
                 // `f.bind(thisArg, ...partial)`: allocate a bound function whose
                 // prepended arguments are `[thisArg, ...partial]` (the array
                 // argument), carrying the target function in a GC-traced record.
-                let target = match args.first().ok_or(RunError::BadToken)? {
-                    Value::Function(handle) => *handle,
+                // The target is a function, or a class value.
+                let (target, class) = match args.first().ok_or(RunError::BadToken)? {
+                    Value::Function(handle) => (Some(*handle), None),
+                    Value::Any(any) if any.as_class_descriptor().is_some() => (None, Some(*any)),
                     _ => return Err(RunError::BadToken),
                 };
                 let array =
                     object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let record = zun_gc::with_current_heap_mut(|heap| {
                     let record = heap.alloc_dynamic();
-                    heap.dynamic_set_function(record, "__target", target);
+                    if let Some(target) = target {
+                        heap.dynamic_set_function(record, "__target", target);
+                    }
+                    if let Some(class) = class {
+                        heap.dynamic_set(record, "__targetClass", class);
+                    }
                     heap.dynamic_set(
                         record,
                         "__args",

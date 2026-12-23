@@ -633,21 +633,16 @@ impl<'a> Interp<'a> {
                 // `any`: `[thisArg, ...partial]` becomes the bound arguments.
                 // Also a class value. A class is `Value::Any(descriptor)` and
                 // never `Value::Function`, so it never reached this arm and
-                // `typeof (K as any).bind` was `undefined`. Binding one targets
-                // its constructor method: `is_bound()` makes
-                // `function_is_constructor` answer true by an early return,
-                // before the `owned_by_class` check that would otherwise reject
-                // a class member.
+                // `typeof (K as any).bind` was `undefined`. The bound record
+                // holds the class value itself: a class need not have a
+                // constructor method, and an inherited one is not this class.
                 if member.as_ref() == "bind" {
                     let bind_target = match &receiver_concrete {
-                        Value::Function(handle) => Some(*handle),
+                        Value::Function(handle) => Some(Value::Function(*handle)),
                         Value::Any(any) => any
                             .as_class_descriptor()
                             .filter(|token| token & zun_natives::USER_CLASS_FLAG != 0)
-                            .and_then(|token| {
-                                self.class_constructor(token & !zun_natives::USER_CLASS_FLAG)
-                            })
-                            .map(|rid| zun_core::FunctionHandle::new(rid, None)),
+                            .map(|_| Value::Any(*any)),
                         _ => None,
                     };
                     if let Some(target) = bind_target {
@@ -678,10 +673,8 @@ impl<'a> Interp<'a> {
                             }
                             array
                         });
-                        let bound = self.col_function(
-                            "functionBind",
-                            &[Value::Function(target), Value::Object(array)],
-                        )?;
+                        let bound =
+                            self.col_function("functionBind", &[target, Value::Object(array)])?;
                         let bound = self.col_function("functionBox", &[bound])?;
                         let boxed = zun_gc::with_current_heap_mut(|heap| bound.box_any(heap))
                             .unwrap_or_else(zun_core::Any::void);
@@ -957,6 +950,29 @@ impl<'a> Interp<'a> {
                     .is_some_and(|any| self.is_function_constructor(&Value::Any(any)))
                 {
                     return self.function_from_strings_boxed(call_args);
+                }
+                // A callable proxy held as a property (`holder.proxy(1)`): it
+                // has no function handle, so its own `[[Call]]` runs, with the
+                // holder as `this`.
+                let callable_proxy =
+                    zun_gc::with_current_heap(|heap| heap.dynamic_get(namespace, &member))
+                        .and_then(|any| any.as_object())
+                        .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })
+                        .filter(|found| {
+                            zun_gc::with_current_heap(|heap| heap.proxy_is_callable(*found))
+                        });
+                if let Some(proxy) = callable_proxy {
+                    zun_gc::root!(proxy = proxy);
+                    zun_gc::root!(receiver = namespace);
+                    let array = self.proxy_values_array(&call_args);
+                    let result = self.proxy_call_array(
+                        proxy.get(),
+                        Value::Object(receiver.get()),
+                        array,
+                    )?;
+                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
+                        .unwrap_or_else(zun_core::Any::null);
+                    return Ok(Value::Any(boxed));
                 }
                 // A callable constructor held as a property (`globalThis.Symbol("d")`).
                 if let Some(handle) =

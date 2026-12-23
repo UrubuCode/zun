@@ -13,6 +13,8 @@
 //! * [`integrity`] -- `SetIntegrityLevel` (§7.3.15) and `TestIntegrityLevel`
 //!   (§7.3.16) spelled out over a proxy's own internal methods.
 //! * [`natives`] -- the `zun:core` natives, reduced to argument decoding.
+//! * [`consumers`] -- `IsArray` and `instanceof`, which must not look through a
+//!   proxy to its target.
 //!
 //! The rule that keeps the facade from recursing for ever: every native that
 //! implements an essential internal method begins by checking for a proxy and
@@ -22,6 +24,7 @@
 //! trap calls the specification prescribes, and a chain of `n` proxies costs
 //! `n` levels of re-entry, never more.
 
+pub(crate) mod consumers;
 pub(crate) mod integrity;
 pub(crate) mod internal;
 pub(crate) mod invariants;

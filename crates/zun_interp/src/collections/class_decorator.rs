@@ -3,6 +3,7 @@
 //! Extracted verbatim from the `call_managed_collection_inner` dispatch;
 //! each arm routes here by its unique native method name.
 
+use super::proxy::consumers::ProxyOperandProto;
 use super::*;
 
 impl<'a> Interp<'a> {
@@ -288,17 +289,18 @@ impl<'a> Interp<'a> {
                     _ => return Err(RunError::BadToken),
                 };
                 let mut operand = unbox_arg(args.first().ok_or(RunError::BadToken)?)?;
-                // A proxy with no `getPrototypeOf` trap has its target's chain.
-                while let Value::Object(proxy) = &operand {
-                    let (target, trapped) = zun_gc::with_current_heap(|heap| {
-                        (
-                            heap.proxy_target(*proxy),
-                            heap.proxy_trap(*proxy, "getPrototypeOf").is_some(),
-                        )
-                    });
-                    match target {
-                        Some(target) if !trapped => operand = Value::Object(target),
-                        _ => break,
+                // OrdinaryHasInstance walks `[[GetPrototypeOf]]`, which a
+                // revoked proxy refuses and a trap answers. With no trap the
+                // chain is the target's, so the target stands in below.
+                if let Value::Object(proxy) = operand {
+                    if Self::is_proxy(proxy) {
+                        match self.proxy_instanceof_operand(proxy)? {
+                            ProxyOperandProto::Target(target) => operand = Value::Object(target),
+                            ProxyOperandProto::Link(link) => {
+                                let found = self.chain_reaches_builtin(link, &ctor)?;
+                                return Ok(Value::Bool(found));
+                            }
+                        }
                     }
                 }
                 let found = match operand {

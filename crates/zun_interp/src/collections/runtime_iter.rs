@@ -1026,13 +1026,21 @@ impl<'a> Interp<'a> {
 
     /// `proxy.key = value` through an `any` receiver: the `set` trap
     /// (`(target, key, value, receiver)`) or a plain store on the target.
+    /// A refused `[[Set]]` throws, as PutValue (§6.2.5.6) and
+    /// `Set(O, P, V, true)` (§7.3.4) both require.
     pub(crate) fn proxy_dynamic_set(
         &mut self,
         proxy: zun_gc::Obj,
         key: &str,
         value: Value,
     ) -> Result<(), RunError> {
-        self.proxy_set_for(proxy, key, value, proxy).map(|_| ())
+        if self.proxy_set_for(proxy, key, value, proxy)? {
+            return Ok(());
+        }
+        Err(self.proxy_invariant_error(
+            "set",
+            &format!("trap returned falsish for property '{key}'"),
+        ))
     }
 
     /// The proxy with a `set` trap an assignment of `object[name]` reaches
@@ -1216,18 +1224,30 @@ impl<'a> Interp<'a> {
     ) -> Option<Value> {
         let record = unsafe { zun_gc::Obj::from_addr(handle.environment()? as *mut u64) };
         let (target, prepended) = zun_gc::with_current_heap(|heap| {
-            let target = heap.dynamic_get_function(record, "__target")?;
+            let target = heap.dynamic_get_function(record, "__target");
             let array = heap.dynamic_get(record, "__args")?.as_object()?;
             let array = unsafe { zun_gc::Obj::from_addr(array as *mut u64) };
             Some((target, heap.array_len(array)?))
         })?;
+        let class = Self::bound_target_class(handle);
         // The target's own (script-defined) property shadows its metadata.
         let target_meta = |key: &str| -> Option<Value> {
-            let bag = crate::function_expando_bag(target);
+            let bag = match class {
+                Some(token) => Self::class_expando_bag(token),
+                None => crate::function_expando_bag(target?),
+            };
             zun_gc::with_current_heap(|heap| {
                 heap.dynamic_get(bag, key).and_then(|own| Value::unbox_any(own, heap))
             })
-            .or_else(|| self.function_meta(target, key))
+            .or_else(|| match class {
+                Some(token) if key == "name" => self
+                    .class_value_name(&Value::Any(zun_core::Any::class_descriptor(token)))
+                    .map(|text| Value::Str(text.into())),
+                Some(token) => self
+                    .user_class_rid(token)
+                    .map(|rid| Value::Float(self.class_ctor_length(rid), zun_il::NumKind::F64)),
+                None => self.function_meta(target?, key),
+            })
         };
         if name == "name" {
             let base = match target_meta("name") {

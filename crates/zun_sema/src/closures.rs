@@ -235,7 +235,14 @@ impl Checker<'_> {
             .enumerate()
             .map(|(index, parameter)| {
                 parameter.default_value.as_deref().map(|value| {
+                    // §10.2.11: this parameter and the later ones are not
+                    // initialized yet, as for a top-level function.
+                    inner.tdz_names = function.params[index..]
+                        .iter()
+                        .map(|p| self.text(&p.name).to_string())
+                        .collect();
                     let mut checked = self.check_expr(&mut inner, value);
+                    inner.tdz_names.clear();
                     let expected = inner.locals[index + 1 + usize::from(takes_this)];
                     coerce_numeric_literal(&mut checked, expected);
                     if !checked.ty.is_error() && !self.is_assignable(checked.ty, expected) {

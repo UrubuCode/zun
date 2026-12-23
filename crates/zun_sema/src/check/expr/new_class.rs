@@ -354,14 +354,15 @@ impl Checker<'_> {
                 }
             }
         }
-        // An undeclared constructor name is a run-time ReferenceError
-        // (it may sit in dead code), like an undeclared identifier read.
+        // Any other name is read off the global object when this runs: an
+        // undeclared one is a ReferenceError (it may sit in dead code), and
+        // what it does hold is constructed, so `new parseInt()` throws.
         if !in_scope
             && !self.by_name.contains_key(name)
             && !self.module_globals.contains(name)
         {
             if let Some((id, _)) = zun_natives::resolve("collections", "globalRead") {
-                return hir::Expr {
+                let callee = hir::Expr {
                     kind: hir::ExprKind::CallBuiltin {
                         id,
                         args: vec![Self::string_literal(name.to_string(), span)],
@@ -369,6 +370,9 @@ impl Checker<'_> {
                     ty: Ty::Any,
                     span,
                 };
+                if let Some(expr) = self.lower_reflect_construct(cx, callee, args, span) {
+                    return expr;
+                }
             }
         }
         // `new x(...)` where `x` is a variable holding a class value, or a

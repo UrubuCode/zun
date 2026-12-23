@@ -1775,7 +1775,23 @@ impl Interp<'_> {
                         // A `bind`-produced bound function: resolve its target and
                         // prepended arguments, then dispatch through the shared
                         // interpreter path (routing exceptions like a direct call).
-                        let (inner, chain_args) = self.unwrap_bound_chain(handle, args)?;
+                        let (inner, chain_args) = match self.unwrap_bound_chain(handle, args) {
+                            Ok(unwrapped) => unwrapped,
+                            // Calling a bound class: the TypeError is catchable
+                            // in this frame, as one thrown by the callee is.
+                            Err(RunError::Native(message)) => {
+                                let exception = native_error::split_native_error(&message)
+                                    .and_then(|(class, text)| self.make_error_value(class, text));
+                                let Some(exception) = exception else {
+                                    return Err(RunError::Native(message));
+                                };
+                                if self.route_exception(&body, stack, pc, next - size, &exception) {
+                                    continue;
+                                }
+                                return Err(RunError::Thrown(exception));
+                            }
+                            Err(error) => return Err(error),
+                        };
                         if inner.builtin_method().is_some() || inner.generator_method().is_some() {
                             // A bound built-in method value
                             // (`Function.prototype.bind.bind(f)`): invoke it as a value.

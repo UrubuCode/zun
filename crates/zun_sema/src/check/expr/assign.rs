@@ -122,6 +122,16 @@ impl Checker<'_> {
                         self.error(target.span, "cannot assign to a read-only closure capture");
                         return self.poison(span);
                     }
+                    let cell = hir::Expr {
+                        kind: hir::ExprKind::CaptureLoad {
+                            environment_slot: capture.environment_slot,
+                            ty: capture.ty,
+                            mode: capture.mode,
+                        },
+                        ty: capture.ty,
+                        span,
+                    };
+                    let value = self.forward_capture_write(cx, &text, cell, value);
                     let store = hir::Expr {
                         kind: hir::ExprKind::CaptureStore {
                             environment_slot: capture.environment_slot,

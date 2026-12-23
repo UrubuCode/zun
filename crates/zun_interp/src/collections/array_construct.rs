@@ -624,11 +624,29 @@ impl<'a> Interp<'a> {
                             array
                         })
                     }
+                    // §23.1.2.1: ToObject of any other primitive gives an
+                    // object with no `length`, so the result is `[]`.
+                    Value::Int(..) | Value::Float(..) | Value::Bool(_) => {
+                        zun_gc::with_current_heap_mut(|heap| heap.alloc_array(0))
+                    }
+                    Value::Any(any) if any.as_symbol().is_some() => {
+                        zun_gc::with_current_heap_mut(|heap| heap.alloc_array(0))
+                    }
+                    Value::Object(bigint)
+                        if zun_gc::with_current_heap(|heap| {
+                            heap.bigint_value(*bigint).is_some()
+                        }) =>
+                    {
+                        zun_gc::with_current_heap_mut(|heap| heap.alloc_array(0))
+                    }
                     _ => {
                         let Some(source) = object(&concrete) else {
-                            return Err(RunError::Thrown(Value::Str(zun_core::ZStr::from(
-                                "Array.from: value is not array-like",
-                            ))));
+                            return match self
+                                .new_error_object("TypeError", "Array.from: value is not array-like")
+                            {
+                                Some(error) => Err(RunError::Thrown(Value::Object(error))),
+                                None => Err(RunError::BadToken),
+                            };
                         };
                         // A proxy is read through its traps (`length`, then each index).
                         if zun_gc::with_current_heap(|heap| heap.proxy_target(source).is_some()) {

@@ -172,6 +172,37 @@ impl Checker<'_> {
         }
     }
 
+    /// `value`, about to be stored into the captured `name`: checked for the
+    /// mark like a read, and after the right-hand side has run (§9.1.1.1.5).
+    /// `cell` loads the binding's current content.
+    pub(super) fn forward_capture_write(
+        &self,
+        cx: &FunctionCx,
+        name: &str,
+        cell: hir::Expr,
+        value: hir::Expr,
+    ) -> hir::Expr {
+        if !cx.forward_captures.contains(name) {
+            return value;
+        }
+        let Some(&func) = self.by_name.get("__zunAssignInitialized") else {
+            return value;
+        };
+        let span = value.span;
+        hir::Expr {
+            kind: hir::ExprKind::Call {
+                func,
+                args: vec![
+                    Self::box_to_any(value),
+                    cell,
+                    Self::string_literal(name.to_string(), span),
+                ],
+            },
+            ty: Ty::Any,
+            span,
+        }
+    }
+
     /// Make `by_name` answer as the code at source position `at` sees it: the
     /// program and the prelude may each have a `max`.
     pub(super) fn enter_scope_of(&mut self, at: u32) {

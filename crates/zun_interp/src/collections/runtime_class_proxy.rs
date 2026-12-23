@@ -384,6 +384,90 @@ impl<'a> Interp<'a> {
         Ok(Self::finish_call_target(handle, call_args))
     }
 
+    /// The record behind a bound handle.
+    fn bound_record(handle: zun_core::FunctionHandle) -> Option<zun_gc::Obj> {
+        if !handle.is_bound() {
+            return None;
+        }
+        Some(unsafe { zun_gc::Obj::from_addr(handle.environment()? as *mut u64) })
+    }
+
+    /// The function a bound handle was bound from, unless that was a class.
+    fn bound_target(handle: zun_core::FunctionHandle) -> Option<zun_core::FunctionHandle> {
+        let record = Self::bound_record(handle)?;
+        zun_gc::with_current_heap(|heap| heap.dynamic_get_function(record, "__target"))
+    }
+
+    /// The class descriptor token `handle` was bound from. A class is not a
+    /// function handle, so its record carries `__targetClass` for `__target`.
+    pub(crate) fn bound_target_class(handle: zun_core::FunctionHandle) -> Option<u32> {
+        let record = Self::bound_record(handle)?;
+        zun_gc::with_current_heap(|heap| heap.dynamic_get(record, "__targetClass"))
+            .and_then(|any| any.as_class_descriptor())
+    }
+
+    /// The bound list (`[thisArg, ...partial]`) of one bound handle.
+    fn bound_list(handle: zun_core::FunctionHandle) -> Result<Vec<Value>, RunError> {
+        let record = Self::bound_record(handle).ok_or(RunError::BadToken)?;
+        zun_gc::with_current_heap(|heap| {
+            let array = heap
+                .dynamic_get(record, "__args")
+                .and_then(|any| any.as_object())
+                .ok_or(RunError::BadToken)?;
+            let array = unsafe { zun_gc::Obj::from_addr(array as *mut u64) };
+            let length = heap.array_len(array).ok_or(RunError::BadToken)?;
+            let mut bound = Vec::with_capacity(length);
+            for index in 0..length {
+                let any = heap.array_get(array, index).ok_or(RunError::BadToken)?;
+                let value = Value::unbox_any(any, heap).ok_or(RunError::BadToken)?;
+                // A function-typed partial argument was stored as a
+                // `functionBox` wrapper (functions do not box into `Any`);
+                // restore the callable before it is threaded as an argument.
+                bound.push(unbox_function_box(value, heap));
+            }
+            Ok(bound)
+        })
+    }
+
+    /// The class at the bottom of a bound chain, with the arguments the chain
+    /// prepends to a construction (§10.4.1.2: every `thisArg` is discarded).
+    /// `None` when the chain ends in a function.
+    pub(crate) fn bound_class(
+        mut handle: zun_core::FunctionHandle,
+    ) -> Option<(u32, Vec<Value>)> {
+        let mut partial: Vec<Value> = Vec::new();
+        while handle.is_bound() {
+            let mut level = Self::bound_list(handle).ok()?;
+            if !level.is_empty() {
+                level.remove(0);
+            }
+            level.append(&mut partial);
+            partial = level;
+            if let Some(token) = Self::bound_target_class(handle) {
+                return Some((token, partial));
+            }
+            handle = Self::bound_target(handle)?;
+        }
+        None
+    }
+
+    /// `new` on a bound class, for the natives handed `[callee, argsArray]`.
+    /// `None` when the callee is anything else.
+    pub(crate) fn construct_if_bound_class(
+        &mut self,
+        args: &[Value],
+    ) -> Option<Result<Value, RunError>> {
+        let Ok(Value::Function(handle)) = unbox_arg(args.first()?) else {
+            return None;
+        };
+        let (token, mut values) = Self::bound_class(handle)?;
+        let array = object(args.get(1)?)?;
+        Some(self.read_array_values(array).and_then(|rest| {
+            values.extend(rest);
+            self.construct_class_from_descriptor(token, values)
+        }))
+    }
+
     /// Unwrap a chain of bound functions down to the first non-bound target,
     /// prepending each level's bound arguments. The target may be a built-in
     /// method value (`Function.prototype.bind.bind(f)`), which has no method
@@ -394,30 +478,13 @@ impl<'a> Interp<'a> {
         mut call_args: Vec<Value>,
     ) -> Result<(zun_core::FunctionHandle, Vec<Value>), RunError> {
         while handle.is_bound() {
-            let record = unsafe {
-                zun_gc::Obj::from_addr(handle.environment().ok_or(RunError::BadToken)? as *mut u64)
-            };
-            let (target, prepended) = zun_gc::with_current_heap(|heap| {
-                let target = heap
-                    .dynamic_get_function(record, "__target")
-                    .ok_or(RunError::BadToken)?;
-                let args_any = heap
-                    .dynamic_get(record, "__args")
-                    .ok_or(RunError::BadToken)?;
-                let array = args_any.as_object().ok_or(RunError::BadToken)?;
-                let array = unsafe { zun_gc::Obj::from_addr(array as *mut u64) };
-                let length = heap.array_len(array).ok_or(RunError::BadToken)?;
-                let mut prepended = Vec::with_capacity(length);
-                for index in 0..length {
-                    let any = heap.array_get(array, index).ok_or(RunError::BadToken)?;
-                    let value = Value::unbox_any(any, heap).ok_or(RunError::BadToken)?;
-                    // A function-typed partial argument was stored as a
-                    // `functionBox` wrapper (functions do not box into `Any`);
-                    // restore the callable before it is threaded as an argument.
-                    prepended.push(unbox_function_box(value, heap));
-                }
-                Ok::<_, RunError>((target, prepended))
-            })?;
+            if Self::bound_target_class(handle).is_some() {
+                return Err(RunError::Native(
+                    "TypeError: Class constructor cannot be invoked without 'new'".into(),
+                ));
+            }
+            let target = Self::bound_target(handle).ok_or(RunError::BadToken)?;
+            let prepended = Self::bound_list(handle)?;
             // The first bound argument is `thisArg`; a target that has no
             // receiver parameter (a plain function, or another bound
             // function) ignores it.

@@ -2187,10 +2187,20 @@ impl Interp<'_> {
                 // A proxy's `set` trap takes the write, receiving the symbol
                 // itself as the key: `proxy[sym] = v` used to store on the
                 // proxy object and never reach the handler.
-                if self
-                    .proxy_symbol_set(object, symbol, value.clone())?
-                    .is_some()
+                if let Some(accepted) =
+                    self.proxy_symbol_set(object, symbol, value.clone())?
                 {
+                    if !accepted {
+                        throw_native_arm!(
+                            self,
+                            body,
+                            stack,
+                            pc,
+                            next - size,
+                            "TypeError: 'set' on proxy: trap returned falsish for a symbol property"
+                                .to_owned()
+                        );
+                    }
                     push(stack, value);
                     return Ok(ArmFlow::Next);
                 }
@@ -2425,7 +2435,11 @@ impl Interp<'_> {
                 match inherited {
                     None => {
                         if let Some(proxy) = Self::inherited_set_trap(object, name) {
-                            self.proxy_set_for(proxy, name, value.clone(), object)?;
+                            if !self.proxy_set_for(proxy, name, value.clone(), object)? {
+                                return Ok(StoreTaken::Refused(format!(
+                                    "TypeError: 'set' on proxy: trap returned falsish for property '{name}'"
+                                )));
+                            }
                             return Ok(StoreTaken::Yes);
                         }
                         return Ok(StoreTaken::No);

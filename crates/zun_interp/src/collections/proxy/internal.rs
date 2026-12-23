@@ -11,7 +11,7 @@
 
 use super::invariants::{is_compatible, SameFields};
 use super::object_ops::{key_value, normalize_proto};
-use super::trap::RootedValue;
+use super::trap::{RootedValue, TrapCallee};
 use crate::collections::{is_truthy, object, same_value, unbox_arg};
 use crate::property_ops::{Desc, PropKey};
 use crate::value::Value;
@@ -120,11 +120,21 @@ impl Interp<'_> {
         let Some(callee) = self.proxy_trap_method(parts, TRAP)? else {
             return self.op_get_prototype_of(target.get());
         };
-        let answer = self.call_proxy_trap(
-            callee,
-            handler.get(),
-            vec![Value::Object(target.get())],
-        )?;
+        self.proxy_prototype_from_trap(callee, handler.get(), target.get())
+    }
+
+    /// Steps 7 to 12 of §10.5.1, for a `getPrototypeOf` trap already looked up:
+    /// call it and check its answer against the target.
+    pub(crate) fn proxy_prototype_from_trap(
+        &mut self,
+        callee: TrapCallee,
+        handler: zun_gc::Obj,
+        target: zun_gc::Obj,
+    ) -> Result<Value, RunError> {
+        const TRAP: &str = "getPrototypeOf";
+        zun_gc::root!(target = target);
+        let answer =
+            self.call_proxy_trap(callee, handler, vec![Value::Object(target.get())])?;
         let answer = normalize_proto(answer);
         if !is_object_or_null(&answer) {
             return Err(self

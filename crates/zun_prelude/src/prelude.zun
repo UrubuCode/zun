@@ -375,9 +375,18 @@ function __hex2(code: number): string {
     return digits.charAt((code >> 4) & 15) + digits.charAt(code & 15);
 }
 
+// §7.1.17 ToString of a global's argument. `String(value)` is the one coercion
+// that accepts a symbol; every other one throws.
+function __zunToString(value: any): string {
+    if (typeof value === "symbol") {
+        throw new TypeError("Cannot convert a Symbol value to a string");
+    }
+    return String(value);
+}
+
 // `encodeURI`: like `encodeURIComponent` but the reserved set `;/?:@&=+$,#` stays literal.
 function encodeURI(value?: any): string {
-    const s: string = String(value);
+    const s: string = __zunToString(value);
     const keep = ";/?:@&=+$,#";
     let out = "";
     let i = 0;
@@ -417,7 +426,7 @@ function __hexValue(c: number): number {
 
 // `decodeURI`: like `decodeURIComponent` but escapes of reserved characters stay encoded.
 function decodeURI(value?: any): string {
-    const s: string = String(value);
+    const s: string = __zunToString(value);
     const reserved = ";/?:@&=+$,#";
     let out = "";
     let run = "";
@@ -460,7 +469,7 @@ function decodeURI(value?: any): string {
 
 // Legacy `escape`: Latin-1 as %XX, other code units as %uXXXX.
 function escape(value?: any): string {
-    const s: string = String(value);
+    const s: string = __zunToString(value);
     const safe = "@*_+-./";
     let out = "";
     let i = 0;
@@ -480,7 +489,7 @@ function escape(value?: any): string {
 }
 
 function unescape(value?: any): string {
-    const s: string = String(value);
+    const s: string = __zunToString(value);
     let out = "";
     let i = 0;
     while (i < s.length) {
@@ -518,11 +527,11 @@ import { string as uriString } from "zun:core";
 // First-class forms of the two component coders (direct calls with one argument
 // are lowered to the same intrinsics by the checker).
 function encodeURIComponent(value?: any): string {
-    return uriString.encodeURIComponent(String(value));
+    return uriString.encodeURIComponent(__zunToString(value));
 }
 
 function decodeURIComponent(value?: any): string {
-    return uriString.decodeURIComponent(String(value));
+    return uriString.decodeURIComponent(__zunToString(value));
 }
 
 // `Array.prototype.slice.call(arrayLike, start, end)`: ToIntegerOrInfinity of
@@ -677,6 +686,13 @@ function __zunInitialized(value: any, name: string): any {
     if (typeof value === "symbol" && value === __zunUninitialized()) {
         __zunDeadZone(name);
     }
+    return value;
+}
+
+// A closure's write to such a binding: `value` is the right-hand side, already
+// evaluated, and `cell` what the binding holds now.
+function __zunAssignInitialized(value: any, cell: any, name: string): any {
+    __zunInitialized(cell, name);
     return value;
 }
 

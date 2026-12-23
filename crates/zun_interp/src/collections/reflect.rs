@@ -100,7 +100,7 @@ impl<'a> Interp<'a> {
                     if found {
                         return Ok(Value::Bool(true));
                     }
-                    cursor = self.symbol_chain_next(current);
+                    cursor = self.symbol_has_step(current);
                     depth += 1;
                     if depth > 64 {
                         break;
@@ -154,7 +154,7 @@ impl<'a> Interp<'a> {
                         if found {
                             return Ok(Value::Bool(true));
                         }
-                        cursor = self.symbol_chain_next(current);
+                        cursor = self.symbol_has_step(current);
                         depth += 1;
                         if depth > 64 {
                             break;
@@ -860,6 +860,16 @@ impl<'a> Interp<'a> {
         proto_source: zun_core::FunctionHandle,
         values: Vec<Value>,
     ) -> Result<Value, RunError> {
+        // A bound class constructs the class (§10.4.1.2). `proto_source` differs
+        // from `handle` only for a `Reflect.construct` naming a `new.target`.
+        if let Some((token, mut bound)) = Self::bound_class(handle) {
+            bound.extend(values);
+            return if proto_source == handle {
+                self.construct_class_from_descriptor(token, bound)
+            } else {
+                self.construct_class_with_new_target(token, bound, Value::Function(proto_source))
+            };
+        }
         // An arrow function and an object-literal method shorthand are not
         // constructible: both own no `prototype`, and `new` on either is a
         // TypeError in JS. Upstream's `018e5d3d` taught
@@ -1039,6 +1049,18 @@ impl<'a> Interp<'a> {
         }?;
         let next = unsafe { zun_gc::Obj::from_addr(address as *mut u64) };
         (next != current).then_some(next)
+    }
+
+    /// The next object `sym in obj` looks at. A built-in's prototype (an
+    /// array's `Array.prototype`) is derived from the brand rather than stored,
+    /// so the walk takes the `getPrototypeOf` step. A proxy further up the
+    /// chain is not asked for its prototype: that would run a trap `[[HasProperty]]`
+    /// never runs.
+    fn symbol_has_step(&mut self, current: zun_gc::Obj) -> Option<zun_gc::Obj> {
+        if Self::is_proxy(current) {
+            return self.symbol_chain_next(current);
+        }
+        self.prototype_step(current)
     }
 
     pub(super) fn symbol_chain_next(&self, current: zun_gc::Obj) -> Option<zun_gc::Obj> {

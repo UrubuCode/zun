@@ -61,13 +61,24 @@ impl<'a> Interp<'a> {
                 let result = self.proxy_get(proxy, &key, Value::Object(proxy))?;
                 Ok(Value::Any(any(&result).unwrap_or_else(zun_core::Any::null)))
             }
+            // The lowering of an assignment to a statically typed proxy, so a
+            // refused `[[Set]]` throws here (§6.2.5.6). `Reflect.set` reports
+            // the refusal and does not come through this native.
             "proxySet" => {
                 let (proxy, key) = self.proxy_key_operands(args)?;
                 let value =
                     any(args.get(2).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let ok =
-                    self.proxy_set(proxy, &key, Value::Any(value), Value::Object(proxy))?;
-                Ok(Value::Bool(ok))
+                if !self.proxy_set(proxy, &key, Value::Any(value), Value::Object(proxy))? {
+                    let label = match &key {
+                        PropKey::Str(name) => name.as_str(),
+                        PropKey::Sym(_) => "Symbol()",
+                    };
+                    return Err(self.proxy_invariant_error(
+                        "set",
+                        &format!("trap returned falsish for property '{label}'"),
+                    ));
+                }
+                Ok(Value::Bool(true))
             }
             "proxyHas" => {
                 let (proxy, key) = self.proxy_key_operands(args)?;
@@ -154,6 +165,13 @@ impl<'a> Interp<'a> {
                     // `this` bound to `null` and the first field store threw
                     // `Cannot set properties of null`. The prototype comes from
                     // the target too.
+                    // A bound *class* carries its descriptor, not a constructor
+                    // method: unwrapping the bound chain below would hand the
+                    // class-call path a plain function and throw.
+                    if let Some((token, mut bound)) = Self::bound_class(handle) {
+                        bound.extend(values);
+                        return self.construct_class_from_descriptor(token, bound);
+                    }
                     let (handle, values) = if handle.is_bound() {
                         let (target, prepended) = self.unwrap_bound_chain(handle, values)?;
                         if self.is_arrow_closure(target)

@@ -841,6 +841,93 @@ fn a_revoked_proxy_keeps_its_call_brand() {
 }
 
 // ---------------------------------------------------------------------------
+// Consumers of the internal methods: assignment, IsArray, instanceof, a call
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_refused_assignment_throws_where_reflect_set_answers_false() {
+    let out = attempting(
+        r#"const target: any = { a: 1 };
+        const p: any = new Proxy(target, { set(t: any, k: any, v: any): boolean { return false; } });
+        console.log(Reflect.set(p, "a", 2));
+        attempt("named", () => { p.a = 3; return "stored"; });
+        const sym: any = Symbol("s");
+        attempt("symbol", () => { p[sym] = 4; return "stored"; });
+        const child: any = Object.create(p);
+        attempt("inherited", () => { child.z = 5; return "stored"; });
+        const typed = new Proxy(target, { set(t: any, k: any, v: any): boolean { return false; } });
+        attempt("typed", () => { typed.a = 6; return "stored"; });
+        console.log(target.a);"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "false",
+            "named=throw:TypeError",
+            "symbol=throw:TypeError",
+            "inherited=throw:TypeError",
+            "typed=throw:TypeError",
+            "1"
+        ]
+    );
+}
+
+#[test]
+fn is_array_and_instanceof_refuse_a_revoked_proxy() {
+    let out = attempting(
+        r#"const list: any = Proxy.revocable([1], {});
+        const plain: any = Proxy.revocable({}, {});
+        const outer: any = new Proxy(list.proxy, {});
+        attempt("isArray_before", () => Array.isArray(outer));
+        attempt("instanceof_before", () => outer instanceof Array);
+        list.revoke();
+        plain.revoke();
+        attempt("isArray", () => Array.isArray(list.proxy));
+        attempt("isArray_outer", () => Array.isArray(outer));
+        attempt("instanceof", () => plain.proxy instanceof Object);"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "isArray_before=ok:true",
+            "instanceof_before=ok:true",
+            "isArray=throw:TypeError",
+            "isArray_outer=throw:TypeError",
+            "instanceof=throw:TypeError"
+        ]
+    );
+}
+
+#[test]
+fn a_trap_that_revokes_completes_and_the_next_operation_throws() {
+    // §10.5.12 reads the handler and the target once, before the call.
+    let out = attempting(
+        r#"const call: any = Proxy.revocable(function (x: number) { return x * 2; }, {
+            apply(t: any, thisArg: any, args: any): any {
+                call.revoke();
+                return Reflect.apply(t, thisArg, args) + 1;
+            },
+        });
+        attempt("apply", () => call.proxy(10));
+        attempt("apply_again", () => call.proxy(10));
+        const proto: any = Proxy.revocable({}, {
+            getPrototypeOf(t: any): any { proto.revoke(); return Reflect.getPrototypeOf(t); },
+        });
+        attempt("getProto", () => proto.proxy instanceof Object);
+        attempt("getProto_again", () => proto.proxy instanceof Object);"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "apply=ok:21",
+            "apply_again=throw:TypeError",
+            "getProto=ok:true",
+            "getProto_again=throw:TypeError"
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
 // §7.3.15 / §7.3.16 integrity levels over a proxy
 // ---------------------------------------------------------------------------
 
