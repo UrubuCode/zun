@@ -198,19 +198,30 @@ impl<'a> Interp<'a> {
         Ok(Value::Any(boxed))
     }
 
+    /// Call a proxy trap: `Call(trap, handler, args)` (§7.3.13).
+    ///
+    /// The handler is the trap's `this`. Pushing only the environment, as this
+    /// used to, left the receiver slot of a trap that takes one unfilled, and
+    /// every argument then landed one position early: a trap written
+    /// `apply(target, thisArg, args)` read `target` as its receiver, `thisArg`
+    /// as the target and `undefined` as its arguments. Sema marks a closure as
+    /// taking a receiver when its source text contains `this`, which the word
+    /// `thisArg` alone is enough to trigger, so the shift hit the traps the
+    /// spec spells with that parameter name.
+    ///
+    /// Routing through [`Self::invoke_function_value`] also picks up the
+    /// bound-function, generator and rest-parameter handling that the raw
+    /// `call` bypassed.
     pub(crate) fn invoke_proxy_trap(
         &mut self,
         callback: zun_core::FunctionHandle,
+        proxy: zun_gc::Obj,
         leading: Vec<Value>,
     ) -> Result<Value, RunError> {
-        let mut call_args = Vec::with_capacity(leading.len() + 1);
-        if let Some(address) = callback.environment() {
-            call_args.push(Value::Object(unsafe {
-                zun_gc::Obj::from_addr(address as *mut u64)
-            }));
-        }
-        call_args.extend(leading);
-        self.call(callback.method_rid(), call_args, None)
+        let handler =
+            zun_gc::with_current_heap(|heap| heap.proxy_handler(proxy)).ok_or(RunError::BadToken)?;
+        let call_args = self.with_this_arg(callback, handler, leading);
+        self.invoke_function_value(callback, call_args)
     }
 
     /// Read every element of a managed array, unboxing each `Any` slot to its

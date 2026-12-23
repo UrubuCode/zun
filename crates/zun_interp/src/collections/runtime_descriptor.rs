@@ -642,7 +642,7 @@ impl<'a> Interp<'a> {
         let ProxyRoute::Trap(callback, target) = self.proxy_route(obj, "ownKeys")? else {
             return Ok(None);
         };
-        let result = self.invoke_proxy_trap(callback, vec![Value::Object(target)])?;
+        let result = self.invoke_proxy_trap(callback, obj, vec![Value::Object(target)])?;
         let list = object(&result).and_then(|list| {
             zun_gc::with_current_heap(|heap| heap.array_len(list)).map(|len| (list, len))
         });
@@ -734,6 +734,7 @@ impl<'a> Interp<'a> {
                 Some((callback, target)) => {
                     let got = self.invoke_proxy_trap(
                         callback,
+                        obj,
                         vec![
                             Value::Object(target),
                             Value::Any(zun_core::Any::symbol(symbol)),
@@ -797,7 +798,7 @@ impl<'a> Interp<'a> {
         };
         let keys: Vec<String> = match self.proxy_route(proxy, "ownKeys")? {
             ProxyRoute::Trap(callback, target) => {
-                let result = self.invoke_proxy_trap(callback, vec![Value::Object(target)])?;
+                let result = self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
                 let list = object(&result).and_then(|list| {
                     zun_gc::with_current_heap(|heap| heap.array_len(list)).map(|len| (list, len))
                 });
@@ -845,6 +846,7 @@ impl<'a> Interp<'a> {
                 Some((callback, target)) => {
                     let got = self.invoke_proxy_trap(
                         callback,
+                        proxy,
                         vec![Value::Object(target), Value::Str(key.clone().into())],
                     )?;
                     // An absent `enumerable` field completes to `false`, and a

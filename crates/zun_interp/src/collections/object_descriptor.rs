@@ -477,6 +477,7 @@ impl<'a> Interp<'a> {
                     ProxyRoute::Trap(callback, target) => {
                         let result = self.invoke_proxy_trap(
                             callback,
+                            proxy,
                             vec![Value::Object(target), key_value, Value::Object(desc)],
                         )?;
                         if strict {
@@ -804,6 +805,7 @@ impl<'a> Interp<'a> {
                                     ProxyRoute::Trap(callback, target) => {
                                         let result = self.invoke_proxy_trap(
                                             callback,
+                                            proxy,
                                             vec![Value::Object(target), key_value],
                                         )?;
                                         return Ok(result);
@@ -823,6 +825,7 @@ impl<'a> Interp<'a> {
                     ProxyRoute::Trap(callback, target) => {
                         let result = self.invoke_proxy_trap(
                             callback,
+                            proxy,
                             vec![Value::Object(target), Value::Str(key.clone().into())],
                         )?;
                         return Ok(result);
@@ -1263,7 +1266,7 @@ impl<'a> Interp<'a> {
                 };
                 let obj = match self.proxy_route(proxy, "preventExtensions")? {
                     ProxyRoute::Trap(callback, target) => {
-                        self.invoke_proxy_trap(callback, vec![Value::Object(target)])?;
+                        self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
                         return Ok(Value::Object(proxy));
                     }
                     ProxyRoute::Target(target) => target,
@@ -1299,7 +1302,7 @@ impl<'a> Interp<'a> {
                 let obj = match self.proxy_route(proxy, "isExtensible")? {
                     ProxyRoute::Trap(callback, target) => {
                         let result =
-                            self.invoke_proxy_trap(callback, vec![Value::Object(target)])?;
+                            self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
                         return Ok(Value::Bool(matches!(result, Value::Bool(true))));
                     }
                     ProxyRoute::Target(target) => target,
@@ -1516,13 +1519,19 @@ impl<'a> Interp<'a> {
                         if let Some(text) = self.string_tag_of(crate::function_expando_bag(*handle))? {
                             return Ok(Value::Str(format!("[object {text}]").into()));
                         }
-                        let generator = self.is_generator_function(*handle);
-                        let asynchronous = self.is_async_function(*handle);
-                        match (generator, asynchronous) {
-                            (true, true) => "AsyncGeneratorFunction",
-                            (true, false) => "GeneratorFunction",
-                            (false, true) => "AsyncFunction",
-                            (false, false) => "Function",
+                        // One source for the kind. Reading the `@generator`
+                        // marker here disagreed with `function_kind_ctor`, which
+                        // also accepts a body that yields: a class method
+                        // `*items()` carries no marker in its name, so its brand
+                        // came out `Function` while its intrinsic constructor
+                        // was `GeneratorFunction`.
+                        match self.function_kind_ctor(*handle) {
+                            Some(crate::property_ops::BUILTIN_ASYNCGENFN_CTOR) => {
+                                "AsyncGeneratorFunction"
+                            }
+                            Some(crate::property_ops::BUILTIN_GENFN_CTOR) => "GeneratorFunction",
+                            Some(crate::property_ops::BUILTIN_ASYNCFN_CTOR) => "AsyncFunction",
+                            _ => "Function",
                         }
                         .into()
                     }

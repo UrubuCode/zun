@@ -182,7 +182,12 @@ impl<'a> Interp<'a> {
                                 .is_some_and(|rid| self.class_has_own(rid, key))
                             || (self.user_class_rid(token).is_none()
                                 && self.builtin_ctor_own_descriptor(token, key).is_some())
-                            || matches!(key.as_ref(), "apply" | "bind" | "call" | "constructor")
+                            // A namespace is not callable, so `Function.prototype`
+                            // is not in its chain and it inherits only what
+                            // `Object.prototype` supplies.
+                            || (matches!(key.as_ref(), "apply" | "bind" | "call")
+                                && !self.descriptor_is_namespace(token))
+                            || key.as_ref() == "constructor"
                             || crate::object_proto_mode(key).is_some();
                         return Ok(Value::Bool(found));
                     }
@@ -438,6 +443,7 @@ impl<'a> Interp<'a> {
                     {
                         let result = self.invoke_proxy_trap(
                             callback,
+                            object,
                             vec![Value::Object(target), Value::Str(name.clone())],
                         )?;
                         let verdict =

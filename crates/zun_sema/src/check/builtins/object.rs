@@ -646,6 +646,8 @@ impl Checker<'_> {
                 | Ty::WeakMap
                 | Ty::WeakSet
                 | Ty::WeakRef
+                | Ty::FinalizationRegistry
+                | Ty::Promise
                 | Ty::Instance(_)
                 | Ty::RegExp
                 | Ty::Function(_)

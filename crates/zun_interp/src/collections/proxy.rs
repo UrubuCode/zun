@@ -61,17 +61,16 @@ impl<'a> Interp<'a> {
                 };
                 let trap = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "get"));
                 let result = if let Some(callback) = trap {
-                    let mut call_args = Vec::with_capacity(3);
-                    if let Some(address) = callback.environment() {
-                        call_args.push(Value::Object(unsafe {
-                            zun_gc::Obj::from_addr(address as *mut u64)
-                        }));
-                    }
-                    call_args.push(Value::Object(target));
-                    call_args.push(Value::Str(key));
-                    // The trap's `receiver` is the proxy the read was made on.
-                    call_args.push(Value::Object(proxy));
-                    self.call(callback.method_rid(), call_args, None)?
+                    self.invoke_proxy_trap(
+                        callback,
+                        proxy,
+                        vec![
+                            Value::Object(target),
+                            Value::Str(key),
+                            // The trap's `receiver` is the proxy read from.
+                            Value::Object(proxy),
+                        ],
+                    )?
                 } else {
                     zun_gc::with_current_heap(|heap| {
                         heap.dynamic_get(target, &key)
@@ -99,19 +98,19 @@ impl<'a> Interp<'a> {
                 };
                 let trap = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "set"));
                 if let Some(callback) = trap {
-                    let mut call_args = Vec::with_capacity(4);
-                    if let Some(address) = callback.environment() {
-                        call_args.push(Value::Object(unsafe {
-                            zun_gc::Obj::from_addr(address as *mut u64)
-                        }));
-                    }
-                    call_args.push(Value::Object(target));
-                    call_args.push(Value::Str(key));
-                    call_args.push(Value::Any(value));
-                    // The trap's `receiver` is the proxy the write was made on.
-                    call_args.push(Value::Object(proxy));
-                    let result = self.call(callback.method_rid(), call_args, None)?;
-                    return Ok(Value::Bool(matches!(result, Value::Bool(true))));
+                    let result = self.invoke_proxy_trap(
+                        callback,
+                        proxy,
+                        vec![
+                            Value::Object(target),
+                            Value::Str(key),
+                            Value::Any(value),
+                            // The trap's `receiver` is the proxy written to.
+                            Value::Object(proxy),
+                        ],
+                    )?;
+                    let ok = zun_gc::with_current_heap(|heap| is_truthy(&result, heap));
+                    return Ok(Value::Bool(ok));
                 }
                 zun_gc::with_current_heap_mut(|heap| {
                     heap.dynamic_set(target, key.to_string(), value);
@@ -140,16 +139,13 @@ impl<'a> Interp<'a> {
                 if let Some(callback) =
                     zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, trap_name))
                 {
-                    let mut call_args = Vec::with_capacity(3);
-                    if let Some(address) = callback.environment() {
-                        call_args.push(Value::Object(unsafe {
-                            zun_gc::Obj::from_addr(address as *mut u64)
-                        }));
-                    }
-                    call_args.push(Value::Object(target));
-                    call_args.push(Value::Str(key));
-                    let result = self.call(callback.method_rid(), call_args, None)?;
-                    return Ok(Value::Bool(matches!(result, Value::Bool(true))));
+                    let result = self.invoke_proxy_trap(
+                        callback,
+                        proxy,
+                        vec![Value::Object(target), Value::Str(key)],
+                    )?;
+                    let ok = zun_gc::with_current_heap(|heap| is_truthy(&result, heap));
+                    return Ok(Value::Bool(ok));
                 }
                 let result = zun_gc::with_current_heap_mut(|heap| {
                     if name == "proxyHas" {
@@ -183,6 +179,7 @@ impl<'a> Interp<'a> {
                 {
                     let result = self.invoke_proxy_trap(
                         callback,
+                        proxy,
                         vec![Value::Object(target), this_arg, Value::Object(array)],
                     )?;
                     let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
@@ -355,6 +352,7 @@ impl<'a> Interp<'a> {
                 {
                     let result = self.invoke_proxy_trap(
                         callback,
+                        proxy,
                         vec![
                             Value::Any(descriptor),
                             Value::Object(array),

@@ -20,11 +20,6 @@ impl Checker<'_> {
     ) -> Result<hir::Expr, hir::Expr> {
         if receiver.ty == Ty::FinalizationRegistry && (mname == "register" || mname == "unregister")
         {
-            let null_sentinel = |span| hir::Expr {
-                kind: hir::ExprKind::Null,
-                ty: Ty::Any,
-                span,
-            };
             if mname == "register" {
                 if args.is_empty() {
                     self.error(
@@ -57,10 +52,11 @@ impl Checker<'_> {
                         ty: Ty::Any,
                     }
                 };
-                let token = match args.get(2) {
-                    Some(arg) => self.check_expr(cx, arg),
-                    None => null_sentinel(span),
-                };
+                // An omitted token is `undefined`, which is the one value
+                // §26.2.3.2 step 5 accepts without being holdable. It must not
+                // be synthesised as `null`, which the step rejects: with both
+                // spelled the same the run time cannot tell them apart.
+                let token = Self::box_to_any(self.check_expr(cx, args.get(2).unwrap_or(&nothing)));
                 let Some((id, _)) = zun_natives::resolve("collections", "finalizationRegister")
                 else {
                     self.error(span, "missing intrinsic `finalizationRegister`");

@@ -1076,7 +1076,7 @@ impl<'a> Interp<'a> {
                 let obj = match self.proxy_route(proxy, "getPrototypeOf")? {
                     ProxyRoute::Trap(callback, target) => {
                         let result =
-                            self.invoke_proxy_trap(callback, vec![Value::Object(target)])?;
+                            self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
                         let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
                             .unwrap_or_else(zun_core::Any::null);
                         return Ok(Value::Any(boxed));
@@ -1437,7 +1437,7 @@ impl<'a> Interp<'a> {
                     ProxyRoute::Trap(callback, target) => {
                         let prototype = args.get(1).ok_or(RunError::BadToken)?.clone();
                         let ok = self
-                            .invoke_proxy_trap(callback, vec![Value::Object(target), prototype])?;
+                            .invoke_proxy_trap(callback, proxy, vec![Value::Object(target), prototype])?;
                         let ok = zun_gc::with_current_heap(|heap| is_truthy(&ok, heap));
                         if reflect {
                             return Ok(Value::Bool(ok));

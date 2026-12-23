@@ -203,10 +203,21 @@ impl<'a> Interp<'a> {
                     let held = args.get(2).cloned().unwrap_or(Value::Void);
                     held.box_any(heap).ok_or(RunError::BadToken)
                 })?;
-                // A value with no identity (the surface's sentinel for an
-                // omitted token) leaves the registration permanently
-                // un-unregisterable, per spec.
-                let unregister_token = args.get(3).and_then(weak_identity);
+                // §26.2.3.2 step 5: `undefined` means the registration is
+                // permanently un-unregisterable; any other value that cannot be
+                // held weakly is a TypeError. `null`, a number, a string and a
+                // registered symbol all reach here and must be rejected.
+                let unregister_token = match args.get(3) {
+                    None => None,
+                    Some(value) if is_undefined(value) => None,
+                    Some(value) => Some(weak_identity(value).ok_or_else(|| {
+                        RunError::Native(
+                            "TypeError: FinalizationRegistry.prototype.register: \
+                             invalid unregister token"
+                                .into(),
+                        )
+                    })?),
+                };
                 zun_gc::with_current_heap_mut(|heap| {
                     let cleanup = heap
                         .finalization_registry_cleanup(registry)
@@ -232,6 +243,18 @@ impl<'a> Interp<'a> {
 }
 
 /// The identity a finalization registry holds for `value`, if it has one.
+/// Whether `value` is `undefined`, boxed or not.
+///
+/// `null` is deliberately not undefined here: §26.2.3.2 accepts only
+/// `undefined` as "no token" and rejects `null` with a TypeError.
+fn is_undefined(value: &Value) -> bool {
+    match value {
+        Value::Void => true,
+        Value::Any(any) => any.tag() == zun_core::AnyTag::Void,
+        _ => false,
+    }
+}
+
 fn weak_identity(value: &Value) -> Option<zun_gc::WeakIdentity> {
     if let Value::Function(function) = crate::proto_methods::proto_concrete(value.clone()) {
         return Some(function.into());

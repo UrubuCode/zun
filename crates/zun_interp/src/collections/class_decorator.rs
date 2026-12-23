@@ -303,6 +303,18 @@ impl<'a> Interp<'a> {
                 }
                 let found = match operand {
                     Value::Function(_) => ctor == "Function" || ctor == "Object",
+                    // A class value is a function object (§15.7.14): its chain
+                    // reaches `%Function.prototype%` and so `%Object.prototype%`.
+                    // A namespace (`JSON`, `Atomics`) is not callable, so only
+                    // the `Object` link holds for it.
+                    Value::Any(any)
+                        if any
+                            .as_class_descriptor()
+                            .is_some_and(|token| !self.descriptor_is_namespace(token)) =>
+                    {
+                        ctor == "Function" || ctor == "Object"
+                    }
+                    Value::Any(any) if any.as_class_descriptor().is_some() => ctor == "Object",
                     // A primitive, though carried on the heap.
                     Value::Object(obj)
                         if zun_gc::with_current_heap(|heap| heap.bigint_value(obj).is_some()) =>

@@ -25,8 +25,14 @@ import { string as coreString, number as coreNumber, object as coreObject, array
 class JSON {
     // --- stringify ---------------------------------------------------------
 
-    static stringify(value: any, replacer: any = null, space: any = null): any {
-        return coreObject.jsonStringify(value, replacer, space);
+    // §25.5.2: `length` is 3. Neither tier counts a defaulted parameter, so
+    // these are spelled TS-optional and normalised in the body instead.
+    static stringify(value: any, replacer?: any, space?: any): any {
+        return coreObject.jsonStringify(
+            value,
+            replacer === undefined ? null : replacer,
+            space === undefined ? null : space,
+        );
     }
 
     // `JSON.rawJSON(text)`: a frozen null-prototype box that stringify embeds
@@ -205,7 +211,8 @@ class JSON {
 
     // --- parse -------------------------------------------------------------
 
-    static parse(text: any, reviver: any = undefined): any {
+    // §25.5.1: `length` is 2.
+    static parse(text: any, reviver?: any): any {
         if (typeof text === "symbol") {
             throw new TypeError("Cannot convert a Symbol value to a string");
         }

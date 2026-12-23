@@ -1974,7 +1974,10 @@ impl Interp<'_> {
     /// of the intrinsic function properties.
     pub(crate) fn class_has_own(&self, rid: u32, name: &str) -> bool {
         if matches!(name, "name" | "length" | "prototype") {
-            return true;
+            // A namespace (`JSON`, `Atomics`, …) is an ordinary object with
+            // neither `[[Call]]` nor `[[Construct]]` (§25.5, §25.4), so it owns
+            // none of the three function properties.
+            return !self.descriptor_is_namespace(rid | zun_natives::USER_CLASS_FLAG);
         }
         // A value stored for an *inherited* static field is an own property of
         // this class: the storage is keyed by (class, declaring field), which
