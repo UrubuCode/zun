@@ -122,15 +122,80 @@ function eval (x: any): any {
     return zunCodegen.indirectEval(x);
 }
 
-// Base64-encode a binary string (code points 0-255, as in the web `btoa`).
+// Base64-encode a binary string (HTML "base64 utility methods").
+//
+// `Buffer.from(s, "latin1")` truncates to the low byte, so this used to encode
+// any code unit above 0xFF instead of refusing it. The argument is declared
+// optional, not rest, so `btoa.length` stays 1; `arguments` tells a missing
+// argument from an explicit `undefined`, which WebIDL requires here.
 function btoa(data?: any): string {
-    let bytes = globalsBuffer.nodeBufferFromString(String(data), "latin1");
+    if (arguments.length === 0) {
+        throw new TypeError(
+            "Failed to execute 'btoa': 1 argument required, but only 0 present.",
+        );
+    }
+    const text = String(data);
+    for (let i = 0; i < text.length; i++) {
+        if (text.charCodeAt(i) > 255) {
+            throw new DOMException(
+                "The string to be encoded contains characters outside of the Latin1 range.",
+                "InvalidCharacterError",
+            );
+        }
+    }
+    let bytes = globalsBuffer.nodeBufferFromString(text, "latin1");
     return globalsBuffer.nodeBufferToString(bytes, "base64", 0, bytes.length);
 }
 
-// Base64-decode to a binary string (inverse of `btoa`).
+// Base64-decode to a binary string: Infra "forgiving-base64 decode".
+//
+// `Buffer.from(s, "base64")` skips any character it does not know, accepts the
+// url-safe alphabet and tolerates any padding, so every malformed input used to
+// decode to something. The validation here runs before the native decode.
 function atob(data?: any): string {
-    let bytes = globalsBuffer.nodeBufferFromString(String(data), "base64");
+    if (arguments.length === 0) {
+        throw new TypeError(
+            "Failed to execute 'atob': 1 argument required, but only 0 present.",
+        );
+    }
+    const text = String(data);
+    // Step 1: strip ASCII whitespace (tab, LF, FF, CR, space).
+    let clean = "";
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        if (c !== 9 && c !== 10 && c !== 12 && c !== 13 && c !== 32) {
+            clean = clean + text.charAt(i);
+        }
+    }
+    // Step 2: at most two `=` come off, and only from a multiple of four.
+    if (clean.length % 4 === 0) {
+        if (clean.endsWith("==")) {
+            clean = clean.substring(0, clean.length - 2);
+        } else if (clean.endsWith("=")) {
+            clean = clean.substring(0, clean.length - 1);
+        }
+    }
+    // Steps 3-4: a remainder of one is impossible, and every remaining
+    // character must be in the standard alphabet (no `-`, `_` or `=`).
+    let bad = clean.length % 4 === 1;
+    for (let i = 0; !bad && i < clean.length; i++) {
+        const c = clean.charCodeAt(i);
+        const ok = (c >= 65 && c <= 90)
+            || (c >= 97 && c <= 122)
+            || (c >= 48 && c <= 57)
+            || c === 43
+            || c === 47;
+        if (!ok) {
+            bad = true;
+        }
+    }
+    if (bad) {
+        throw new DOMException(
+            "The string to be decoded is not correctly encoded.",
+            "InvalidCharacterError",
+        );
+    }
+    let bytes = globalsBuffer.nodeBufferFromString(clean, "base64");
     return globalsBuffer.nodeBufferToString(bytes, "latin1", 0, bytes.length);
 }
 
