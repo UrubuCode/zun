@@ -353,7 +353,25 @@ impl<'a> Interp<'a> {
                         || self.inherits_builtin_member(object, &name);
                     return Ok(Value::Bool(found));
                 }
-                Ok(Value::Bool(false))
+                // A `Map`, `Set`, `Date` and the like keep no property
+                // table: what they have, their prototype chain supplies
+                // (§10.1.7 [[HasProperty]] walks it).
+                if self.inherits_builtin_member(object, name) {
+                    return Ok(Value::Bool(true));
+                }
+                let sized = zun_gc::with_current_heap(|heap| {
+                    heap.map_len(object).is_some() || heap.set_len(object).is_some()
+                });
+                let built_in = zun_gc::with_current_heap(|heap| {
+                    super::builtin_constructor_name(heap, object).is_some()
+                });
+                Ok(Value::Bool(
+                    built_in
+                        && !self.chain_ends_at_null(object)
+                        && ((sized && name == "size")
+                            || name == "constructor"
+                            || crate::object_proto_mode(name).is_some()),
+                ))
             }
             "reflectDelete" => {
                 // A proxy answers through `[[Delete]]` (§10.5.10).
@@ -684,10 +702,54 @@ impl<'a> Interp<'a> {
                         {
                             let base_name = format!("__Builtin{wanted}");
                             if self.class_chain_has_name(sub, &base_name) {
-                                return self.construct_class_from_descriptor(
+                                let built = self.construct_class_from_descriptor(
                                     zun_natives::USER_CLASS_FLAG | sub,
                                     values,
-                                );
+                                )?;
+                                // §28.1.2 runs *Map*'s [[Construct]], which
+                                // takes only the newTarget's prototype from the
+                                // subclass: the subclass's own fields are never
+                                // installed, so `"tag" in rc` is false while
+                                // `rc.first()` still works off `MyMap.prototype`.
+                                //
+                                // The subclass is still constructed, because a
+                                // raw native Map lacks the private `#inner` the
+                                // prelude gives a Map subclass, and its methods
+                                // then throw (measured: that route took this
+                                // fixture from 2 differing lines to dying at
+                                // line 35). Its own declared fields are marked
+                                // deleted afterwards instead.
+                                //
+                                // Residual divergence: a field *initializer*
+                                // with a side effect still runs, where the spec
+                                // never evaluates it.
+                                if let Value::Object(object) = built {
+                                    let range =
+                                        self.type_field_range(zun_metadata::Token::new(
+                                            zun_metadata::TableKind::TypeDef,
+                                            sub,
+                                        ));
+                                    if let Ok((start, count)) = range {
+                                        let names: Vec<String> = (0..count as u32)
+                                            .filter_map(|at| {
+                                                let def = self
+                                                    .module
+                                                    .tables
+                                                    .field_defs
+                                                    .get((start + at) as usize)?;
+                                                (!def.is_static).then(|| {
+                                                    self.module.strings.get(def.name).to_string()
+                                                })
+                                            })
+                                            .collect();
+                                        zun_gc::with_current_heap_mut(|heap| {
+                                            for name in &names {
+                                                heap.delete_field(object, name);
+                                            }
+                                        });
+                                    }
+                                }
+                                return Ok(built);
                             }
                         }
                     }
@@ -1039,13 +1101,44 @@ impl<'a> Interp<'a> {
     ) -> Result<Value, RunError> {
         // A bound class constructs the class (§10.4.1.2). `proto_source` differs
         // from `handle` only for a `Reflect.construct` naming a `new.target`.
+        // §10.1.14: a class named as NewTarget supplies the prototype itself.
+        let class_proto = new_target
+            .as_ref()
+            .and_then(Self::class_token_of)
+            .and_then(|t| self.user_class_rid(t).or_else(|| self.error_family_rid(t)))
+            .map(|rid| self.class_prototype_object(rid));
+        // Materialising a function's prototype below allocates and can move it.
+        zun_gc::root!(class_proto = class_proto);
         if let Some((token, mut bound)) = Self::bound_class(handle) {
             bound.extend(values);
-            return if proto_source == handle {
-                self.construct_class_from_descriptor(token, bound)
-            } else {
-                self.construct_class_with_new_target(token, bound, Value::Function(proto_source))
+            let new_target = match new_target {
+                Some(class) => class,
+                None if proto_source != handle => Value::Function(proto_source),
+                None => return self.construct_class_from_descriptor(token, bound),
             };
+            // §10.4.1.2 / §28.1.2: the instance inherits
+            // `NewTarget.prototype`, not the bound class's own.
+            let inherited = match prototype.flatten().or(class_proto.get()) {
+                Some(proto) => Some(proto),
+                None if proto_source != handle => {
+                    self.ensure_function_prototype(proto_source);
+                    Self::function_prototype_property(proto_source)
+                }
+                None => None,
+            };
+            // Constructing allocates and can move the prototype.
+            zun_gc::root!(inherited = inherited);
+            let built = self.construct_class_with_new_target(token, bound, new_target)?;
+            if let (Some(proto), Some(result)) = (inherited.get(), object(&built)) {
+                zun_gc::with_current_heap_mut(|heap| {
+                    heap.ensure_instance_bag(result);
+                    heap.dynamic_set_prototype(
+                        result,
+                        Some(zun_core::Any::object(proto.addr() as usize)),
+                    )
+                });
+            }
+            return Ok(built);
         }
         // An arrow function and an object-literal method shorthand are not
         // constructible: both own no `prototype`, and `new` on either is a
@@ -1060,8 +1153,8 @@ impl<'a> Interp<'a> {
         // The `prototype` is created lazily; a later read must see the object
         // this instance inherits, so materialise it before inheriting.
         self.ensure_function_prototype(proto_source);
-        let explicit = prototype.is_some();
-        zun_gc::root!(given = prototype.flatten());
+        let explicit = prototype.is_some() || class_proto.get().is_some();
+        zun_gc::root!(given = prototype.flatten().or(class_proto.get()));
         let fresh = zun_gc::with_current_heap_mut(|heap| heap.alloc_dynamic());
         // The call below re-enters managed code, which can collect and move it.
         zun_gc::root!(fresh = fresh);

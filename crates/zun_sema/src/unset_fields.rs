@@ -87,6 +87,61 @@ pub(crate) fn may_be_unset(
         .iter()
         .find(|method| !method.is_static && checker.text(&method.name) == "constructor");
     !constructor.is_some_and(|it| always_sets(checker, &it.body, name))
+        || (!field.is_private && read_before_defined(checker, program, class_index, name))
+}
+
+/// §15.7.14: a derived class's fields are defined when `super()` returns, so a
+/// base constructor that calls a method can run an override reading one of them
+/// first. Only the text is searched: a base constructor saying `this.m(` where
+/// a method `m` of the declaring class says `this.name`.
+fn read_before_defined(
+    checker: &Checker<'_>,
+    program: &ast::Program,
+    class_index: usize,
+    name: &str,
+) -> bool {
+    let text = |span: zun_common::Span| {
+        checker
+            .source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
+    };
+    let read = format!("this.{name}");
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let readers: Vec<String> = program.classes[class_index]
+        .methods
+        .iter()
+        .filter(|method| !method.is_static && checker.text(&method.name) != "constructor")
+        .filter(|method| {
+            let body = text(method.span);
+            body.match_indices(&read)
+                .any(|(at, _)| !body[at + read.len()..].starts_with(is_word))
+        })
+        .map(|method| format!("this.{}(", checker.text(&method.name)))
+        .collect();
+    if readers.is_empty() {
+        return false;
+    }
+    let mut walk = checker.classes[class_index].base;
+    // Bounded: a cyclic `extends` chain is diagnosed elsewhere.
+    for _ in 0..program.classes.len() {
+        let Some(base) = walk.map(|base| base as usize) else {
+            break;
+        };
+        let calls = program.classes[base]
+            .methods
+            .iter()
+            .filter(|method| !method.is_static && checker.text(&method.name) == "constructor")
+            .any(|method| {
+                let body = text(method.span);
+                readers.iter().any(|call| body.contains(call))
+            });
+        if calls {
+            return true;
+        }
+        walk = checker.classes[base].base;
+    }
+    false
 }
 
 /// Whether the program deletes a property of the name of `field`, which is

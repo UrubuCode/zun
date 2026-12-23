@@ -63,6 +63,33 @@ impl Checker<'_> {
             .map(str::to_string)
             .collect();
         found.extend(self.shadowed_methods(program));
+        // §20.1.2.4: `defineProperty(C.prototype, key, ..)` with a key only
+        // known at run time may replace any method of `C`'s chain.
+        for class in computed_definitions(own) {
+            let Some(index) = program
+                .classes
+                .iter()
+                .position(|c| c.span.start < self.prelude_start && self.text(&c.name) == class)
+            else {
+                continue;
+            };
+            let mut walk = Some(index);
+            // Bounded, as above.
+            for _ in 0..=program.classes.len() {
+                let Some(current) = walk else {
+                    break;
+                };
+                found.extend(
+                    program.classes[current]
+                        .methods
+                        .iter()
+                        .map(|method| self.text(&method.name))
+                        .filter(|name| methods.contains(name) && !fields.contains(name))
+                        .map(str::to_string),
+                );
+                walk = self.classes[current].base.map(|base| base as usize);
+            }
+        }
         self.replaced_methods = found;
     }
 
@@ -167,6 +194,16 @@ fn assigned_members(source: &str) -> impl Iterator<Item = &str> {
         quoted(rest[comma + 1..].trim_start()).map(|(name, _)| name)
     });
     dotted.chain(bracketed).chain(defined).filter(|name| !name.is_empty())
+}
+
+/// The `X` of every `defineProperty(X.prototype, key, ..)` in `source` whose
+/// `key` is not a string literal.
+fn computed_definitions(source: &str) -> impl Iterator<Item = &str> {
+    source.match_indices("defineProperty(").filter_map(|(at, call)| {
+        let (target, rest) = source[at + call.len()..].split_once(',')?;
+        let class = target.trim().strip_suffix(".prototype")?;
+        quoted(rest.trim_start()).is_none().then_some(class)
+    })
 }
 
 /// Whether `rest`, what follows a member, assigns to it.

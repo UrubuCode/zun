@@ -203,23 +203,37 @@ impl Checker<'_> {
                         return;
                     }
                 }
+                // `rhs as any[]` is a type assertion, erased at run time: the
+                // value is still whatever iterable it was (§14.3.3.1 takes
+                // `GetIterator` of it), a proxy included.
+                let value = match value {
+                    hir::Expr {
+                        kind: hir::ExprKind::Convert { value: inner },
+                        ty: Ty::Array,
+                        ..
+                    } if inner.ty == Ty::Any => *inner,
+                    other => other,
+                };
                 // A dynamic source may hold a string or any iterable, not just
                 // an Array: materialize it through the iteration protocol first.
                 let value = if value.ty == Ty::Any {
                     // Without a rest element only `elements.len()` values are taken
-                    // and an unfinished iterator is closed afterwards.
-                    let limited = rest
-                        .is_none()
-                        .then(|| zun_natives::resolve("array", "arrayDestructure"))
-                        .flatten();
-                    if let Some((id, _)) = limited {
-                        hir::Expr {
+                    // and an unfinished iterator is closed afterwards. A rest
+                    // element drains it: `GetIterator` either way (§8.6.2), so a
+                    // proxy is asked for `@@iterator`, not read as an array-like.
+                    let count = if rest.is_none() {
+                        elements.len() as f64
+                    } else {
+                        f64::from(u32::MAX)
+                    };
+                    match zun_natives::resolve("array", "arrayDestructure") {
+                        Some((id, _)) => hir::Expr {
                             kind: hir::ExprKind::CallBuiltin {
                                 id,
                                 args: vec![
                                     value,
                                     hir::Expr {
-                                        kind: hir::ExprKind::Number(elements.len() as f64),
+                                        kind: hir::ExprKind::Number(count),
                                         ty: Ty::Int(IntKind::U32),
                                         span,
                                     },
@@ -227,19 +241,8 @@ impl Checker<'_> {
                             },
                             ty: Ty::Array,
                             span,
-                        }
-                    } else {
-                        match zun_natives::resolve("array", "arrayFrom") {
-                            Some((id, _)) => hir::Expr {
-                                kind: hir::ExprKind::CallBuiltin {
-                                    id,
-                                    args: vec![value],
-                                },
-                                ty: Ty::Array,
-                                span,
-                            },
-                            None => value,
-                        }
+                        },
+                        None => value,
                     }
                 } else {
                     value

@@ -448,3 +448,67 @@ fn for_in_visits_what_a_class_instance_inherits() {
         &["x,inherited", "x"],
     );
 }
+
+#[test]
+fn a_method_redefined_under_a_computed_key_is_seen_by_a_typed_call() {
+    agrees(
+        "computed defineProperty",
+        r#"class Calc {
+             add(a: number, b: number): number { return a + b; }
+           }
+           for (const name of ["add"]) {
+             const orig: any = Object.getOwnPropertyDescriptor(Calc.prototype, name)!.value;
+             Object.defineProperty(Calc.prototype, name, {
+               value: function (this: any, ...args: any[]) {
+                 console.log("call:" + name + "(" + args.join(",") + ")");
+                 return orig.apply(this, args);
+               },
+             });
+           }
+           console.log(new Calc().add(2, 3));"#,
+        &["call:add(2,3)", "5"],
+    );
+}
+
+#[test]
+fn a_base_constructor_sees_a_derived_field_as_undefined() {
+    agrees(
+        "field read before super returns",
+        r#"function make(v: string): string { return v; }
+           class Base {
+             constructor() { console.log(this.describe()); }
+             describe(): string { return "base"; }
+           }
+           class Derived extends Base {
+             c: string = make("c");
+             describe(): string { return "c=" + String(this.c); }
+           }
+           console.log(new Derived().describe());"#,
+        &["c=undefined", "c=c"],
+    );
+}
+
+#[test]
+fn reflect_construct_takes_the_prototype_of_the_new_target() {
+    agrees(
+        "Reflect.construct newTarget",
+        r#"function Point2(this: any, x: number) { this.x = x; }
+           class Other {}
+           const a: any = Reflect.construct(Point2, [7], Other);
+           console.log(a.x, a instanceof Point2, a instanceof Other);
+           class Point {
+             x: number;
+             target: string;
+             constructor(x: number) { this.x = x; this.target = (new.target as any).name; }
+           }
+           const Bound: any = Point.bind(null, 10);
+           const b: any = Reflect.construct(Bound, [], Other);
+           console.log(b.x, b.target, Object.getPrototypeOf(b) === Other.prototype);
+           const Restored: any = Point.bind(null);
+           Object.defineProperty(Restored, "prototype", { value: Point.prototype, writable: false });
+           class FromRestored extends Restored {}
+           const c: any = new FromRestored(8);
+           console.log(c.x, c instanceof FromRestored, c instanceof Point);"#,
+        &["7 false true", "10 Other true", "8 true true"],
+    );
+}

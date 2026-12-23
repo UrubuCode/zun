@@ -27,24 +27,8 @@ impl<'a> Interp<'a> {
         {
             return Ok(source);
         }
-        // A proxy forwards `[Symbol.iterator]` to its target. Over an array the
-        // method is read through the proxy, and `%Array.prototype.values%` then
-        // walks the proxy itself, so its traps observe every step.
         if let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(source)) {
-            let mut inner = target;
-            while let Some(next) = zun_gc::with_current_heap(|heap| heap.proxy_target(inner)) {
-                inner = next;
-            }
-            if zun_gc::with_current_heap(|heap| heap.array_len(inner).is_some()) {
-                return self.proxy_array_iterator(source);
-            }
-            // `%TypedArray%.prototype[Symbol.iterator]` requires a real typed
-            // array receiver: called on the proxy it throws, it does not
-            // unwrap the target.
-            if zun_gc::with_current_heap(|heap| heap.typed_array_element(inner).is_some()) {
-                return Err(RunError::Native("TypeError: this is not a typed array.".into()));
-            }
-            return self.resolve_iterator(target);
+            return self.proxy_iterator(source, target);
         }
         if zun_gc::with_current_heap(|heap| {
             heap.array_len(source).is_some()
@@ -133,22 +117,81 @@ impl<'a> Interp<'a> {
         })
     }
 
-    /// `GetIterator` of a proxy over an array.
-    fn proxy_array_iterator(&mut self, proxy: zun_gc::Obj) -> Result<zun_gc::Obj, RunError> {
+    /// `GetIterator` of a proxy (§7.4.2): `@@iterator` is read through
+    /// `[[Get]]` and called with the proxy as `this`, so the traps observe the
+    /// read and a method needing its receiver's internal slot rejects the proxy.
+    fn proxy_iterator(
+        &mut self,
+        proxy: zun_gc::Obj,
+        target: zun_gc::Obj,
+    ) -> Result<zun_gc::Obj, RunError> {
+        // A proxy's target exists before the proxy does: the walk is finite.
+        let mut inner = target;
+        while let Some(next) = zun_gc::with_current_heap(|heap| heap.proxy_target(inner)) {
+            inner = next;
+        }
+        // `%TypedArray%.prototype[Symbol.iterator]` requires a real typed array
+        // receiver: called on the proxy it throws, it does not unwrap.
+        if zun_gc::with_current_heap(|heap| heap.typed_array_element(inner).is_some()) {
+            return Err(RunError::Native("TypeError: this is not a typed array.".into()));
+        }
         zun_gc::root!(proxy = proxy);
-        let key = crate::property_ops::PropKey::Sym(zun_core::WellKnownSymbol::Iterator.id());
+        zun_gc::root!(target = target);
+        zun_gc::root!(inner = inner);
+        let iterator_id = zun_core::WellKnownSymbol::Iterator.id();
+        let key = crate::property_ops::PropKey::Sym(iterator_id);
         let method = self.proxy_get(proxy.get(), &key, Value::Object(proxy.get()))?;
         match crate::proto_methods::proto_concrete(method) {
-            // Forwarding to an array finds no own symbol, which stands for the
-            // inherited `values`.
-            Value::Void => self.proxy_values_iterator(proxy.get()),
+            Value::Void => {
+                // Forwarding finds no own data symbol, which stands for the
+                // inherited method. An array's is `values`.
+                if zun_gc::with_current_heap(|heap| heap.array_len(inner.get()).is_some()) {
+                    return self.proxy_values_iterator(proxy.get());
+                }
+                // §24.1.3.12, §24.2.4.17: a Map's and a Set's need
+                // `[[MapData]]` / `[[SetData]]`, which a proxy has not.
+                let builtin_collection = zun_gc::with_current_heap(|heap| {
+                    (heap.map_entries(inner.get()).is_some()
+                        || heap.set_values(inner.get()).is_some())
+                        && !heap.dynamic_has_symbol_key(inner.get(), iterator_id)
+                }) && self.class_symbol_method(inner.get(), iterator_id).is_none();
+                if builtin_collection {
+                    return Err(RunError::Native(
+                        "TypeError: Method called on incompatible receiver".into(),
+                    ));
+                }
+                self.resolve_iterator(target.get())
+            }
             Value::Function(handle)
                 if handle.builtin_method() == crate::intrinsic_meta::array_values_kind() =>
             {
                 self.proxy_values_iterator(proxy.get())
             }
+            Value::Function(handle)
+                if matches!(
+                    handle.builtin_method(),
+                    Some(
+                        crate::property_ops::BUILTIN_MAP_ITERATOR
+                            | crate::property_ops::BUILTIN_SET_ITERATOR
+                    )
+                ) && !handle.is_bound() =>
+            {
+                Err(RunError::Native(
+                    "TypeError: Method called on incompatible receiver".into(),
+                ))
+            }
             Value::Function(handle) => {
-                let args = self.with_this_arg(handle, proxy.get(), Vec::new());
+                let mut args = self.with_this_arg(handle, proxy.get(), Vec::new());
+                // A class instance method takes its receiver first by its own
+                // metadata rather than by a name marker.
+                if args.is_empty()
+                    && !handle.is_bound()
+                    && handle.builtin_method().is_none()
+                    && handle.generator_method().is_none()
+                    && self.method_rid_is_instance_method(handle.method_rid())
+                {
+                    args.push(Value::Object(proxy.get()));
+                }
                 let result = self.invoke_function_value(handle, args)?;
                 object(&result).ok_or_else(|| {
                     RunError::Native(

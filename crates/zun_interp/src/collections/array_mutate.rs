@@ -340,14 +340,12 @@ impl<'a> Interp<'a> {
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let excluded =
                     object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let result = zun_gc::with_current_heap_mut(|heap| {
-                    let excluded_count = heap.array_len(excluded).unwrap_or(0);
-                    // Hash sets keep the per-key exclusion test O(1) instead of
-                    // scanning the excluded list for every source key.
-                    let mut excluded_names =
-                        std::collections::HashSet::with_capacity(excluded_count);
-                    let mut excluded_symbols = std::collections::HashSet::new();
-                    for index in 0..excluded_count {
+                // Hash sets keep the per-key exclusion test O(1) instead of
+                // scanning the excluded list for every source key.
+                let mut excluded_names = std::collections::HashSet::new();
+                let mut excluded_symbols = std::collections::HashSet::new();
+                zun_gc::with_current_heap_mut(|heap| {
+                    for index in 0..heap.array_len(excluded).unwrap_or(0) {
                         if let Some(any) = heap.array_get(excluded, index) {
                             if let Some(symbol) = any.as_symbol() {
                                 excluded_symbols.insert(symbol);
@@ -359,6 +357,21 @@ impl<'a> Interp<'a> {
                             }
                         }
                     }
+                });
+                // §7.3.25: a proxy has no properties of its own to read off the
+                // heap; its traps answer.
+                let is_proxy = zun_gc::with_current_heap(|heap| {
+                    heap.proxy_target(source).is_some() || heap.proxy_is_revoked(source)
+                });
+                if is_proxy {
+                    return self.proxy_object_rest(source, &|key| match key {
+                        crate::property_ops::PropKey::Str(text) => excluded_names.contains(text),
+                        crate::property_ops::PropKey::Sym(symbol) => {
+                            excluded_symbols.contains(symbol)
+                        }
+                    });
+                }
+                let result = zun_gc::with_current_heap_mut(|heap| {
                     let result = heap.alloc_dynamic();
                     // An array's elements are own properties too.
                     for index in 0..heap.array_len(source).unwrap_or(0) {

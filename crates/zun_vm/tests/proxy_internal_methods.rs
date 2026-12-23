@@ -1395,3 +1395,56 @@ fn a_typed_proxy_call_passes_undefined_as_this() {
     );
     assert_eq!(out, ["undefined"]);
 }
+
+#[test]
+fn object_rest_over_a_proxy_copies_through_the_traps() {
+    let out = lines(
+        r#"const log: string[] = [];
+        const p: any = new Proxy({ a: 1, b: 2 } as any, {
+            ownKeys(t: any): any { log.push("ownKeys"); return Reflect.ownKeys(t); },
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                log.push("gopd:" + String(k));
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            },
+            get(t: any, k: any): any { log.push("get:" + String(k)); return t[k]; },
+        });
+        const { a, ...rest } = p;
+        console.log(a, Object.keys(rest).join("+"), log.join(","));"#,
+    );
+    assert_eq!(out, ["1 b get:a,ownKeys,gopd:b,get:b"]);
+}
+
+#[test]
+fn iterating_a_proxied_map_is_a_type_error() {
+    let out = attempting(
+        r#"const p: any = new Proxy(new Map<string, number>([["a", 1]]) as any, {});
+        attempt("iterate", () => { let n = 0; for (const e of p) n++; return n; });"#,
+    );
+    assert_eq!(out, ["iterate=throw:TypeError"]);
+}
+
+#[test]
+fn a_map_has_the_members_of_its_prototype_through_a_proxy() {
+    let out = lines(
+        r#"const p: any = new Proxy(new Map<string, number>() as any, {
+            has(t: any, k: any): boolean { return Reflect.has(t, k); },
+        });
+        console.log("get" in p, "size" in p, "nope" in p);"#,
+    );
+    assert_eq!(out, ["true true false"]);
+}
+
+#[test]
+fn array_destructuring_a_proxy_asserted_as_an_array_uses_its_iterator() {
+    let out = lines(
+        r#"const p: any = new Proxy({} as any, {
+            get(t: any, k: any): any {
+                if (k === Symbol.iterator) return function* () { yield "p"; yield "q"; };
+                return undefined;
+            },
+        });
+        const [x, y] = p as any[];
+        console.log(x, y);"#,
+    );
+    assert_eq!(out, ["p q"]);
+}
