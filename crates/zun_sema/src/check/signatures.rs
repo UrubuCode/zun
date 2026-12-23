@@ -83,12 +83,9 @@ impl Checker<'_> {
                 self.receiver_funcs.insert(self.signatures.len() as u32);
                 self.this_marked.insert(self.signatures.len() as u32);
             }
-            params.extend(f.params.iter().map(|p| match &p.ty {
-                // An unannotated parameter is untyped (`any`), as in JS/TS
-                // without `--noImplicitAny`; types are erased anyway.
-                Some(t) => self.resolve_annotation(t),
-                None => Ty::Any,
-            }));
+            // An unannotated parameter is untyped (`any`), as in JS/TS without
+            // `--noImplicitAny`; types are erased anyway.
+            params.extend(f.params.iter().map(|p| self.parameter_type(p)));
             let return_ty = match &f.return_type {
                 Some(t) => self.resolve_annotation(t),
                 // An unannotated return type is `any` when the body returns a
@@ -234,11 +231,7 @@ impl Checker<'_> {
                     vec![receiver_ty]
                 };
                 for p in &m.params {
-                    params.push(match &p.ty {
-                        Some(t) => self.resolve_annotation(t),
-                        // An untyped parameter is dynamic (`any`), matching JS.
-                        None => Ty::Any,
-                    });
+                    params.push(self.parameter_type(p));
                 }
                 let fluent = m.return_type.is_none()
                     && m.accessor.is_none()
@@ -376,11 +369,7 @@ impl Checker<'_> {
                     Vec::new()
                 };
                 for p in &sm.function.params {
-                    params.push(match &p.ty {
-                        Some(t) => self.resolve_annotation(t),
-                        // An untyped parameter is dynamic (`any`), matching JS.
-                        None => Ty::Any,
-                    });
+                    params.push(self.parameter_type(p));
                 }
                 let return_ty = match &sm.function.return_type {
                     Some(t) => self.resolve_annotation(t),
@@ -466,6 +455,28 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// The slot type of a declared parameter.
+    ///
+    /// An array slot reads an absent value back as `null`, once a closure
+    /// captures it for one, so `xs?: T[]` without an initializer is widened as
+    /// an optional field is: §10.2.11 leaves an omitted parameter `undefined`.
+    fn parameter_type(&mut self, param: &ast::Param) -> Ty {
+        let Some(annotation) = &param.ty else {
+            return Ty::Any;
+        };
+        let ty = self.resolve_annotation(annotation);
+        // The default of a bare `?` sits on an empty span, which no written
+        // initializer has.
+        let optional = param
+            .default_value
+            .as_ref()
+            .is_some_and(|value| value.span().start == value.span().end);
+        if optional && ty == Ty::Array {
+            return Self::widen_for_absent(ty);
+        }
+        ty
     }
 
     /// Recognize a computed class-member key that is a well-known Symbol

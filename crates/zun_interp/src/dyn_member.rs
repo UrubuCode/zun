@@ -227,6 +227,25 @@ impl Interp<'_> {
                 None => return Err(RunError::Native(format!("TypeError: {message}"))),
             }
         }
+        // `instance.constructor` of a typed instance is a record standing for
+        // the class, so a static read off it is a read off the class (§10.1.8
+        // [[Get]] on the constructor). The record's own keys (`name`) stay.
+        if let Value::Object(record) = &concrete {
+            match self.constructor_record_static(*record, &name) {
+                Ok(Some(value)) => {
+                    push(stack, value);
+                    return Ok(ArmFlow::Continue);
+                }
+                Ok(None) => {}
+                Err(RunError::Thrown(exception)) => {
+                    if self.route_exception(body, stack, pc, next - size, &exception) {
+                        return Ok(ArmFlow::Continue);
+                    }
+                    return Err(RunError::Thrown(exception));
+                }
+                Err(error) => return Err(error),
+            }
+        }
         // A Proxy reached through `any`: reads go through its `get` trap.
         if let Value::Object(obj) = &concrete {
             if zun_gc::with_current_heap(|heap| heap.proxy_target(*obj).is_some()) {
@@ -2694,6 +2713,26 @@ impl Interp<'_> {
                 Value::Function(_)
             )
         })
+    }
+
+    /// The static `name` of the user class a constructor record stands for, or
+    /// `None` when `record` is no such record or keeps `name` itself.
+    pub(crate) fn constructor_record_static(
+        &mut self,
+        record: zun_gc::Obj,
+        name: &str,
+    ) -> Result<Option<Value>, RunError> {
+        if matches!(name, "prototype" | "length") {
+            return Ok(None);
+        }
+        let token = zun_gc::with_current_heap(|heap| {
+            heap.dynamic_class_token(record)
+                .filter(|_| !heap.dynamic_has(record, name))
+        });
+        match token.and_then(|token| self.user_class_rid(token)) {
+            Some(rid) => self.class_static_read(rid, name),
+            None => Ok(None),
+        }
     }
 
     /// The member `name` a function value inherits from `Function.prototype`:

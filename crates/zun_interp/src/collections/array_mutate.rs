@@ -491,16 +491,23 @@ impl<'a> Interp<'a> {
             "arrayToSorted" | "arrayToSortedBy" => {
                 // ES2023 `toSorted(cmp?)`: a sorted COPY; the receiver is
                 // untouched. Clone into a fresh array, then run the same
-                // insertion sort `sort` uses (comparator re-enters the interp).
+                // merge sort `sort` uses (comparator re-enters the interp).
                 let source =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let comparator = if name == "arrayToSortedBy" {
-                    match args.get(1).ok_or(RunError::BadToken)? {
-                        Value::Function(handle) => Some(*handle),
-                        _ => return Err(RunError::BadToken),
+                // The dynamic path calls `arrayToSorted` with whatever was
+                // passed, so the comparator is read under either name.
+                // §23.1.3.34 step 1: it is a function or `undefined`.
+                let comparator = match args.get(1) {
+                    None | Some(Value::Void) => None,
+                    Some(Value::Any(a)) if a.tag() == zun_core::AnyTag::Void => None,
+                    Some(Value::Function(handle)) => Some(*handle),
+                    Some(_) => {
+                        let message = "The comparison function must be either a function or undefined";
+                        return match self.new_error_object("TypeError", message) {
+                            Some(object) => Err(RunError::Thrown(Value::Object(object))),
+                            None => Err(RunError::Native(format!("TypeError: {message}"))),
+                        };
                     }
-                } else {
-                    None
                 };
                 let length = zun_gc::with_current_heap(|heap| heap.array_len(source))
                     .ok_or(RunError::BadToken)?;

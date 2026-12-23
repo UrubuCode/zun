@@ -950,6 +950,9 @@ impl<'a> Interp<'a> {
         if zun_gc::with_current_heap(|heap| heap.proxy_target(object).is_some()) {
             return self.proxy_dynamic_get(object, name);
         }
+        if let Some(found) = self.constructor_record_static(object, name)? {
+            return Ok(found);
+        }
         if name == "constructor" {
             if let Some(found) = self.native_chain_constructor(object) {
                 return Ok(Value::Any(found));

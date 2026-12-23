@@ -148,7 +148,7 @@ impl<'a> Interp<'a> {
                 .unwrap_or(Value::Void)),
             // `forInHas` is for-in liveness; `chainHas` is the same walk as
             // `[[HasProperty]]` (`in`, ToPropertyDescriptor). They differ only
-            // at a proxy.
+            // at a proxy, where for-in also filters by enumerability.
             "forInHas" | "chainHas" => {
                 // Is `key` still a property of `object` (own or inherited)?
                 // Unknown receivers answer `true` (never skip).
@@ -165,10 +165,27 @@ impl<'a> Interp<'a> {
                 for _ in 0..256 {
                     // A proxy decides for itself and for what it inherits.
                     if zun_gc::with_current_heap(|heap| heap.proxy_target(current).is_some()) {
-                        // for-in took the proxy's keys from `[[OwnPropertyKeys]]`
-                        // and calls no `has` trap to revisit them.
+                        // §14.7.5.9: for-in calls no `has` trap. It asks
+                        // `[[GetOwnProperty]]`, and `[[GetPrototypeOf]]` when
+                        // the proxy does not own the key.
                         if name == "forInHas" {
-                            return Ok(Value::Bool(true));
+                            zun_gc::root!(proxy = current);
+                            let property = crate::property_ops::PropKey::Str(key.clone());
+                            if let Some(found) =
+                                self.proxy_get_own_property(proxy.get(), &property)?
+                            {
+                                let shape = crate::property_ops::Desc::parse(found).shape();
+                                return Ok(Value::Bool(shape.enumerable));
+                            }
+                            let parent = self.proxy_get_prototype_of(proxy.get())?;
+                            match object(&parent) {
+                                Some(next) => {
+                                    current = next;
+                                    present = false;
+                                    continue;
+                                }
+                                None => return Ok(Value::Bool(false)),
+                            }
                         }
                         return self.call_managed_collection(
                             "reflectHas",

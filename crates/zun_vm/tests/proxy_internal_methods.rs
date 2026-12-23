@@ -1448,3 +1448,86 @@ fn array_destructuring_a_proxy_asserted_as_an_array_uses_its_iterator() {
     );
     assert_eq!(out, ["p q"]);
 }
+
+#[test]
+fn for_in_over_a_proxy_lists_every_level_before_describing_a_key() {
+    let out = lines(
+        r#"const log: string[] = [];
+        function level(target: any, tag: string): any {
+            return new Proxy(target, {
+                ownKeys(t: any): any { log.push("ownKeys" + tag); return Reflect.ownKeys(t); },
+                getPrototypeOf(t: any): any { log.push("proto" + tag); return Reflect.getPrototypeOf(t); },
+                getOwnPropertyDescriptor(t: any, k: any): any {
+                    log.push("gopd" + tag + ":" + String(k));
+                    return Reflect.getOwnPropertyDescriptor(t, k);
+                },
+            });
+        }
+        const childTarget: any = { shared: "C", own: 1 };
+        Object.setPrototypeOf(childTarget, level({ shared: "P", above: 2 }, "P"));
+        const child: any = level(childTarget, "C");
+        log.length = 0;
+        const names: string[] = [];
+        for (const k in child) names.push(k);
+        console.log(names.join("|"));
+        console.log(log.join(","));"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "shared|own|above",
+            "ownKeysC,protoC,ownKeysP,protoP,gopdC:shared,gopdC:own,gopdC:above,protoC,gopdP:above"
+        ]
+    );
+}
+
+#[test]
+fn for_in_over_a_proxy_skips_hidden_symbol_and_deleted_keys() {
+    let out = lines(
+        r#"function names(o: any): string {
+            const found: string[] = [];
+            for (const k in o) found.push(k);
+            return found.join("|");
+        }
+        const hidden: any = new Proxy({ a: 1, b: 2, [Symbol("s")]: 3 } as any, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                const d: any = Reflect.getOwnPropertyDescriptor(t, k);
+                if (k === "a" && d) d.enumerable = false;
+                return d;
+            },
+        });
+        console.log(names(hidden));
+        const invented: any = new Proxy({} as any, {
+            ownKeys(): any { return ["10", "b", "2", "a"]; },
+            getOwnPropertyDescriptor(): any {
+                return { value: 1, enumerable: true, configurable: true, writable: true };
+            },
+        });
+        console.log(names(invented));
+        const mutating: any = new Proxy({ a: 1, b: 2, c: 3 } as any, {});
+        const visited: string[] = [];
+        for (const k in mutating) {
+            visited.push(k);
+            Reflect.deleteProperty(mutating, "c");
+        }
+        console.log(visited.join("|"));"#,
+    );
+    assert_eq!(out, ["b", "10|b|2|a", "a|b"]);
+}
+
+#[test]
+fn an_omitted_optional_array_parameter_stays_undefined_in_a_closure() {
+    let out = lines(
+        r#"function probe(keys?: any[]): () => string {
+            return () => String(keys === undefined);
+        }
+        console.log(probe()(), probe([1])());"#,
+    );
+    assert_eq!(out, ["true false"]);
+}
+
+#[test]
+fn json_reads_a_proxied_string_wrapper_by_code_unit() {
+    let out = lines(r#"console.log(JSON.stringify(new Proxy(new String("hi") as any, {})));"#);
+    assert_eq!(out, [r#"{"0":"h","1":"i"}"#]);
+}

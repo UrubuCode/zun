@@ -70,46 +70,44 @@ impl<'a> Interp<'a> {
                         return Ok(Value::Object(array));
                     }
                 };
-                let is_dynamic = zun_gc::with_current_heap(|heap| {
-                    heap.is_dynamic_object(obj)
-                        && heap.array_len(obj).is_none()
-                        && !heap.is_instance_bag(obj)
-                });
+                // A proxy walks the chain like a dynamic object, through its
+                // internal methods.
+                let walks_chain = Self::is_proxy(obj)
+                    || zun_gc::with_current_heap(|heap| {
+                        heap.is_dynamic_object(obj)
+                            && heap.array_len(obj).is_none()
+                            && !heap.is_instance_bag(obj)
+                    });
                 let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let mut keys: Vec<String> = Vec::new();
-                if is_dynamic {
+                if walks_chain {
                     // A typed array's element indices precede the expandos.
                     for index in 0..crate::typed_arrays::element_len(obj).unwrap_or(0) {
                         seen.insert(index.to_string());
                         keys.push(index.to_string());
                     }
                     let mut current = obj;
-                    for hop in 0..256 {
-                        // A proxy on the chain answers through its internal
-                        // methods (§14.7.5.9): `[[OwnPropertyKeys]]`,
-                        // `[[GetPrototypeOf]]`, then `[[GetOwnProperty]]` per
-                        // key, in that order.
-                        if hop > 0 && Self::is_proxy(current) {
+                    // The bound also ends a chain that a `getPrototypeOf` trap
+                    // closes on itself.
+                    for _ in 0..256 {
+                        // A proxy answers through its internal methods
+                        // (§14.7.5.9): `[[OwnPropertyKeys]]`, then
+                        // `[[GetPrototypeOf]]`. Every string key is a candidate:
+                        // `forInHas` asks `[[GetOwnProperty]]` when the loop
+                        // reaches it, so existence and enumerability are those
+                        // of that moment.
+                        if Self::is_proxy(current) {
                             zun_gc::root!(proxy = current);
                             let own = self.proxy_own_property_keys(proxy.get())?;
                             let parent = self.proxy_get_prototype_of(proxy.get())?;
                             let parent = object(&parent);
                             zun_gc::root!(parent = parent);
                             for key in own {
-                                let crate::property_ops::PropKey::Str(name) = &key else {
+                                let crate::property_ops::PropKey::Str(name) = key else {
                                     continue;
                                 };
-                                if seen.contains(name) {
-                                    continue;
-                                }
-                                let Some(found) =
-                                    self.proxy_get_own_property(proxy.get(), &key)?
-                                else {
-                                    continue;
-                                };
-                                seen.insert(name.clone());
-                                if crate::property_ops::Desc::parse(found).shape().enumerable {
-                                    keys.push(name.clone());
+                                if seen.insert(name.clone()) {
+                                    keys.push(name);
                                 }
                             }
                             match parent.get() {

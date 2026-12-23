@@ -166,15 +166,31 @@ fn restores_literals(source: &str, classes: &[ast::Class], class: &ast::Class) -
         return false;
     }
     let mut current = class;
+    // Which collection adders the classes walked so far override.
+    let (mut overrides_set, mut overrides_add) = (false, false);
     for _ in 0..classes.len() {
+        overrides_set |= current
+            .methods
+            .iter()
+            .any(|m| !m.is_static && name_is(source, &m.name, "set"));
+        overrides_add |= current
+            .methods
+            .iter()
+            .any(|m| !m.is_static && name_is(source, &m.name, "add"));
         let Some(base) = current.base.as_ref() else { break };
         let base_name = source.get(base.span.start as usize..base.span.end as usize);
         let Some(parent) = classes.iter().find(|c| {
             source.get(c.name.span.start as usize..c.name.span.end as usize) == base_name
         }) else {
-            break;
+            // §24.1.1.2 AddEntriesFromIterable: the `Map` and `Set`
+            // constructors do call the adder of the new object.
+            return match base_name.and_then(collection_wrapper) {
+                Some((_, "set")) => overrides_set,
+                Some(_) => overrides_add,
+                None => false,
+            };
         };
-        // A built-in constructor never calls into a program class.
+        // Any other built-in constructor never calls into a program class.
         let prelude_start = source.rfind(super::PRELUDE_MARK).unwrap_or(usize::MAX);
         if parent.span.start as usize >= prelude_start || name_is(source, &parent.name, "Error") {
             break;
@@ -231,6 +247,91 @@ fn read_before_defined(source: &str, class: &ast::Class) -> Vec<Span> {
         .collect()
 }
 
+/// The prelude class standing behind `extends Map` and its kin, and the method
+/// its constructor calls on the new object (§24.1.1.1, §24.2.1.1).
+fn collection_wrapper(base: &str) -> Option<(&'static str, &'static str)> {
+    match base {
+        "Map" => Some(("__BuiltinMap", "set")),
+        "Set" => Some(("__BuiltinSet", "add")),
+        "WeakMap" => Some(("__BuiltinWeakMap", "set")),
+        "WeakSet" => Some(("__BuiltinWeakSet", "add")),
+        _ => None,
+    }
+}
+
+fn class_named<'a>(source: &str, classes: &'a [ast::Class], name: &str) -> Option<&'a ast::Class> {
+    classes.iter().find(|c| name_is(source, &c.name, name))
+}
+
+/// The literal-default fields of `class` that a base constructor reads off
+/// `this`. §10.2.2 / §15.7.14: a derived class defines its fields only once
+/// `super()` returns, so that read is `undefined`, which neither a default
+/// stored at allocation nor a typed slot can answer. A name some ancestor also
+/// declares is left alone: the base reads its own field there.
+fn read_by_base_constructor(
+    source: &str,
+    classes: &[ast::Class],
+    class: &ast::Class,
+) -> Vec<Span> {
+    let is_identifier = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let text_of = |span: Span| source.get(span.start as usize..span.end as usize);
+    let mut ancestors: Vec<&ast::Class> = Vec::new();
+    let mut current = class;
+    // Only classes of the program: a built-in constructor knows no field of theirs.
+    let prelude_start = source.rfind(super::PRELUDE_MARK).unwrap_or(usize::MAX);
+    // Bounded: a cyclic `extends` chain is diagnosed elsewhere.
+    for _ in 0..classes.len() {
+        let parent = current
+            .base
+            .as_ref()
+            .and_then(|base| text_of(base.span))
+            .and_then(|name| class_named(source, classes, name));
+        let Some(parent) = parent else { break };
+        if parent.span.start as usize >= prelude_start || name_is(source, &parent.name, "Error") {
+            break;
+        }
+        ancestors.push(parent);
+        current = parent;
+    }
+    let reads = |name: &str| {
+        ancestors
+            .iter()
+            .flat_map(|parent| &parent.methods)
+            .filter(|m| !m.is_static && name_is(source, &m.name, "constructor"))
+            .filter_map(|m| text_of(m.span))
+            .any(|text| {
+                ["this.", "this as any)."].iter().any(|receiver| {
+                    text.match_indices(receiver).any(|(at, _)| {
+                        text[at + receiver.len()..].strip_prefix(name).is_some_and(|rest| {
+                            let after = rest.trim_start();
+                            !rest.starts_with(is_identifier)
+                                // A plain store is not a read.
+                                && !(after.starts_with('=') && !after.starts_with("=="))
+                        })
+                    })
+                })
+            })
+    };
+    class
+        .fields
+        .iter()
+        .filter(|field| {
+            !field.is_static
+                && !field.is_private
+                && field.decorators.is_empty()
+                && field.initializer.as_deref().is_some_and(is_literal_default)
+                && text_of(field.name.span).is_some_and(|name| {
+                    !ancestors
+                        .iter()
+                        .flat_map(|parent| &parent.fields)
+                        .any(|f| !f.is_static && name_is(source, &f.name, name))
+                        && reads(name)
+                })
+        })
+        .map(|field| field.name.span)
+        .collect()
+}
+
 /// Parameters of the nearest constructor up `class`'s base chain (empty when
 /// no ancestor declares one). `None` when the chain cannot be resolved
 /// statically or the constructor takes a rest parameter, which `super(...)`
@@ -244,8 +345,8 @@ fn inherited_ctor_params(
     for _ in 0..classes.len() + 1 {
         let base = current.base.as_ref()?;
         let base_name = source.get(base.span.start as usize..base.span.end as usize)?;
-        let parent = classes.iter().find(|c| {
-            source.get(c.name.span.start as usize..c.name.span.end as usize) == Some(base_name)
+        let parent = class_named(source, classes, base_name).or_else(|| {
+            class_named(source, classes, collection_wrapper(base_name)?.0)
         })?;
         if let Some(ctor) = parent
             .methods
@@ -287,6 +388,8 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
                 .iter()
                 .any(|f| moves_to_constructor(source, of_prelude(class), f))
                 || (!of_prelude(class)
+                    && !read_by_base_constructor(source, &program.classes, class).is_empty())
+                || (!of_prelude(class)
                     && class.fields.iter().any(is_restorable)
                     && restores_literals(source, &program.classes, class)))
     };
@@ -308,7 +411,9 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
         let early = if of_prelude {
             Vec::new()
         } else {
-            read_before_defined(source, class)
+            let mut early = read_before_defined(source, class);
+            early.extend(read_by_base_constructor(source, &program.classes, class));
+            early
         };
         for field in &mut class.fields {
             let read_early = early.contains(&field.name.span);

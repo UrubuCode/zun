@@ -180,6 +180,14 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // §15.7.14: with `extends null` the constructor's [[Prototype]] is
+        // %Function.prototype%, so the implicit `super(...)` of a class with no
+        // constructor of its own throws a TypeError (§13.3.7.1 step 5).
+        for (i, c) in program.classes.iter().enumerate() {
+            if c.null_heritage {
+                self.classes[i].unconstructible_base = Some("Super constructor null");
+            }
+        }
         // A class whose chain ends at a native carrier root (`__BuiltinArray`,
         // `__BuiltinArrayBuffer`, a typed array root) is native-backed.
         for (i, c) in program.classes.iter().enumerate() {

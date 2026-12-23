@@ -339,6 +339,12 @@ impl Interp<'_> {
                         .and_then(|any| Value::unbox_any(any, heap))
                 }));
             }
+            // A `String` wrapper's code units are its own properties
+            // (§10.4.3); only a proxy over one brings it this far.
+            if let Some(text) = self.string_wrapper_text(obj) {
+                let unit = zun_core::wtf16::encode(&text).nth(index);
+                return Ok(unit.map(|unit| Value::Str(zun_core::wtf16::from_units(&[unit]).into())));
+            }
         }
         // A typed instance carrying an expando bag reads its declared fields from
         // the fixed layout; only a key held by the bag takes the dynamic route.

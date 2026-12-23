@@ -512,3 +512,69 @@ fn reflect_construct_takes_the_prototype_of_the_new_target() {
         &["7 false true", "10 Other true", "8 true true"],
     );
 }
+
+#[test]
+fn a_dynamic_to_sorted_uses_its_comparator() {
+    agrees(
+        "toSorted through any",
+        r#"class MyArr extends Array {}
+           const a: any = new MyArr();
+           a.push(1, 3, 2);
+           const s: any = a.toSorted((x: number, y: number) => y - x);
+           console.log(s.join(","), a.join(","), s.constructor.name);
+           try { a.toSorted(1); } catch (e: any) { console.log(e.constructor.name); }"#,
+        &["3,2,1 1,3,2 Array", "TypeError"],
+    );
+}
+
+#[test]
+fn a_map_subclass_field_is_defined_after_the_constructor_adds_entries() {
+    agrees(
+        "Map subclass fields",
+        r#"const calls: string[] = [];
+           class Counting extends Map<string, number> {
+             writes: number = 0;
+             set(key: string, value: number): this {
+               this.writes = (this.writes || 0) + 1;
+               calls.push(key);
+               return super.set(key, value);
+             }
+           }
+           const m = new Counting([["a", 1], ["b", 2]]);
+           m.set("c", 3);
+           console.log(m.size, m.writes, calls.join("|"));"#,
+        &["3 1 a|b|c"],
+    );
+}
+
+#[test]
+fn the_implicit_constructor_of_an_extends_null_class_throws() {
+    agrees(
+        "extends null",
+        r#"class NullProto extends null {}
+           try { new (NullProto as any)(); console.log("no-throw"); }
+           catch (e: any) { console.log(e instanceof TypeError); }"#,
+        &["true"],
+    );
+}
+
+#[test]
+fn a_base_constructor_sees_no_derived_field_but_the_derived_static() {
+    agrees(
+        "base reads derived",
+        r#"const seen: string[] = [];
+           class Base {
+             constructor() {
+               seen.push(String((this as any).later));
+               seen.push(String((this.constructor as any).ready));
+             }
+           }
+           class Derived extends Base {
+             later: string = "installed";
+             static ready: string = "static-ready";
+           }
+           const d = new Derived();
+           console.log(seen.join("|"), d.later);"#,
+        &["undefined|static-ready installed"],
+    );
+}
