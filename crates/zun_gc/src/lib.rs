@@ -1682,6 +1682,8 @@ impl Heap {
                     target,
                     handler,
                     revoked: proxy.revoked,
+                    callable: proxy.callable,
+                    constructor: proxy.constructor,
                 },
             );
         }

@@ -73,21 +73,53 @@ fn number_of(value: &Value) -> Option<f64> {
 }
 
 /// A parsed property descriptor object.
-struct Desc {
-    value: Option<zun_core::Any>,
+///
+/// [`Desc::parse`] is ToPropertyDescriptor (§6.2.6.5) for a descriptor object
+/// whose fields are already plain data; run
+/// [`Interp::normalize_descriptor`] first for one that may serve its fields
+/// through getters or a prototype, as a proxy trap's result does.
+pub(crate) struct Desc {
+    pub(crate) value: Option<zun_core::Any>,
     /// A function-valued `value` (kept in the function slot, not as an `Any`).
-    value_fn: Option<zun_core::FunctionHandle>,
-    writable: Option<bool>,
-    enumerable: Option<bool>,
-    configurable: Option<bool>,
-    has_get: bool,
-    get: Option<zun_core::FunctionHandle>,
-    has_set: bool,
-    set: Option<zun_core::FunctionHandle>,
+    pub(crate) value_fn: Option<zun_core::FunctionHandle>,
+    pub(crate) writable: Option<bool>,
+    pub(crate) enumerable: Option<bool>,
+    pub(crate) configurable: Option<bool>,
+    pub(crate) has_get: bool,
+    pub(crate) get: Option<zun_core::FunctionHandle>,
+    pub(crate) has_set: bool,
+    pub(crate) set: Option<zun_core::FunctionHandle>,
 }
 
 impl Desc {
-    fn parse(desc: zun_gc::Obj) -> Desc {
+    /// The shape the proxy invariants of §10.5 are stated over.
+    pub(crate) fn shape(&self) -> crate::collections::proxy::invariants::DescShape {
+        crate::collections::proxy::invariants::DescShape {
+            has_value: self.value.is_some() || self.value_fn.is_some(),
+            has_writable: self.writable.is_some(),
+            has_get: self.has_get,
+            has_set: self.has_set,
+            has_enumerable: self.enumerable.is_some(),
+            has_configurable: self.configurable.is_some(),
+            writable: self.writable.unwrap_or(false),
+            enumerable: self.enumerable.unwrap_or(false),
+            configurable: self.configurable.unwrap_or(false),
+        }
+    }
+
+    /// `[[Value]]` as an interpreter value: `undefined` when the descriptor
+    /// carries none.
+    pub(crate) fn value_as(&self) -> Value {
+        if let Some(handle) = self.value_fn {
+            return Value::Function(handle);
+        }
+        match self.value {
+            Some(any) => Value::Any(any),
+            None => Value::Void,
+        }
+    }
+
+    pub(crate) fn parse(desc: zun_gc::Obj) -> Desc {
         zun_gc::with_current_heap_mut(|heap| {
             // A function-valued `value` lives in the descriptor's function slot.
             let mut value = heap.dynamic_get(desc, "value");
@@ -122,10 +154,10 @@ impl Desc {
             }
         })
     }
-    fn is_accessor(&self) -> bool {
+    pub(crate) fn is_accessor(&self) -> bool {
         self.has_get || self.has_set
     }
-    fn is_data(&self) -> bool {
+    pub(crate) fn is_data(&self) -> bool {
         self.value.is_some() || self.value_fn.is_some() || self.writable.is_some()
     }
 }
@@ -3068,18 +3100,14 @@ impl Interp<'_> {
         let Some(key) = args.get(1).and_then(prop_key) else {
             return Ok(Value::Bool(false));
         };
-        // A proxy's `set` trap takes the write and reports whether it
-        // succeeded. A symbol key reaches the trap as the symbol itself, which
-        // the string-keyed proxy route cannot express, so a symbol-keyed write
-        // through a proxy used to land on the proxy object instead.
-        if let (Some(proxy), PropKey::Sym(symbol)) = (args.first().and_then(object), &key) {
-            let value = unbox_arg(args.get(2).ok_or(RunError::BadToken)?)?;
-            if let Some(result) =
-                self.proxy_symbol_trap(proxy, *symbol, "set", Some(value))?
-            {
-                return Ok(Value::Bool(zun_gc::with_current_heap(|heap| {
-                    crate::collections::is_truthy(&result, heap)
-                })));
+        // A proxy answers through `[[Set]]` (§10.5.9), for a string key as
+        // much as for a symbol one: the string case used to skip the trap
+        // entirely and report `true` without writing anything.
+        if let Some(proxy) = args.first().and_then(object) {
+            if Interp::is_proxy(proxy) {
+                let value = args.get(2).ok_or(RunError::BadToken)?.clone();
+                let ok = self.proxy_set(proxy, &key, value, Value::Object(proxy))?;
+                return Ok(Value::Bool(ok));
             }
         }
         let value_arg = args.get(2).ok_or(RunError::BadToken)?;
@@ -3396,9 +3424,17 @@ impl Interp<'_> {
         };
         let receiver_arg = args.get(2).ok_or(RunError::BadToken)?;
         let receiver = unbox_arg(receiver_arg).unwrap_or_else(|_| receiver_arg.clone());
-        let is_proxy = zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some());
         let key = args.get(1).and_then(prop_key);
-        if is_proxy || object(&receiver) == Some(target) {
+        // A proxy answers through `[[Get]]` (§10.5.8), which keeps the
+        // receiver: the trap's third argument used to be dropped, and a
+        // symbol key never reached the trap at all.
+        if Interp::is_proxy(target) {
+            let Some(key) = key else {
+                return Ok(Value::Void);
+            };
+            return self.proxy_get(target, &key, receiver);
+        }
+        if object(&receiver) == Some(target) {
             return match key {
                 Some(PropKey::Str(name)) => self.dynamic_member_get(target, &name),
                 _ => Ok(Value::Void),
@@ -3437,6 +3473,15 @@ impl Interp<'_> {
             return Ok(Value::Bool(false));
         };
         let receiver = unbox_arg(receiver_arg).unwrap_or_else(|_| receiver_arg.clone());
+        // A proxy answers through `[[Set]]` (§10.5.9) with the receiver the
+        // caller supplied; `reflect_set` would substitute the proxy itself.
+        if Interp::is_proxy(target) {
+            let Some(key) = args.get(1).and_then(prop_key) else {
+                return Ok(Value::Bool(false));
+            };
+            let value = args.get(2).ok_or(RunError::BadToken)?.clone();
+            return Ok(Value::Bool(self.proxy_set(target, &key, value, receiver)?));
+        }
         if object(&receiver) == Some(target) {
             return self.reflect_set(&args[..3]);
         }

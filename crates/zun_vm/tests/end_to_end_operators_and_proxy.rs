@@ -146,6 +146,9 @@ fn proxy_get_own_property_descriptor_trap_fires() {
         function descTrap(target: any, key: string): any {
             let d = dynamic_new();
             dynamic_set(d, "value", box_any(42.0));
+            // §10.5.5: a descriptor that reports `configurable: false` for a
+            // key the target does not own is a TypeError.
+            dynamic_set(d, "configurable", box_any(true));
             return box_any(d);
         }
         function main() {
@@ -203,12 +206,18 @@ fn proxy_define_property_trap_fires() {
 fn proxy_get_prototype_of_trap_fires() {
     let out = run_source(
         r#"import { dynamicSetFunction } from "zun:core";
-        function protoTrap(target: any): any { return box_any(123.0); }
+        // §10.5.1: the trap has to answer with an object or null.
+        function protoTrap(target: any): any {
+            let proto = dynamic_new();
+            dynamic_set(proto, "tag", box_any(123.0));
+            return box_any(proto);
+        }
         function main() {
             let handler = dynamic_new();
             dynamicSetFunction(handler, "getPrototypeOf", protoTrap);
             let proxy = new Proxy(dynamic_new(), handler);
-            print((Object.getPrototypeOf(proxy)) as number);
+            let read: any = Object.getPrototypeOf(proxy);
+            print((read.tag) as number);
         }"#,
     );
     assert_eq!(out, ["123"]);
@@ -216,13 +225,17 @@ fn proxy_get_prototype_of_trap_fires() {
 
 #[test]
 fn proxy_is_extensible_trap_fires() {
+    // §10.5.3: the trap's answer must match the target's, so the target has
+    // its extensions prevented first.
     let out = run_source(
         r#"import { dynamicSetFunction } from "zun:core";
         function extTrap(target: any): boolean { return false; }
         function main() {
             let handler = dynamic_new();
+            let target = dynamic_new();
+            Object.preventExtensions(target);
             dynamicSetFunction(handler, "isExtensible", extTrap);
-            let proxy = new Proxy(dynamic_new(), handler);
+            let proxy = new Proxy(target, handler);
             print(Object.isExtensible(proxy));
         }"#,
     );
@@ -233,8 +246,11 @@ fn proxy_is_extensible_trap_fires() {
 fn proxy_prevent_extensions_trap_fires() {
     let out = run_source(
         r#"import { global, dynamicSetFunction } from "zun:core";
+        // §10.5.4: a truish answer requires the target to be non-extensible
+        // afterwards, so the trap has to do the work.
         function prevTrap(target: any): boolean {
             global.set("prevented", box_any(true), false);
+            Object.preventExtensions(target);
             return true;
         }
         function main() {

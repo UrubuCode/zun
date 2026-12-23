@@ -109,21 +109,20 @@ impl<'a> Interp<'a> {
                 Ok(Value::Bool(false))
             }
             "reflectHas" => {
-                // A proxy answers through its `has` trap, which is what
-                // `key in proxy` consults. The chain walk below reads the
-                // proxy object itself, which has no properties of its own.
-                let symbol_key = matches!(
-                    args.get(1).and_then(crate::property_ops::prop_key),
-                    Some(crate::property_ops::PropKey::Sym(_))
-                );
-                if let Some(target) = args.first().and_then(object).filter(|_| !symbol_key) {
-                    if zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some()) {
-                        let key = match unbox_arg(args.get(1).unwrap_or(&Value::Void))? {
-                            Value::Str(text) => Value::Str(text),
-                            other => Value::Str(self.dyn_to_string(&other)?.into()),
+                // A proxy answers through `[[HasProperty]]` (§10.5.7), which
+                // is what `key in proxy` consults. The chain walk below reads
+                // the proxy object itself, which owns nothing.
+                if let Some(target) = args.first().and_then(object) {
+                    if Self::is_proxy(target) {
+                        let raw = args.get(1).unwrap_or(&Value::Void);
+                        let key = match crate::property_ops::prop_key(raw) {
+                            Some(key) => key,
+                            None => {
+                                let other = unbox_arg(raw)?;
+                                crate::property_ops::PropKey::Str(self.dyn_to_string(&other)?)
+                            }
                         };
-                        return self
-                            .call_managed_collection("proxyHas", &[Value::Object(target), key]);
+                        return Ok(Value::Bool(self.proxy_has_property(target, &key)?));
                     }
                 }
                 // `stack` is an own property of an error, which its class
@@ -144,12 +143,6 @@ impl<'a> Interp<'a> {
                     args.get(1).and_then(crate::property_ops::prop_key)
                 {
                     let mut cursor = object(args.first().ok_or(RunError::BadToken)?);
-                    // `Reflect.has(proxy, sym)` consults the `has` trap too.
-                    if let Some(proxy) = cursor {
-                        if let Some(answer) = self.proxy_symbol_key_op(proxy, symbol, false)? {
-                            return Ok(Value::Bool(answer));
-                        }
-                    }
                     let mut depth = 0;
                     while let Some(current) = cursor {
                         let found = zun_gc::with_current_heap(|heap| {
@@ -344,6 +337,20 @@ impl<'a> Interp<'a> {
                 Ok(Value::Bool(false))
             }
             "reflectDelete" => {
+                // A proxy answers through `[[Delete]]` (§10.5.10).
+                if let Some(target) = args.first().and_then(object) {
+                    if Self::is_proxy(target) {
+                        let raw = args.get(1).unwrap_or(&Value::Void);
+                        let key = match crate::property_ops::prop_key(raw) {
+                            Some(key) => key,
+                            None => {
+                                let other = unbox_arg(raw)?;
+                                crate::property_ops::PropKey::Str(self.dyn_to_string(&other)?)
+                            }
+                        };
+                        return Ok(Value::Bool(self.proxy_delete(target, &key)?));
+                    }
+                }
                 // A constant a constructor owns (`Number.EPSILON`) is
                 // non-configurable, so deleting it reports `false`. `Number`
                 // read as a value is the coercion helper, which stands for
@@ -364,11 +371,6 @@ impl<'a> Interp<'a> {
                     args.get(1).and_then(crate::property_ops::prop_key)
                 {
                     if let Some(target) = object(args.first().ok_or(RunError::BadToken)?) {
-                        // A proxy's `deleteProperty` trap decides, and receives
-                        // the symbol itself as the key.
-                        if let Some(answer) = self.proxy_symbol_key_op(target, symbol, true)? {
-                            return Ok(Value::Bool(answer));
-                        }
                         Self::note_symbol_replaced(target);
                         zun_gc::with_current_heap_mut(|heap| {
                             heap.dynamic_delete_symbol(target, symbol)
@@ -433,37 +435,12 @@ impl<'a> Interp<'a> {
                     },
                 };
                 let name = &name;
-                // A Proxy target: the `deleteProperty` trap decides (a `true` answer for
-                // a non-configurable target key breaks the invariant); without a trap
-                // the operation applies to the proxied target.
-                let mut object = object;
-                if let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(object)) {
-                    if let Some(callback) =
-                        zun_gc::with_current_heap(|heap| heap.proxy_trap(object, "deleteProperty"))
-                    {
-                        let result = self.invoke_proxy_trap(
-                            callback,
-                            object,
-                            vec![Value::Object(target), Value::Str(name.clone())],
-                        )?;
-                        let verdict =
-                            !matches!(result, Value::Bool(false) | Value::Void | Value::Null);
-                        if verdict
-                            && !zun_gc::with_current_heap(|heap| {
-                                heap.dynamic_can_delete(target, name)
-                            })
-                        {
-                            return match self.new_error_object(
-                                "TypeError",
-                                &format!("'deleteProperty' on proxy: trap returned truish for property '{name}' which is non-configurable in the proxy target"),
-                            ) {
-                                Some(error) => Err(RunError::Thrown(Value::Object(error))),
-                                None => Err(RunError::BadToken),
-                            };
-                        }
-                        return Ok(Value::Bool(verdict));
-                    }
-                    object = target;
+                // A Proxy answers through `[[Delete]]` (§10.5.10), invariants
+                // included.
+                let object = object;
+                if Self::is_proxy(object) {
+                    let key = crate::property_ops::PropKey::Str(name.to_string());
+                    return Ok(Value::Bool(self.proxy_delete(object, &key)?));
                 }
                 if name.as_ref() == "name" && self.error_delete_assigned_name(object) {
                     return Ok(Value::Bool(true));
@@ -692,6 +669,15 @@ impl<'a> Interp<'a> {
                 Ok(built)
             }
             "reflectConstruct" => {
+                // A proxy answers through `[[Construct]]` (§10.5.13); the
+                // class-token path below cannot see one, so
+                // `Reflect.construct(proxy, args)` reported "value is not a
+                // constructor".
+                if let Some(proxy) = args.first().and_then(object) {
+                    if Self::is_proxy(proxy) {
+                        return self.col_proxy("proxyConstruct", args);
+                    }
+                }
                 if let Ok(Value::Function(handle)) =
                     unbox_arg(args.first().ok_or(RunError::BadToken)?)
                 {

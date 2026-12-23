@@ -1,0 +1,889 @@
+//! §10.5 "Proxy Object Internal Methods and Internal Slots".
+//!
+//! For each of the thirteen internal methods: the trap-less forward, the trap
+//! taking over, and one case per "throw a TypeError" sentence of the post-trap
+//! invariant checks. Plus the trap lookup itself (§7.3.11 GetMethod), which is
+//! an ordinary property read on the handler and so sees a trap on its
+//! prototype, an accessor trap, and a handler that is itself a proxy.
+
+mod common;
+use common::*;
+
+/// Run `user` with the std prelude and return the printed lines.
+fn lines(user: &str) -> Vec<String> {
+    run_with_std(user)
+}
+
+/// `attempt(label, thunk)` prints `<label>=throw:<name>` for whatever the
+/// thunk throws, and `<label>=ok:<value>` when it does not throw.
+const ATTEMPT: &str = r#"function attempt(label: string, body: () => any): void {
+    try { console.log(label + "=ok:" + String(body())); }
+    catch (e: any) { console.log(label + "=throw:" + e.name); }
+}
+"#;
+
+/// Run `body` with [`ATTEMPT`] in scope.
+fn attempting(body: &str) -> Vec<String> {
+    let mut src = String::from(ATTEMPT);
+    src.push_str(body);
+    run_with_std(&src)
+}
+
+// ---------------------------------------------------------------------------
+// §7.3.11 GetMethod: how the trap itself is found on the handler
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_trap_inherited_from_the_handlers_prototype_is_used() {
+    // `Heap::proxy_trap` read the handler's own function slot, so a handler
+    // that inherited its traps behaved as if it had none.
+    let out = lines(
+        r#"const base: any = { get(t: any, k: any): any { return "proto:" + String(k); } };
+        const handler: any = Object.create(base);
+        const p: any = new Proxy({}, handler);
+        console.log(p.x);"#,
+    );
+    assert_eq!(out, ["proto:x"]);
+}
+
+#[test]
+fn an_accessor_trap_is_re_read_for_every_operation() {
+    // GetMethod is an ordinary `[[Get]]`, so a handler may serve its trap from
+    // a getter and hand out a different function each time.
+    let out = lines(
+        r#"const handler: any = {};
+        let calls = 0;
+        Object.defineProperty(handler, "get", {
+            get(): any {
+                calls = calls + 1;
+                const seen = calls;
+                return function (t: any, k: any): any { return "n" + String(seen); };
+            },
+            configurable: true,
+        });
+        const p: any = new Proxy({}, handler);
+        console.log(p.a);
+        console.log(p.b);
+        console.log(calls);"#,
+    );
+    assert_eq!(out, ["n1", "n2", "2"]);
+}
+
+#[test]
+fn a_handler_that_is_itself_a_proxy_serves_the_trap() {
+    let out = lines(
+        r#"const inner: any = { get(t: any, k: any): any { return "inner:" + String(k); } };
+        const handler: any = new Proxy({}, {
+            get(t: any, k: any): any { return inner.get; },
+        });
+        const p: any = new Proxy({}, handler);
+        console.log(p.z);"#,
+    );
+    assert_eq!(out, ["inner:z"]);
+}
+
+#[test]
+fn a_non_callable_trap_is_a_type_error() {
+    // The old lookup ignored a non-callable trap and forwarded to the target.
+    let out = attempting(
+        r#"const p: any = new Proxy({ x: 1 }, { get: 1 });
+        attempt("get", () => p.x);
+        const q: any = new Proxy({}, { has: "no" });
+        attempt("has", () => "x" in q);"#,
+    );
+    assert_eq!(out, ["get=throw:TypeError", "has=throw:TypeError"]);
+}
+
+#[test]
+fn a_trap_set_to_undefined_or_null_forwards_to_the_target() {
+    let out = lines(
+        r#"const p: any = new Proxy({ x: 7 }, { get: undefined, has: null });
+        console.log(p.x);
+        console.log("x" in p);"#,
+    );
+    assert_eq!(out, ["7", "true"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.1 [[GetPrototypeOf]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn get_prototype_of_forwards_and_traps() {
+    let out = lines(
+        r#"const proto: any = { tag: "P" };
+        const target: any = Object.create(proto);
+        const forward: any = new Proxy(target, {});
+        console.log(Object.getPrototypeOf(forward) === proto);
+        const other: any = { tag: "O" };
+        const p: any = new Proxy({}, { getPrototypeOf(t: any): any { return other; } });
+        console.log(Object.getPrototypeOf(p) === other);
+        const n: any = new Proxy({}, { getPrototypeOf(t: any): any { return null; } });
+        console.log(Object.getPrototypeOf(n) === null);"#,
+    );
+    assert_eq!(out, ["true", "true", "true"]);
+}
+
+#[test]
+fn get_prototype_of_invalid_non_object_result() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, { getPrototypeOf(t: any): any { return 5; } });
+        attempt("proto", () => Object.getPrototypeOf(p));"#,
+    );
+    assert_eq!(out, ["proto=throw:TypeError"]);
+}
+
+#[test]
+fn get_prototype_of_invalid_for_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.preventExtensions(target);
+        const p: any = new Proxy(target, { getPrototypeOf(t: any): any { return { a: 1 }; } });
+        attempt("proto", () => Object.getPrototypeOf(p));"#,
+    );
+    assert_eq!(out, ["proto=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.2 [[SetPrototypeOf]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn set_prototype_of_forwards_and_traps() {
+    let out = lines(
+        r#"const target: any = {};
+        const proto: any = { tag: "P" };
+        const forward: any = new Proxy(target, {});
+        Object.setPrototypeOf(forward, proto);
+        console.log(Object.getPrototypeOf(target) === proto);
+        const p: any = new Proxy({}, { setPrototypeOf(t: any, v: any): boolean { return false; } });
+        console.log(Reflect.setPrototypeOf(p, { a: 1 }));"#,
+    );
+    assert_eq!(out, ["true", "false"]);
+}
+
+#[test]
+fn set_prototype_of_invalid_for_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.preventExtensions(target);
+        const p: any = new Proxy(target, {
+            setPrototypeOf(t: any, v: any): boolean { return true; },
+        });
+        attempt("setproto", () => Reflect.setPrototypeOf(p, { a: 1 }));"#,
+    );
+    assert_eq!(out, ["setproto=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.3 [[IsExtensible]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn is_extensible_forwards_and_traps() {
+    let out = lines(
+        r#"const forward: any = new Proxy({}, {});
+        console.log(Object.isExtensible(forward));
+        const target: any = {};
+        Object.preventExtensions(target);
+        const locked: any = new Proxy(target, {});
+        console.log(Object.isExtensible(locked));
+        // A truish non-boolean is ToBoolean'd, and `true` agrees with the
+        // extensible target, so the answer is `true`.
+        const p: any = new Proxy({}, { isExtensible(t: any): any { return "yes"; } });
+        console.log(Object.isExtensible(p));"#,
+    );
+    assert_eq!(out, ["true", "false", "true"]);
+}
+
+#[test]
+fn is_extensible_invalid_when_it_disagrees_with_the_target() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, { isExtensible(t: any): boolean { return false; } });
+        attempt("ext", () => Object.isExtensible(p));"#,
+    );
+    assert_eq!(out, ["ext=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.4 [[PreventExtensions]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn prevent_extensions_forwards_and_traps() {
+    let out = lines(
+        r#"const target: any = {};
+        const forward: any = new Proxy(target, {});
+        Object.preventExtensions(forward);
+        console.log(Object.isExtensible(target));
+        const other: any = {};
+        const p: any = new Proxy(other, {
+            preventExtensions(t: any): boolean { Object.preventExtensions(t); return true; },
+        });
+        console.log(Reflect.preventExtensions(p));
+        const q: any = new Proxy({}, { preventExtensions(t: any): boolean { return false; } });
+        console.log(Reflect.preventExtensions(q));"#,
+    );
+    assert_eq!(out, ["false", "true", "false"]);
+}
+
+#[test]
+fn prevent_extensions_invalid_when_the_target_stays_extensible() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, { preventExtensions(t: any): boolean { return true; } });
+        attempt("prevent", () => Reflect.preventExtensions(p));"#,
+    );
+    assert_eq!(out, ["prevent=throw:TypeError"]);
+}
+
+#[test]
+fn object_prevent_extensions_throws_where_reflect_reports_false() {
+    // §20.1.2.19 vs §28.1.11: the `Object` static answers the object and
+    // throws on a false answer; the `Reflect` one answers the boolean.
+    let out = attempting(
+        r#"const handler: any = { preventExtensions(t: any): boolean { return false; } };
+        const a: any = new Proxy({}, handler);
+        const b: any = new Proxy({}, handler);
+        attempt("reflect", () => Reflect.preventExtensions(a));
+        attempt("object", () => Object.preventExtensions(b));"#,
+    );
+    assert_eq!(out, ["reflect=ok:false", "object=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.5 [[GetOwnProperty]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn get_own_property_forwards_and_traps() {
+    let out = lines(
+        r#"const forward: any = new Proxy({ k: 3 }, {});
+        const d1: any = Object.getOwnPropertyDescriptor(forward, "k");
+        console.log(d1.value, d1.writable, d1.enumerable, d1.configurable);
+        const p: any = new Proxy({}, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                return { value: 42, configurable: true };
+            },
+        });
+        const d2: any = Object.getOwnPropertyDescriptor(p, "x");
+        // CompletePropertyDescriptor fills the attributes the trap left out.
+        console.log(d2.value, d2.writable, d2.enumerable, d2.configurable);"#,
+    );
+    assert_eq!(out, ["3 true true true", "42 false false true"]);
+}
+
+#[test]
+fn get_own_property_invalid_non_object_result() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, {
+            getOwnPropertyDescriptor(t: any, k: any): any { return 1; },
+        });
+        attempt("gopd", () => Object.getOwnPropertyDescriptor(p, "x"));"#,
+    );
+    assert_eq!(out, ["gopd=throw:TypeError"]);
+}
+
+#[test]
+fn get_own_property_invalid_hiding_a_non_configurable_key() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", { value: 1, configurable: false });
+        const p: any = new Proxy(target, {
+            getOwnPropertyDescriptor(t: any, k: any): any { return undefined; },
+        });
+        attempt("gopd", () => Object.getOwnPropertyDescriptor(p, "k"));"#,
+    );
+    assert_eq!(out, ["gopd=throw:TypeError"]);
+}
+
+#[test]
+fn get_own_property_invalid_hiding_a_key_of_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = { k: 1 };
+        Object.preventExtensions(target);
+        const p: any = new Proxy(target, {
+            getOwnPropertyDescriptor(t: any, k: any): any { return undefined; },
+        });
+        attempt("gopd", () => Object.getOwnPropertyDescriptor(p, "k"));"#,
+    );
+    assert_eq!(out, ["gopd=throw:TypeError"]);
+}
+
+#[test]
+fn get_own_property_invalid_inventing_a_non_configurable_key() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                return { value: 1, configurable: false };
+            },
+        });
+        attempt("gopd", () => Object.getOwnPropertyDescriptor(p, "x"));"#,
+    );
+    assert_eq!(out, ["gopd=throw:TypeError"]);
+}
+
+#[test]
+fn get_own_property_invalid_incompatible_descriptor() {
+    // The target's `k` is non-configurable and non-writable, so a trap that
+    // reports a different value is not a compatible descriptor.
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            value: 1, writable: false, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                return { value: 2, writable: false, enumerable: true, configurable: false };
+            },
+        });
+        attempt("gopd", () => Object.getOwnPropertyDescriptor(p, "k"));"#,
+    );
+    assert_eq!(out, ["gopd=throw:TypeError"]);
+}
+
+#[test]
+fn get_own_property_invalid_non_writable_for_a_writable_target_key() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            value: 1, writable: true, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                return { value: 1, writable: false, enumerable: true, configurable: false };
+            },
+        });
+        attempt("gopd", () => Object.getOwnPropertyDescriptor(p, "k"));"#,
+    );
+    assert_eq!(out, ["gopd=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.6 [[DefineOwnProperty]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn define_own_property_forwards_and_traps() {
+    let out = lines(
+        r#"const target: any = {};
+        const forward: any = new Proxy(target, {});
+        Object.defineProperty(forward, "k", { value: 5, configurable: true });
+        console.log(target.k);
+        const seen: string[] = [];
+        const p: any = new Proxy({}, {
+            defineProperty(t: any, k: any, d: any): boolean {
+                seen.push(String(k) + ":" + String(d.value));
+                return true;
+            },
+        });
+        console.log(Reflect.defineProperty(p, "x", { value: 9, configurable: true }));
+        console.log(seen.join("|"));
+        const q: any = new Proxy({}, {
+            defineProperty(t: any, k: any, d: any): boolean { return false; },
+        });
+        console.log(Reflect.defineProperty(q, "x", { value: 1 }));"#,
+    );
+    assert_eq!(out, ["5", "true", "x:9", "false"]);
+}
+
+#[test]
+fn define_own_property_invalid_on_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.preventExtensions(target);
+        const p: any = new Proxy(target, {
+            defineProperty(t: any, k: any, d: any): boolean { return true; },
+        });
+        attempt("define", () => Reflect.defineProperty(p, "x", { value: 1 }));"#,
+    );
+    assert_eq!(out, ["define=throw:TypeError"]);
+}
+
+#[test]
+fn define_own_property_invalid_inventing_a_non_configurable_key() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, {
+            defineProperty(t: any, k: any, d: any): boolean { return true; },
+        });
+        attempt("define", () =>
+            Reflect.defineProperty(p, "x", { value: 1, configurable: false }));"#,
+    );
+    assert_eq!(out, ["define=throw:TypeError"]);
+}
+
+#[test]
+fn define_own_property_invalid_locking_a_configurable_target_key() {
+    let out = attempting(
+        r#"const target: any = { k: 1 };
+        const p: any = new Proxy(target, {
+            defineProperty(t: any, k: any, d: any): boolean { return true; },
+        });
+        attempt("define", () =>
+            Reflect.defineProperty(p, "k", { value: 1, configurable: false }));"#,
+    );
+    assert_eq!(out, ["define=throw:TypeError"]);
+}
+
+#[test]
+fn define_own_property_invalid_making_a_locked_writable_key_non_writable() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            value: 1, writable: true, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, {
+            defineProperty(t: any, k: any, d: any): boolean { return true; },
+        });
+        attempt("define", () => Reflect.defineProperty(p, "k", { writable: false }));"#,
+    );
+    assert_eq!(out, ["define=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.7 [[HasProperty]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn has_property_forwards_and_traps() {
+    let out = lines(
+        r#"const forward: any = new Proxy({ k: 1 }, {});
+        console.log("k" in forward);
+        console.log("nope" in forward);
+        const p: any = new Proxy({}, { has(t: any, k: any): any { return "truthy"; } });
+        console.log("anything" in p);"#,
+    );
+    assert_eq!(out, ["true", "false", "true"]);
+}
+
+#[test]
+fn has_property_invalid_hiding_a_non_configurable_key() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", { value: 1, configurable: false });
+        const p: any = new Proxy(target, { has(t: any, k: any): boolean { return false; } });
+        attempt("has", () => "k" in p);"#,
+    );
+    assert_eq!(out, ["has=throw:TypeError"]);
+}
+
+#[test]
+fn has_property_invalid_hiding_a_key_of_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = { k: 1 };
+        Object.preventExtensions(target);
+        const p: any = new Proxy(target, { has(t: any, k: any): boolean { return false; } });
+        attempt("has", () => "k" in p);"#,
+    );
+    assert_eq!(out, ["has=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.8 [[Get]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn get_forwards_and_traps_and_keeps_the_receiver() {
+    let out = lines(
+        r#"const forward: any = new Proxy({ k: 4 }, {});
+        console.log(forward.k);
+        let seen: any = null;
+        const p: any = new Proxy({}, {
+            get(t: any, k: any, r: any): any { seen = r; return "trapped"; },
+        });
+        console.log(p.a);
+        console.log(seen === p);
+        // `Reflect.get` passes the receiver it was given through to the trap.
+        const other: any = { tag: 1 };
+        let got: any = null;
+        const q: any = new Proxy({}, {
+            get(t: any, k: any, r: any): any { got = r; return 1; },
+        });
+        console.log(Reflect.get(q, "k", other));
+        console.log(got === other);"#,
+    );
+    assert_eq!(out, ["4", "trapped", "true", "1", "true"]);
+}
+
+#[test]
+fn get_invalid_for_a_frozen_data_property_of_the_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            value: 1, writable: false, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, { get(t: any, k: any): any { return 2; } });
+        attempt("get", () => p.k);"#,
+    );
+    assert_eq!(out, ["get=throw:TypeError"]);
+}
+
+#[test]
+fn get_invalid_for_a_getterless_accessor_of_the_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            set(v: any): void {}, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, { get(t: any, k: any): any { return 2; } });
+        attempt("get", () => p.k);"#,
+    );
+    assert_eq!(out, ["get=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.9 [[Set]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn set_forwards_and_traps_and_reflect_set_reaches_the_trap() {
+    // `Reflect.set(proxy, "k", v)` with a *string* key used to skip the trap
+    // entirely and report `true` without writing anything.
+    let out = lines(
+        r#"const target: any = {};
+        const forward: any = new Proxy(target, {});
+        forward.k = 3;
+        console.log(target.k);
+        const seen: string[] = [];
+        const p: any = new Proxy({}, {
+            set(t: any, k: any, v: any, r: any): boolean {
+                seen.push(String(k) + "=" + String(v));
+                return true;
+            },
+        });
+        console.log(Reflect.set(p, "k", 1));
+        p.other = 2;
+        console.log(seen.join("|"));
+        const q: any = new Proxy({}, { set(t: any, k: any, v: any): boolean { return false; } });
+        console.log(Reflect.set(q, "k", 1));"#,
+    );
+    assert_eq!(out, ["3", "true", "k=1|other=2", "false"]);
+}
+
+#[test]
+fn set_invalid_for_a_frozen_data_property_of_the_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            value: 1, writable: false, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, {
+            set(t: any, k: any, v: any): boolean { return true; },
+        });
+        attempt("set", () => Reflect.set(p, "k", 2));"#,
+    );
+    assert_eq!(out, ["set=throw:TypeError"]);
+}
+
+#[test]
+fn set_invalid_for_a_setterless_accessor_of_the_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", {
+            get(): any { return 1; }, enumerable: true, configurable: false,
+        });
+        const p: any = new Proxy(target, {
+            set(t: any, k: any, v: any): boolean { return true; },
+        });
+        attempt("set", () => Reflect.set(p, "k", 2));"#,
+    );
+    assert_eq!(out, ["set=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.10 [[Delete]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delete_forwards_and_traps() {
+    let out = lines(
+        r#"const target: any = { k: 1 };
+        const forward: any = new Proxy(target, {});
+        console.log(Reflect.deleteProperty(forward, "k"));
+        console.log(String(target.k));
+        const seen: string[] = [];
+        const p: any = new Proxy({}, {
+            deleteProperty(t: any, k: any): boolean { seen.push(String(k)); return true; },
+        });
+        console.log(Reflect.deleteProperty(p, "x"));
+        console.log(seen.join("|"));
+        const q: any = new Proxy({}, { deleteProperty(t: any, k: any): boolean { return false; } });
+        console.log(Reflect.deleteProperty(q, "x"));"#,
+    );
+    assert_eq!(out, ["true", "undefined", "true", "x", "false"]);
+}
+
+#[test]
+fn delete_invalid_for_a_non_configurable_key_of_the_target() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", { value: 1, configurable: false });
+        const p: any = new Proxy(target, {
+            deleteProperty(t: any, k: any): boolean { return true; },
+        });
+        attempt("delete", () => Reflect.deleteProperty(p, "k"));"#,
+    );
+    assert_eq!(out, ["delete=throw:TypeError"]);
+}
+
+#[test]
+fn delete_invalid_for_a_key_of_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = { k: 1 };
+        Object.preventExtensions(target);
+        const p: any = new Proxy(target, {
+            deleteProperty(t: any, k: any): boolean { return true; },
+        });
+        attempt("delete", () => Reflect.deleteProperty(p, "k"));"#,
+    );
+    assert_eq!(out, ["delete=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.11 [[OwnPropertyKeys]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn own_property_keys_forwards_and_traps() {
+    let out = lines(
+        r#"const forward: any = new Proxy({ a: 1, b: 2 }, {});
+        console.log(Reflect.ownKeys(forward).join(","));
+        const p: any = new Proxy({}, { ownKeys(t: any): any { return ["x", "y"]; } });
+        console.log(Reflect.ownKeys(p).join(","));"#,
+    );
+    assert_eq!(out, ["a,b", "x,y"]);
+}
+
+#[test]
+fn own_property_keys_invalid_duplicate_entries() {
+    let out = attempting(
+        r#"const p: any = new Proxy({}, { ownKeys(t: any): any { return ["a", "a"]; } });
+        attempt("keys", () => Reflect.ownKeys(p).join(","));"#,
+    );
+    assert_eq!(out, ["keys=throw:TypeError"]);
+}
+
+#[test]
+fn own_property_keys_invalid_dropping_a_non_configurable_key() {
+    let out = attempting(
+        r#"const target: any = {};
+        Object.defineProperty(target, "k", { value: 1, configurable: false });
+        const p: any = new Proxy(target, { ownKeys(t: any): any { return []; } });
+        attempt("keys", () => Reflect.ownKeys(p).join(","));"#,
+    );
+    assert_eq!(out, ["keys=throw:TypeError"]);
+}
+
+#[test]
+fn own_property_keys_invalid_for_a_non_extensible_target() {
+    let out = attempting(
+        r#"const target: any = { a: 1 };
+        Object.preventExtensions(target);
+        // Dropping a configurable key of a non-extensible target is refused...
+        const dropper: any = new Proxy(target, { ownKeys(t: any): any { return []; } });
+        attempt("drop", () => Reflect.ownKeys(dropper).join(","));
+        // ...and so is inventing one.
+        const inventor: any = new Proxy(target, {
+            ownKeys(t: any): any { return ["a", "b"]; },
+        });
+        attempt("invent", () => Reflect.ownKeys(inventor).join(","));"#,
+    );
+    assert_eq!(out, ["drop=throw:TypeError", "invent=throw:TypeError"]);
+}
+
+// ---------------------------------------------------------------------------
+// §10.5.12 [[Call]] and §10.5.13 [[Construct]]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn call_forwards_and_traps() {
+    let out = lines(
+        r#"function base(a: number, b: number): number { return a + b; }
+        const forward: any = new Proxy(base, {});
+        console.log(forward(1, 2));
+        const log: string[] = [];
+        const p: any = new Proxy(base, {
+            apply(t: any, thisArg: any, args: any): any {
+                log.push(String(Array.isArray(args)) + ":" + String(args.length));
+                return 99;
+            },
+        });
+        console.log(p(4, 5));
+        console.log(Reflect.apply(p, null, [1]));
+        console.log(log.join("|"));"#,
+    );
+    assert_eq!(out, ["3", "99", "99", "true:2|true:1"]);
+}
+
+#[test]
+fn call_on_a_proxy_over_a_non_callable_is_a_type_error() {
+    // The `apply` trap is not even looked up: a proxy has `[[Call]]` only when
+    // its target had one when the proxy was created (§10.5.14 step 6).
+    let out = attempting(
+        r#"let reached = "no";
+        const p: any = new Proxy({}, {
+            apply(t: any, thisArg: any, args: any): any { reached = "yes"; return 1; },
+        });
+        attempt("call", () => p());
+        console.log(reached);"#,
+    );
+    assert_eq!(out, ["call=throw:TypeError", "no"]);
+}
+
+#[test]
+fn construct_forwards_and_traps() {
+    let out = lines(
+        r#"class Base { n: number; constructor(n: number) { this.n = n; } }
+        const forward: any = new Proxy(Base, {});
+        const built: any = new forward(3);
+        console.log(built.n);
+        const log: string[] = [];
+        let target: any = null;
+        const p: any = new Proxy(Base, {
+            construct(t: any, args: any, nt: any): any {
+                log.push(String(args.length));
+                target = nt;
+                return { n: 7 };
+            },
+        });
+        const made: any = new p(1, 2);
+        console.log(made.n);
+        console.log(log.join("|"));
+        console.log(target === p);"#,
+    );
+    assert_eq!(out, ["3", "7", "2", "true"]);
+}
+
+#[test]
+fn construct_invalid_non_object_result() {
+    let out = attempting(
+        r#"class Base { n: number; constructor(n: number) { this.n = n; } }
+        const num: any = new Proxy(Base, {
+            construct(t: any, args: any, nt: any): any { return 5; },
+        });
+        attempt("number", () => new num(1));
+        const undef: any = new Proxy(Base, {
+            construct(t: any, args: any, nt: any): any { return undefined; },
+        });
+        attempt("undefined", () => new undef(1));"#,
+    );
+    assert_eq!(out, ["number=throw:TypeError", "undefined=throw:TypeError"]);
+}
+
+#[test]
+fn construct_on_a_proxy_over_a_non_constructor_is_a_type_error() {
+    // An arrow is callable but not constructible, so the trap never runs
+    // (§10.5.14 step 7).
+    let out = attempting(
+        r#"let reached = "no";
+        const arrow: any = () => 1;
+        const p: any = new Proxy(arrow, {
+            construct(t: any, args: any, nt: any): any { reached = "yes"; return { a: 1 }; },
+        });
+        attempt("new", () => new p());
+        console.log(reached);"#,
+    );
+    assert_eq!(out, ["new=throw:TypeError", "no"]);
+}
+
+// ---------------------------------------------------------------------------
+// Nesting and revocation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_nested_proxy_calls_the_inner_trap_the_number_of_times_the_spec_says() {
+    // The outer `[[GetOwnProperty]]` runs its trap once; the trap forwards to
+    // the inner proxy (one inner call); then the outer invariant check reads
+    // `target.[[GetOwnProperty]]`, which is the inner proxy again.
+    let out = lines(
+        r#"const log: string[] = [];
+        const inner: any = new Proxy({ k: 1 }, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                log.push("inner:" + String(k));
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            },
+        });
+        const outer: any = new Proxy(inner, {
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                log.push("outer:" + String(k));
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            },
+        });
+        const d: any = Object.getOwnPropertyDescriptor(outer, "k");
+        console.log(d.value);
+        console.log(log.join("|"));"#,
+    );
+    assert_eq!(out, ["1", "outer:k|inner:k|inner:k"]);
+}
+
+#[test]
+fn a_revoked_proxy_keeps_its_call_brand() {
+    // `revoke()` swaps in an empty target, so callability had to be recorded
+    // at creation: `typeof` stays `"function"` and the call reports the
+    // revocation rather than "not a function".
+    let out = attempting(
+        r#"function base(): number { return 1; }
+        const r: any = Proxy.revocable(base, {});
+        console.log(typeof r.proxy);
+        r.revoke();
+        console.log(typeof r.proxy);
+        attempt("call", () => r.proxy());
+        attempt("get", () => r.proxy.x);"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "function",
+            "function",
+            "call=throw:TypeError",
+            "get=throw:TypeError"
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7.3.15 / §7.3.16 integrity levels over a proxy
+// ---------------------------------------------------------------------------
+
+#[test]
+fn integrity_levels_run_over_the_proxys_own_internal_methods() {
+    // `Object.isFrozen` / `isSealed` answered `true` for every proxy, and
+    // `freeze` / `seal` froze the proxy record rather than the target.
+    let out = lines(
+        r#"const target: any = { a: 1 };
+        const p: any = new Proxy(target, {});
+        console.log(Object.isFrozen(p), Object.isSealed(p));
+        Object.freeze(p);
+        console.log(Object.isFrozen(p), Object.isSealed(p));
+        console.log(Object.isExtensible(target));"#,
+    );
+    assert_eq!(out, ["false false", "true true", "false"]);
+}
+
+#[test]
+fn set_integrity_level_runs_the_traps_in_specification_order() {
+    let out = lines(
+        r#"const log: string[] = [];
+        const target: any = { a: 1 };
+        const p: any = new Proxy(target, {
+            preventExtensions(t: any): boolean {
+                log.push("prevent");
+                return Reflect.preventExtensions(t);
+            },
+            ownKeys(t: any): any { log.push("ownKeys"); return Reflect.ownKeys(t); },
+            getOwnPropertyDescriptor(t: any, k: any): any {
+                log.push("gopd:" + String(k));
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            },
+            defineProperty(t: any, k: any, d: any): boolean {
+                log.push("define:" + String(k));
+                return Reflect.defineProperty(t, k, d);
+            },
+        });
+        Object.freeze(p);
+        console.log(log.join("|"));"#,
+    );
+    // §7.3.15: PreventExtensions, OwnPropertyKeys, then per key
+    // GetOwnProperty and DefineOwnProperty. The invariant checks read the
+    // *target* back, not the proxy, so they add no trap calls.
+    assert_eq!(out, ["prevent|ownKeys|gopd:a|define:a"]);
+}

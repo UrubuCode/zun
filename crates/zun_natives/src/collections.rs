@@ -1958,6 +1958,16 @@ pub const MODULE: crate::Module = crate::Module {
             effects: Effects::DEFAULT,
             imp: unavailable,
         },
+        // `Reflect.preventExtensions(target)`: the boolean `[[PreventExtensions]]`
+        // answers (§28.1.11), where `Object.preventExtensions` returns the
+        // object and throws on a false answer (§20.1.2.19).
+        NativeFn {
+            name: "reflectPreventExtensions",
+            params: &[Opaque],
+            ret: Bool,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
     ],
 };
 

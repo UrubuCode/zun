@@ -971,76 +971,23 @@ impl<'a> Interp<'a> {
         self.proxy_get_for(proxy, key, proxy)
     }
 
-    /// `[[Get]]` of a proxy for a read that began at `receiver`, which inherits
-    /// from it.
-    fn proxy_get_for(
+    /// `[[Get]]` of a proxy (§10.5.8) for a read that began at `receiver`,
+    /// which inherits from it. The answer is boxed, because the dynamic member
+    /// paths that call this expect a carried value.
+    pub(crate) fn proxy_get_for(
         &mut self,
         proxy: zun_gc::Obj,
         key: &str,
         receiver: zun_gc::Obj,
     ) -> Result<Value, RunError> {
-        if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-            return Err(self.revoked_proxy_error("get"));
-        }
-        let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy)) else {
-            return Err(RunError::BadToken);
-        };
-        let trap = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "get"));
-        let result = match trap {
-            Some(callback) => {
-                let handler =
-                    zun_gc::with_current_heap(|heap| heap.proxy_handler(proxy)).unwrap_or(target);
-                let args = vec![
-                    Value::Object(target),
-                    Value::Str(key.into()),
-                    Value::Object(receiver),
-                ];
-                self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?
-            }
-            None => self.proxy_forward_get(target, key)?,
-        };
+        let key = crate::property_ops::PropKey::Str(key.to_owned());
+        let result = self.proxy_get(proxy, &key, Value::Object(receiver))?;
         Ok(match result {
             Value::Function(_) | Value::Any(_) => result,
             other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap))
                 .map(Value::Any)
                 .unwrap_or(Value::Void),
         })
-    }
-
-    /// Trap-less read forwarded to a proxy's target: arrays expose `length` and
-    /// their elements, nested proxies recurse, everything else is an ordinary
-    /// member read.
-    fn proxy_forward_get(&mut self, target: zun_gc::Obj, key: &str) -> Result<Value, RunError> {
-        if zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some()) {
-            return self.proxy_dynamic_get(target, key);
-        }
-        let array = zun_gc::with_current_heap(|heap| {
-            heap.array_len(target).map(|len| {
-                if key == "length" {
-                    Some(Value::Float(len as f64, zun_il::NumKind::F64))
-                } else if let Some(index) = key.parse::<usize>().ok().filter(|i| i.to_string() == key) {
-                    Some(
-                        heap.array_get(target, index)
-                            .filter(|any| !any.is_hole())
-                            .and_then(|any| Value::unbox_any(any, heap))
-                            .unwrap_or(Value::Void),
-                    )
-                } else {
-                    None
-                }
-            })
-        });
-        if let Some(Some(value)) = array {
-            return Ok(value);
-        }
-        if let Some(Value::Any(any)) = zun_gc::with_current_heap(|heap| {
-            heap.dynamic_get(target, key).map(Value::Any)
-        }) {
-            return Ok(zun_gc::with_current_heap(|heap| {
-                Value::unbox_any(any, heap).unwrap_or(Value::Void)
-            }));
-        }
-        self.dynamic_member_get(target, key)
     }
 
     /// Generic `Array.prototype.push/pop` over a proxy receiver: every step is a
@@ -1090,38 +1037,19 @@ impl<'a> Interp<'a> {
     }
 
     /// `key in proxy` / `delete proxy[key]` for the generic array algorithms:
-    /// the matching trap, or the target's own answer.
+    /// the proxy's `[[HasProperty]]` (§10.5.7) or `[[Delete]]` (§10.5.10).
     pub(crate) fn proxy_key_op(
         &mut self,
         proxy: zun_gc::Obj,
         key: &str,
         delete: bool,
     ) -> Result<bool, RunError> {
-        if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-            return Err(self.revoked_proxy_error(if delete { "deleteProperty" } else { "has" }));
+        let key = crate::property_ops::PropKey::Str(key.to_owned());
+        if delete {
+            self.proxy_delete(proxy, &key)
+        } else {
+            self.proxy_has_property(proxy, &key)
         }
-        let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy)) else {
-            return Err(RunError::BadToken);
-        };
-        let trap_name = if delete { "deleteProperty" } else { "has" };
-        if let Some(callback) = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, trap_name))
-        {
-            let handler =
-                zun_gc::with_current_heap(|heap| heap.proxy_handler(proxy)).unwrap_or(target);
-            let args = vec![Value::Object(target), Value::Str(key.into())];
-            let result =
-                self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
-            return Ok(zun_gc::with_current_heap(|heap| is_truthy(&result, heap)));
-        }
-        if zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some()) {
-            return self.proxy_key_op(target, key, delete);
-        }
-        let name = if delete { "reflectDelete" } else { "reflectHas" };
-        let result = self.call_managed_collection(
-            name,
-            &[Value::Object(target), Value::Str(key.into())],
-        )?;
-        Ok(matches!(result, Value::Bool(true)))
     }
 
     /// `proxy.key = value` through an `any` receiver: the `set` trap
@@ -1154,8 +1082,8 @@ impl<'a> Interp<'a> {
         })
     }
 
-    /// `[[Set]]` of a proxy for an assignment that began at `receiver`: whether it was
-    /// accepted.
+    /// `[[Set]]` of a proxy (§10.5.9) for an assignment that began at
+    /// `receiver`: whether it was accepted.
     pub(crate) fn proxy_set_for(
         &mut self,
         proxy: zun_gc::Obj,
@@ -1163,49 +1091,14 @@ impl<'a> Interp<'a> {
         value: Value,
         receiver: zun_gc::Obj,
     ) -> Result<bool, RunError> {
-        if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-            return Err(self.revoked_proxy_error("set"));
-        }
-        let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy)) else {
-            return Err(RunError::BadToken);
+        let boxed = match &value {
+            Value::Function(_) | Value::Any(_) => value,
+            other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap))
+                .map(Value::Any)
+                .unwrap_or(Value::Void),
         };
-        let trap = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "set"));
-        match trap {
-            Some(callback) => {
-                let handler =
-                    zun_gc::with_current_heap(|heap| heap.proxy_handler(proxy)).unwrap_or(target);
-                let boxed = match &value {
-                    Value::Function(_) | Value::Any(_) => value.clone(),
-                    other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap))
-                        .map(Value::Any)
-                        .unwrap_or(Value::Void),
-                };
-                let args = vec![
-                    Value::Object(target),
-                    Value::Str(key.into()),
-                    boxed,
-                    Value::Object(receiver),
-                ];
-                let answer = self
-                    .invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
-                return Ok(zun_gc::with_current_heap(|heap| super::is_truthy(&answer, heap)));
-            }
-            None if zun_gc::with_current_heap(|heap| heap.array_len(target).is_some()) => {
-                let key_value = Value::Str(key.into());
-                self.reflect_set(&[Value::Object(target), key_value, value])?;
-            }
-            None if zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some()) => {
-                self.proxy_dynamic_set(target, key, value)?;
-            }
-            None => {
-                if let Some(any) = zun_gc::with_current_heap_mut(|heap| value.box_any(heap)) {
-                    zun_gc::with_current_heap_mut(|heap| {
-                        heap.dynamic_set(target, key.to_owned(), any);
-                    });
-                }
-            }
-        }
-        Ok(true)
+        let key = crate::property_ops::PropKey::Str(key.to_owned());
+        self.proxy_set(proxy, &key, boxed, Value::Object(receiver))
     }
 
     /// `length` / `name` of a class symbol-keyed method value (for example
@@ -1478,83 +1371,61 @@ impl<'a> Interp<'a> {
 }
 
 impl Interp<'_> {
-    /// A symbol-keyed `has` / `deleteProperty` / `set` trap call. The trap
-    /// receives the symbol itself as the key, which the string-keyed
-    /// [`Self::proxy_key_op`] and [`Self::proxy_dynamic_set`] cannot express.
-    /// `None` means there is no such trap, leaving the caller's own route
-    /// (the target, or a prototype walk) to answer.
-    pub(crate) fn proxy_symbol_trap(
+    /// `proxy.[[Set]](sym, value, proxy)` (§10.5.9) with a symbol key, or
+    /// `None` when `obj` is not a proxy and the caller's own store answers.
+    pub(crate) fn proxy_symbol_set(
         &mut self,
         obj: zun_gc::Obj,
         symbol: zun_core::SymbolId,
-        trap: &str,
-        value: Option<Value>,
-    ) -> Result<Option<Value>, RunError> {
-        let ProxyRoute::Trap(callback, target) = self.proxy_route(obj, trap)? else {
+        value: Value,
+    ) -> Result<Option<bool>, RunError> {
+        if !Self::is_proxy(obj) {
             return Ok(None);
-        };
-        let handler = zun_gc::with_current_heap(|heap| heap.proxy_handler(obj)).unwrap_or(target);
-        let mut args = vec![
-            Value::Object(target),
-            Value::Any(zun_core::Any::symbol(symbol)),
-        ];
-        if let Some(value) = value {
-            let boxed = match &value {
-                Value::Function(_) | Value::Any(_) => value.clone(),
-                other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap))
-                    .map(Value::Any)
-                    .unwrap_or(Value::Void),
-            };
-            args.push(boxed);
-            args.push(Value::Object(obj));
         }
-        let result =
-            self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
-        Ok(Some(result))
+        let boxed = match &value {
+            Value::Function(_) | Value::Any(_) => value,
+            other => zun_gc::with_current_heap_mut(|heap| other.box_any(heap))
+                .map(Value::Any)
+                .unwrap_or(Value::Void),
+        };
+        let key = crate::property_ops::PropKey::Sym(symbol);
+        Ok(Some(self.proxy_set(obj, &key, boxed, Value::Object(obj))?))
     }
 
-    /// Whether a symbol-keyed `has` / `deleteProperty` trap answered true.
+    /// `proxy.[[HasProperty]](sym)` / `proxy.[[Delete]](sym)`, or `None` when
+    /// `obj` is not a proxy and the caller's own route has to answer.
+    ///
+    /// A proxy without the trap is **not** `None`: §10.5.7 and §10.5.10
+    /// forward it to the target through the target's own internal method, and
+    /// the caller's prototype walk over the proxy record would answer for an
+    /// object that owns nothing.
     pub(crate) fn proxy_symbol_key_op(
         &mut self,
         obj: zun_gc::Obj,
         symbol: zun_core::SymbolId,
         delete: bool,
     ) -> Result<Option<bool>, RunError> {
-        let trap = if delete { "deleteProperty" } else { "has" };
-        Ok(self
-            .proxy_symbol_trap(obj, symbol, trap, None)?
-            .map(|result| zun_gc::with_current_heap(|heap| is_truthy(&result, heap))))
+        if !Self::is_proxy(obj) {
+            return Ok(None);
+        }
+        let key = crate::property_ops::PropKey::Sym(symbol);
+        Ok(Some(if delete {
+            self.proxy_delete(obj, &key)?
+        } else {
+            self.proxy_has_property(obj, &key)?
+        }))
     }
 
-    /// A symbol-keyed read through a proxy's `get` trap.
-    ///
-    /// The trap receives the symbol itself as the key, so the string-keyed
-    /// read cannot stand in for it. Without a trap the target's own symbol
-    /// store answers. `None` means the read found nothing.
+    /// `proxy.[[Get]](sym, proxy)` (§10.5.8) with a symbol key. `None` means
+    /// the read found nothing.
     pub(crate) fn proxy_dynamic_get_symbol(
         &mut self,
         proxy: zun_gc::Obj,
         symbol: zun_core::SymbolId,
     ) -> Result<Option<Value>, RunError> {
-        if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-            return Err(self.revoked_proxy_error("get"));
-        }
-        let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy)) else {
-            return Err(RunError::BadToken);
-        };
-        let Some(callback) = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "get")) else {
-            let stored = zun_gc::with_current_heap(|heap| heap.dynamic_get_symbol(target, symbol));
-            return Ok(stored.map(Value::Any));
-        };
-        let handler = zun_gc::with_current_heap(|heap| heap.proxy_handler(proxy)).unwrap_or(target);
-        let args = vec![
-            Value::Object(target),
-            Value::Any(zun_core::Any::symbol(symbol)),
-            Value::Object(proxy),
-        ];
-        let result =
-            self.invoke_function_value(callback, self.with_this_arg(callback, handler, args))?;
-        let concrete = unbox_arg(&result)?;
+        let key = crate::property_ops::PropKey::Sym(symbol);
+        let result = self.proxy_get(proxy, &key, Value::Object(proxy))?;
+        let concrete = unbox_arg(&result).unwrap_or(Value::Void);
         Ok(match concrete {
             Value::Void => None,
             other => Some(other),

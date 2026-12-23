@@ -771,7 +771,7 @@ const STATIC_METHODS: &[(&str, &[(&str, u32, &str)])] = &[
             ("getOwnPropertyDescriptor", 2, "objectGetOwnPropertyDescriptor"),
             ("getPrototypeOf", 1, "objectGetPrototypeOf"), ("has", 2, "reflectHas"),
             ("isExtensible", 1, "objectIsExtensible"), ("ownKeys", 1, "reflectOwnKeys"),
-            ("preventExtensions", 1, ""), ("set", 3, "reflectSet"),
+            ("preventExtensions", 1, "reflectPreventExtensions"), ("set", 3, "reflectSet"),
             ("setPrototypeOf", 2, "reflectSetPrototypeOf"),
         ],
     ),

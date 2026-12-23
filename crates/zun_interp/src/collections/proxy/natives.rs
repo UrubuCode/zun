@@ -1,12 +1,16 @@
-//! Proxy trap native methods.
+//! The `zun:core` proxy natives.
 //!
-//! Extracted verbatim from the `call_managed_collection_inner` dispatch;
-//! each arm routes here by its unique native method name.
+//! Each arm decodes its arguments and hands the operation to the internal
+//! method of §10.5 that answers it ([`super::internal`]); the semantics live
+//! there, never here.
 
-use super::*;
+use crate::collections::{any, object, unbox_arg, unbox_function_box};
+use crate::property_ops::{prop_key, PropKey};
+use crate::value::Value;
+use crate::{Interp, RunError};
 
 impl<'a> Interp<'a> {
-    pub(super) fn col_proxy(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
+    pub(crate) fn col_proxy(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
         match name {
             // `proxyNewCallable` is the same operation: whether the target is
             // callable is a property of the value, decided here at run time.
@@ -14,8 +18,9 @@ impl<'a> Interp<'a> {
                 let (target, handler) = self.proxy_operands(args)?;
                 zun_gc::root!(target = target);
                 zun_gc::root!(handler = handler);
+                let (callable, constructor) = self.proxy_brand_of(target.get());
                 let proxy = zun_gc::with_current_heap_mut(|heap| {
-                    heap.alloc_proxy(target.get(), handler.get())
+                    heap.alloc_proxy_branded(target.get(), handler.get(), callable, constructor)
                 });
                 Ok(Value::Object(proxy))
             }
@@ -25,8 +30,14 @@ impl<'a> Interp<'a> {
                 // are still being read.
                 zun_gc::root!(target = target);
                 zun_gc::root!(handler = handler);
+                let (callable, constructor) = self.proxy_brand_of(target.get());
                 let result = zun_gc::with_current_heap_mut(|heap| {
-                    let proxy = heap.alloc_proxy(target.get(), handler.get());
+                    let proxy = heap.alloc_proxy_branded(
+                        target.get(),
+                        handler.get(),
+                        callable,
+                        constructor,
+                    );
                     let result = heap.alloc_dynamic();
                     heap.dynamic_set(
                         result,
@@ -46,179 +57,44 @@ impl<'a> Interp<'a> {
                 Ok(Value::Object(result))
             }
             "proxyGet" => {
-                let proxy =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let key = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Str(key) => key.clone(),
-                    _ => return Err(RunError::BadToken),
-                };
-                if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-                    return Err(self.revoked_proxy_error("get"));
-                }
-                let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy))
-                else {
-                    return Err(RunError::BadToken);
-                };
-                let trap = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "get"));
-                let result = if let Some(callback) = trap {
-                    self.invoke_proxy_trap(
-                        callback,
-                        proxy,
-                        vec![
-                            Value::Object(target),
-                            Value::Str(key),
-                            // The trap's `receiver` is the proxy read from.
-                            Value::Object(proxy),
-                        ],
-                    )?
-                } else {
-                    zun_gc::with_current_heap(|heap| {
-                        heap.dynamic_get(target, &key)
-                            .map(Value::Any)
-                            .unwrap_or(Value::Void)
-                    })
-                };
+                let (proxy, key) = self.proxy_key_operands(args)?;
+                let result = self.proxy_get(proxy, &key, Value::Object(proxy))?;
                 Ok(Value::Any(any(&result).unwrap_or_else(zun_core::Any::null)))
             }
             "proxySet" => {
-                let proxy =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let key = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Str(key) => key.clone(),
-                    _ => return Err(RunError::BadToken),
-                };
+                let (proxy, key) = self.proxy_key_operands(args)?;
                 let value =
                     any(args.get(2).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-                    return Err(self.revoked_proxy_error("set"));
-                }
-                let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy))
-                else {
-                    return Err(RunError::BadToken);
-                };
-                let trap = zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "set"));
-                if let Some(callback) = trap {
-                    let result = self.invoke_proxy_trap(
-                        callback,
-                        proxy,
-                        vec![
-                            Value::Object(target),
-                            Value::Str(key),
-                            Value::Any(value),
-                            // The trap's `receiver` is the proxy written to.
-                            Value::Object(proxy),
-                        ],
-                    )?;
-                    let ok = zun_gc::with_current_heap(|heap| is_truthy(&result, heap));
-                    return Ok(Value::Bool(ok));
-                }
-                zun_gc::with_current_heap_mut(|heap| {
-                    heap.dynamic_set(target, key.to_string(), value);
-                });
-                Ok(Value::Bool(true))
+                let ok =
+                    self.proxy_set(proxy, &key, Value::Any(value), Value::Object(proxy))?;
+                Ok(Value::Bool(ok))
             }
-            "proxyHas" | "proxyDelete" => {
-                let proxy =
-                    object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let key = match args.get(1).ok_or(RunError::BadToken)? {
-                    Value::Str(key) => key.clone(),
-                    _ => return Err(RunError::BadToken),
-                };
-                if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-                    return Err(self.revoked_proxy_error(if name == "proxyHas" { "has" } else { "deleteProperty" }));
-                }
-                let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy))
-                else {
-                    return Err(RunError::BadToken);
-                };
-                let trap_name = if name == "proxyHas" {
-                    "has"
-                } else {
-                    "deleteProperty"
-                };
-                if let Some(callback) =
-                    zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, trap_name))
-                {
-                    let result = self.invoke_proxy_trap(
-                        callback,
-                        proxy,
-                        vec![Value::Object(target), Value::Str(key)],
-                    )?;
-                    let ok = zun_gc::with_current_heap(|heap| is_truthy(&result, heap));
-                    return Ok(Value::Bool(ok));
-                }
-                let result = zun_gc::with_current_heap_mut(|heap| {
-                    if name == "proxyHas" {
-                        heap.dynamic_has(target, &key)
-                    } else {
-                        heap.dynamic_delete(target, &key)
-                    }
-                });
-                Ok(Value::Bool(result))
+            "proxyHas" => {
+                let (proxy, key) = self.proxy_key_operands(args)?;
+                Ok(Value::Bool(self.proxy_has_property(proxy, &key)?))
+            }
+            "proxyDelete" => {
+                let (proxy, key) = self.proxy_key_operands(args)?;
+                Ok(Value::Bool(self.proxy_delete(proxy, &key)?))
             }
             "proxyApply" => {
-                // `proxy(...args)` / `Reflect.apply(proxy, thisArg, args)`. With
-                // an `apply` trap: `handler.apply(target, thisArg, argsArray)`.
-                // Without one: invoke the underlying boxed function with the
-                // `this` argument threaded as the leading positional slot (the
-                // same convention `functionApply` uses).
+                // `proxy(...args)` / `Reflect.apply(proxy, thisArg, args)`.
                 let proxy =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
                 let this_arg = args.get(1).ok_or(RunError::BadToken)?.clone();
                 let array =
                     object(args.get(2).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-                    return Err(self.revoked_proxy_error("apply"));
+                if !zun_gc::with_current_heap(|heap| heap.proxy_is_callable(proxy)) {
+                    return Err(self.proto_type_error("proxy target is not a function"));
                 }
-                let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy))
-                else {
-                    return Err(RunError::BadToken);
-                };
-                if let Some(callback) =
-                    zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "apply"))
-                {
-                    let result = self.invoke_proxy_trap(
-                        callback,
-                        proxy,
-                        vec![Value::Object(target), this_arg, Value::Object(array)],
-                    )?;
-                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
-                        .unwrap_or_else(zun_core::Any::null);
-                    return Ok(Value::Any(boxed));
-                }
-                // A nested proxy forwards the call to the proxy it wraps.
-                if zun_gc::with_current_heap(|heap| heap.proxy_target(target).is_some()) {
-                    return self.col_proxy(
-                        "proxyApply",
-                        &[Value::Object(target), this_arg, Value::Object(array)],
-                    );
-                }
-                // No `apply` trap: invoke the underlying boxed function with the
-                // spread arguments. The `thisArg` is not prepended (a callable
-                // proxy called directly, `proxy(...args)`, forwards exactly its
-                // arguments to the target).
-                // A proxy whose target is not callable is a `TypeError`, as it
-                // is for a plain object: `new Proxy({}, {})()` answered a bare
-                // `BadToken`, which is not a JS error and so could not be
-                // caught at all.
-                let Some(handle) = zun_gc::with_current_heap(|heap| {
-                    heap.boxed_function(target)
-                }) else {
-                    return Err(RunError::Native(
-                        "TypeError: proxy target is not a function".into(),
-                    ));
-                };
-                let _ = &this_arg;
-                let spread = self.read_array_values(array)?;
-                let result = self.invoke_function_value(handle, spread)?;
+                let result = self.proxy_call_array(proxy, this_arg, array)?;
                 let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
                     .unwrap_or_else(zun_core::Any::null);
                 Ok(Value::Any(boxed))
             }
             "proxyConstruct" => {
-                // `new proxy(...args)`: `handler.construct(target, argsArray,
-                // newTarget)` when present (the descriptor stands in for both
-                // `target` and `newTarget`), else default-construct the class.
+                // `new value(...args)` for a value only known at run time: a
+                // class descriptor, an ordinary function, or a proxy.
                 // A builtin buffer constructor value (`new ctor(...)` with a
                 // typed array / ArrayBuffer / DataView descriptor in `ctor`).
                 if let Some(token) = args.first().and_then(Self::class_token_of) {
@@ -321,54 +197,70 @@ impl<'a> Interp<'a> {
                 }
                 let proxy = args.first().and_then(object);
                 let proxy = match proxy {
-                    Some(p) if zun_gc::with_current_heap(|heap| heap.proxy_target(p).is_some()) => p,
+                    Some(found) if Self::is_proxy(found) => found,
                     _ => {
                         return Err(RunError::Native(
                             "TypeError: value is not a constructor".into(),
                         ))
                     }
                 };
+                // §10.5.14 step 7: a proxy has `[[Construct]]` only when its
+                // target had one when the proxy was made. A proxy over an
+                // arrow, a method shorthand or a generator is callable but not
+                // constructible, and the `construct` trap never runs for it.
+                if !zun_gc::with_current_heap(|heap| heap.proxy_is_constructor(proxy)) {
+                    return Err(self.proto_type_error("value is not a constructor"));
+                }
                 let array =
                     object(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(proxy)) {
-                    return Err(self.revoked_proxy_error("construct"));
-                }
-                let target = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy))
-                    .ok_or(RunError::BadToken)?;
-                // A proxy over another proxy without a `construct` trap forwards.
-                if zun_gc::with_current_heap(|heap| {
-                    heap.proxy_target(target).is_some() && heap.proxy_trap(proxy, "construct").is_none()
-                }) {
-                    return self.col_proxy(
-                        "proxyConstruct",
-                        &[Value::Object(target), Value::Object(array)],
-                    );
-                }
-                let descriptor =
-                    zun_gc::with_current_heap(|heap| heap.dynamic_class_descriptor(target))
-                        .ok_or(RunError::BadToken)?;
-                if let Some(callback) =
-                    zun_gc::with_current_heap(|heap| heap.proxy_trap(proxy, "construct"))
-                {
-                    let result = self.invoke_proxy_trap(
-                        callback,
-                        proxy,
-                        vec![
-                            Value::Any(descriptor),
-                            Value::Object(array),
-                            Value::Any(descriptor),
-                        ],
-                    )?;
-                    let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any_cell(heap))
-                        .unwrap_or_else(zun_core::Any::null);
-                    return Ok(Value::Any(boxed));
-                }
-                let token = descriptor.as_class_descriptor().ok_or(RunError::BadToken)?;
-                let values = self.read_array_values(array)?;
-                self.construct_class_from_descriptor(token, values)
+                // `new proxy(...)` passes the proxy itself as `newTarget`; a
+                // third argument (from `Reflect.construct`) overrides it.
+                let new_target = match args.get(2) {
+                    Some(explicit) if !matches!(explicit, Value::Void) => explicit.clone(),
+                    _ => Value::Object(proxy),
+                };
+                self.proxy_construct_array(proxy, array, new_target)
             }
             _ => Err(RunError::BadToken),
         }
+    }
+
+    /// `(proxy, key)` as every keyed proxy native spells them.
+    fn proxy_key_operands(
+        &mut self,
+        args: &[Value],
+    ) -> Result<(zun_gc::Obj, PropKey), RunError> {
+        let proxy = object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+        let key = prop_key(args.get(1).ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+        Ok((proxy, key))
+    }
+
+    /// The `[[Call]]` / `[[Construct]]` brand a new proxy takes from its
+    /// target (§10.5.14 steps 6 and 7), decided once at creation so `typeof`
+    /// and the entry checks keep working after `revoke()`.
+    fn proxy_brand_of(&mut self, target: zun_gc::Obj) -> (bool, bool) {
+        if Self::is_proxy(target) {
+            return zun_gc::with_current_heap(|heap| {
+                (
+                    heap.proxy_is_callable(target),
+                    heap.proxy_is_constructor(target),
+                )
+            });
+        }
+        if let Some(handle) = zun_gc::with_current_heap(|heap| heap.boxed_function(target)) {
+            let constructor =
+                self.function_is_constructor(handle) || self.coerce_ctor_name(handle).is_some();
+            return (true, constructor);
+        }
+        if let Some(descriptor) =
+            zun_gc::with_current_heap(|heap| heap.dynamic_class_descriptor(target))
+        {
+            let namespace = descriptor
+                .as_class_descriptor()
+                .is_some_and(|token| self.descriptor_is_namespace(token));
+            return (true, !namespace);
+        }
+        (false, false)
     }
 }
 

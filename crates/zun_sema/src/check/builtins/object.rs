@@ -785,7 +785,11 @@ impl Checker<'_> {
             "getPrototypeOf" => builtin(self, "objectGetPrototypeOf", checked, Ty::Any),
             "setPrototypeOf" => builtin(self, "reflectSetPrototypeOf", checked, Ty::Boolean),
             "isExtensible" => builtin(self, "objectIsExtensible", checked, Ty::Boolean),
-            "preventExtensions" => builtin(self, "objectPreventExtensions", checked, Ty::Any),
+            // `Reflect.preventExtensions` answers the boolean `[[PreventExtensions]]`
+            // returns (§28.1.11); `Object.preventExtensions` answers the object.
+            "preventExtensions" => {
+                builtin(self, "reflectPreventExtensions", checked, Ty::Boolean)
+            }
             _ => unreachable!(),
         }
     }

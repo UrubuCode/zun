@@ -2125,7 +2125,7 @@ impl Interp<'_> {
                 // itself as the key: `proxy[sym] = v` used to store on the
                 // proxy object and never reach the handler.
                 if self
-                    .proxy_symbol_trap(object, symbol, "set", Some(value.clone()))?
+                    .proxy_symbol_set(object, symbol, value.clone())?
                     .is_some()
                 {
                     push(stack, value);

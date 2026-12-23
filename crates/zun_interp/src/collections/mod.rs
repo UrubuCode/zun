@@ -30,7 +30,7 @@ mod function_chain;
 mod host_inspection;
 pub(crate) use function_chain::InheritedStatic;
 mod promise;
-mod proxy;
+pub(crate) mod proxy;
 mod reflect;
 mod reflect_builtin;
 mod to_string_tag;
@@ -56,24 +56,6 @@ mod weak;
 /// `__settleMode` slot (as a float `Any`).
 pub(super) const SETTLE_RESOLVE: f64 = 0.0;
 pub(super) const SETTLE_REJECT: f64 = 1.0;
-
-/// How a reflective `Object`/`Reflect` operation on a possible proxy resolves.
-/// The descriptor-dependent statics (`getOwnPropertyDescriptor`,
-/// `defineProperty`, `getPrototypeOf`, `setPrototypeOf`, `isExtensible`,
-/// `preventExtensions`, `ownKeys`) consult this before touching the
-/// property-descriptor machinery (NUCLEUS #6): a proxy with the matching trap
-/// invokes it; a proxy without it, or any non-proxy object, operates on the
-/// underlying target directly.
-pub(super) enum ProxyRoute {
-    /// The handler defines the trap; invoke it with the target as the leading
-    /// positional argument (closure environment threaded first, as with the
-    /// `get`/`set`/`has`/`deleteProperty` traps).
-    Trap(zun_core::FunctionHandle, zun_gc::Obj),
-    /// A proxy without the trap: the operation falls back to its target.
-    Target(zun_gc::Obj),
-    /// Not a proxy: the operation runs on the object itself.
-    NotProxy,
-}
 
 /// Resolve a value to a heap object, following an `Any` payload. Promoted from
 /// the preamble closure of `call_managed_collection_inner` so extracted helper
@@ -341,6 +323,7 @@ impl<'a> Interp<'a> {
                 | "objectSeal"
                 | "objectIsSealed"
                 | "objectPreventExtensions"
+                | "reflectPreventExtensions"
                 | "objectIsExtensible"
                 | "objectHasOwn"
                 | "deleteStrict"
@@ -879,6 +862,7 @@ impl<'a> Interp<'a> {
             "objectSeal" => self.col_object_descriptor(name, args),
             "objectIsSealed" => self.col_object_descriptor(name, args),
             "objectPreventExtensions" => self.col_object_descriptor(name, args),
+            "reflectPreventExtensions" => self.col_object_descriptor(name, args),
             "objectIsExtensible" => self.col_object_descriptor(name, args),
             "objectPropertyIsEnumerable" => self.col_object_descriptor(name, args),
             "captureStackTrace" => self.col_object_descriptor(name, args),

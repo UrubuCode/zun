@@ -162,8 +162,7 @@ impl Interp<'_> {
             }
             ("Reflect", "preventExtensions") => {
                 let target = self.proto_box(arg(0));
-                self.call_managed_collection("objectPreventExtensions", &[target])?;
-                Ok(Value::Bool(true))
+                self.call_managed_collection("reflectPreventExtensions", &[target])
             }
             ("Reflect", "get") => {
                 let key = self.static_key(arg(1))?;

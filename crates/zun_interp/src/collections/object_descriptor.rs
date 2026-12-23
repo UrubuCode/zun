@@ -37,10 +37,18 @@ impl<'a> Interp<'a> {
     /// enumerability was tested on the proxy itself while
     /// `getOwnPropertyNames` already routed correctly.
     pub(crate) fn enumerability_holder(&mut self, obj: zun_gc::Obj) -> zun_gc::Obj {
-        match self.proxy_route(obj, "getOwnPropertyDescriptor") {
-            Ok(ProxyRoute::Target(target)) => target,
-            _ => obj,
-        }
+        zun_gc::with_current_heap(|heap| heap.proxy_target(obj)).unwrap_or(obj)
+    }
+
+    /// The object an integrity query reads and writes for `value`. A function
+    /// is an object, and both its extensibility and its own properties live in
+    /// its expando bag, so every one of `preventExtensions` / `isExtensible` /
+    /// `freeze` / `seal` has to route there or they disagree with each other.
+    pub(crate) fn integrity_receiver(value: &Value) -> Result<Value, RunError> {
+        Ok(match unbox_arg(value)? {
+            Value::Function(handle) => Value::Object(crate::function_expando_bag(handle)),
+            other => other,
+        })
     }
 
     pub(crate) fn descriptor_is_namespace(&self, token: u32) -> bool {
@@ -529,23 +537,23 @@ impl<'a> Interp<'a> {
                                 "TypeError: Property description must be an object".into(),
                             )
                         })?;
-                let obj = match self.proxy_route(proxy, "defineProperty")? {
-                    ProxyRoute::Trap(callback, target) => {
-                        let result = self.invoke_proxy_trap(
-                            callback,
-                            proxy,
-                            vec![Value::Object(target), key_value, Value::Object(desc)],
-                        )?;
-                        if strict {
-                            return Ok(Value::Object(proxy));
-                        }
-                        return Ok(Value::Bool(zun_gc::with_current_heap(|heap| {
-                            is_truthy(&result, heap)
-                        })));
+                // A proxy answers through `[[DefineOwnProperty]]` (§10.5.6).
+                if Self::is_proxy(proxy) {
+                    let key = crate::property_ops::prop_key(&key_value)
+                        .ok_or(RunError::BadToken)?;
+                    let ok = self.proxy_define_own_property(proxy, &key, desc)?;
+                    if !strict {
+                        return Ok(Value::Bool(ok));
                     }
-                    ProxyRoute::Target(target) => target,
-                    ProxyRoute::NotProxy => proxy,
-                };
+                    // `Object.defineProperty` is `DefinePropertyOrThrow`.
+                    if !ok {
+                        return Err(self.proto_type_error(
+                            "'defineProperty' on proxy: trap returned falsish",
+                        ));
+                    }
+                    return Ok(Value::Object(proxy));
+                }
+                let obj = proxy;
                 self.seed_bag_with_served_property(&args[0], obj, &key_value)?;
                 let defined = self.define_property_native(
                     &[Value::Object(obj), key_value, Value::Object(desc)],
@@ -845,31 +853,24 @@ impl<'a> Interp<'a> {
                         }
                     }
                 }
-                let proxy =
+                let obj =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
+                // A proxy answers through `[[GetOwnProperty]]` (§10.5.5),
+                // which runs the trap and then checks every invariant the
+                // result has to satisfy against the target.
+                if Self::is_proxy(obj) {
+                    let key = crate::property_ops::prop_key(args.get(1).ok_or(RunError::BadToken)?)
+                        .ok_or(RunError::BadToken)?;
+                    return Ok(match self.proxy_get_own_property(obj, &key)? {
+                        Some(descriptor) => Value::Object(descriptor),
+                        None => Value::Void,
+                    });
+                }
                 let key = match args.get(1).ok_or(RunError::BadToken)? {
                     Value::Str(key) => key.to_string(),
                     other => match crate::property_ops::prop_key(other) {
                         Some(crate::property_ops::PropKey::Str(text)) => text,
                         Some(crate::property_ops::PropKey::Sym(symbol)) => {
-                            // A symbol key routes through the same proxy surface
-                            // as a string key: a `getOwnPropertyDescriptor` trap
-                            // sees the symbol, otherwise the descriptor is read
-                            // from the proxied target (or the object itself).
-                            let key_value = other.clone();
-                            let obj =
-                                match self.proxy_route(proxy, "getOwnPropertyDescriptor")? {
-                                    ProxyRoute::Trap(callback, target) => {
-                                        let result = self.invoke_proxy_trap(
-                                            callback,
-                                            proxy,
-                                            vec![Value::Object(target), key_value],
-                                        )?;
-                                        return Ok(result);
-                                    }
-                                    ProxyRoute::Target(target) => target,
-                                    ProxyRoute::NotProxy => proxy,
-                                };
                             return Ok(match self.build_symbol_descriptor(obj, symbol) {
                                 Some(descriptor) => Value::Object(descriptor),
                                 None => Value::Void,
@@ -877,18 +878,6 @@ impl<'a> Interp<'a> {
                         }
                         _ => return Err(RunError::BadToken),
                     },
-                };
-                let obj = match self.proxy_route(proxy, "getOwnPropertyDescriptor")? {
-                    ProxyRoute::Trap(callback, target) => {
-                        let result = self.invoke_proxy_trap(
-                            callback,
-                            proxy,
-                            vec![Value::Object(target), Value::Str(key.clone().into())],
-                        )?;
-                        return Ok(result);
-                    }
-                    ProxyRoute::Target(target) => target,
-                    ProxyRoute::NotProxy => proxy,
                 };
                 match self.build_descriptor(obj, &key)? {
                     Some(descriptor) => Ok(Value::Object(descriptor)),
@@ -1115,27 +1104,18 @@ impl<'a> Interp<'a> {
                 }
                 let proxy =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                // `getOwnPropertyNames(proxy)` consults the `ownKeys` trap and
-                // keeps the *string* keys of its validated result.
-                if let Some(list) = self.proxy_own_keys_list(proxy)? {
-                    let kept = zun_gc::with_current_heap_mut(|heap| {
-                        let count = heap.array_len(list).unwrap_or(0);
-                        let entries: Vec<zun_core::Any> = (0..count)
-                            .filter_map(|index| heap.array_get(list, index))
-                            .filter(|entry| entry.as_symbol().is_none())
-                            .collect();
-                        let kept = heap.alloc_array(entries.len());
-                        for (at, entry) in entries.into_iter().enumerate() {
-                            let _ = heap.array_set(kept, at, entry);
-                        }
-                        kept
-                    });
+                // `getOwnPropertyNames(proxy)` consults `[[OwnPropertyKeys]]`
+                // (§10.5.11) and keeps the *string* keys of its result.
+                if Self::is_proxy(proxy) {
+                    let keys: Vec<crate::property_ops::PropKey> = self
+                        .proxy_own_property_keys(proxy)?
+                        .into_iter()
+                        .filter(|key| matches!(key, crate::property_ops::PropKey::Str(_)))
+                        .collect();
+                    let kept = self.prop_keys_array(&keys);
                     return Ok(Value::Object(kept));
                 }
-                let obj = match self.proxy_route(proxy, "ownKeys")? {
-                    ProxyRoute::Target(target) => target,
-                    _ => proxy,
-                };
+                let obj = proxy;
                 let names = self.object_own_names(obj)?;
                 let array = zun_gc::with_current_heap_mut(|heap| {
                     let array = heap.alloc_array(names.len());
@@ -1177,7 +1157,9 @@ impl<'a> Interp<'a> {
                 // is: one trap call, the trap's own order, strings and symbols
                 // together.
                 if let Some(proxy) = args.first().and_then(object) {
-                    if let Some(list) = self.proxy_own_keys_list(proxy)? {
+                    if Self::is_proxy(proxy) {
+                        let keys = self.proxy_own_property_keys(proxy)?;
+                        let list = self.prop_keys_array(&keys);
                         return Ok(Value::Object(list));
                     }
                 }
@@ -1248,25 +1230,15 @@ impl<'a> Interp<'a> {
                 // A proxy answers through its `ownKeys` trap, keeping the
                 // *symbol* keys of its validated result. Reading the proxy
                 // object's own symbol table instead always reported none.
-                if let Some(list) = self.proxy_own_keys_list(obj)? {
-                    let kept = zun_gc::with_current_heap_mut(|heap| {
-                        let count = heap.array_len(list).unwrap_or(0);
-                        let entries: Vec<zun_core::Any> = (0..count)
-                            .filter_map(|index| heap.array_get(list, index))
-                            .filter(|entry| entry.as_symbol().is_some())
-                            .collect();
-                        let kept = heap.alloc_array(entries.len());
-                        for (at, entry) in entries.into_iter().enumerate() {
-                            let _ = heap.array_set(kept, at, entry);
-                        }
-                        kept
-                    });
+                if Self::is_proxy(obj) {
+                    let keys: Vec<crate::property_ops::PropKey> = self
+                        .proxy_own_property_keys(obj)?
+                        .into_iter()
+                        .filter(|key| matches!(key, crate::property_ops::PropKey::Sym(_)))
+                        .collect();
+                    let kept = self.prop_keys_array(&keys);
                     return Ok(Value::Object(kept));
                 }
-                let obj = match self.proxy_route(obj, "ownKeys")? {
-                    ProxyRoute::Target(target) => target,
-                    _ => obj,
-                };
                 let symbols = zun_gc::with_current_heap(|heap| heap.dynamic_symbol_keys(obj));
                 let array = zun_gc::with_current_heap_mut(|heap| {
                     let array = heap.alloc_array(symbols.len());
@@ -1283,6 +1255,15 @@ impl<'a> Interp<'a> {
                 let Some(obj) = object(arg) else {
                     return Ok(arg.clone());
                 };
+                // `SetIntegrityLevel(O, sealed)` (§7.3.15) over the proxy's
+                // own internal methods.
+                if Self::is_proxy(obj) {
+                    let level = crate::collections::proxy::integrity::IntegrityLevel::Sealed;
+                    if !self.set_integrity_level(obj, level)? {
+                        return Err(self.proto_type_error("Cannot seal"));
+                    }
+                    return Ok(Value::Object(obj));
+                }
                 if self.apply_nondynamic_integrity(obj, 2)? {
                     return Ok(Value::Object(obj));
                 }
@@ -1297,38 +1278,55 @@ impl<'a> Interp<'a> {
                 let Some(obj) = object(arg) else {
                     return Ok(Value::Bool(true));
                 };
+                // `TestIntegrityLevel(O, sealed)` (§7.3.16).
+                if Self::is_proxy(obj) {
+                    let level = crate::collections::proxy::integrity::IntegrityLevel::Sealed;
+                    return Ok(Value::Bool(self.test_integrity_level(obj, level)?));
+                }
                 if let Some((level, len)) = zun_gc::with_current_heap(|heap| {
                     heap.array_len(obj)
                         .map(|len| (heap.array_integrity(obj), len))
                 }) {
                     return Ok(Value::Bool(level >= 2 || (level >= 1 && len == 0)));
                 }
-                let is_dynamic = zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj));
-                let sealed = if is_dynamic {
-                    zun_gc::with_current_heap(|heap| heap.dynamic_is_sealed(obj))
-                } else {
-                    // An object with no property table was never sealed
-                    // (sealing gives it one) and can still gain own properties.
-                    // A proxy keeps its historical answer: its integrity
-                    // queries are not routed through the target here.
-                    zun_gc::with_current_heap(|heap| heap.proxy_target(obj).is_some())
-                };
+                // An object with no property table was never sealed (sealing
+                // gives it one) and can still gain own properties.
+                let sealed = zun_gc::with_current_heap(|heap| {
+                    heap.is_dynamic_object(obj) && heap.dynamic_is_sealed(obj)
+                });
                 Ok(Value::Bool(sealed))
+            }
+            // `Reflect.preventExtensions(target)` (§28.1.11): the boolean
+            // `[[PreventExtensions]]` answers. `Object.preventExtensions`
+            // (§20.1.2.19) answers the object and throws on a false answer.
+            "reflectPreventExtensions" => {
+                let arg = args.first().ok_or(RunError::BadToken)?;
+                let Some(obj) = object(&Self::integrity_receiver(arg)?) else {
+                    return Ok(Value::Bool(true));
+                };
+                if Self::is_proxy(obj) {
+                    return Ok(Value::Bool(self.proxy_prevent_extensions(obj)?));
+                }
+                self.call_managed_collection("objectPreventExtensions", args)?;
+                Ok(Value::Bool(true))
             }
             "objectPreventExtensions" => {
                 // `Object.preventExtensions(primitive)` is the identity.
                 let arg = args.first().ok_or(RunError::BadToken)?;
-                let Some(proxy) = object(arg) else {
+                // A function is an object: extensions are prevented on the
+                // expando bag `objectIsExtensible` reads the answer back from.
+                let routed = Self::integrity_receiver(arg)?;
+                let Some(obj) = object(&routed) else {
                     return Ok(arg.clone());
                 };
-                let obj = match self.proxy_route(proxy, "preventExtensions")? {
-                    ProxyRoute::Trap(callback, target) => {
-                        self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
-                        return Ok(Value::Object(proxy));
+                if Self::is_proxy(obj) {
+                    if !self.proxy_prevent_extensions(obj)? {
+                        return Err(self.proto_type_error(
+                            "'preventExtensions' on proxy: trap returned falsish",
+                        ));
                     }
-                    ProxyRoute::Target(target) => target,
-                    ProxyRoute::NotProxy => proxy,
-                };
+                    return Ok(arg.clone());
+                }
                 if self.apply_nondynamic_integrity(obj, 1)? {
                     return Ok(Value::Object(obj));
                 }
@@ -1346,25 +1344,14 @@ impl<'a> Interp<'a> {
                 // answer `false` where node answers `true`. Its expando bag is
                 // the dynamic object that carries both facts, so route to it.
                 let raw = args.first().ok_or(RunError::BadToken)?;
-                let routed = match unbox_arg(raw)? {
-                    Value::Function(handle) => {
-                        Value::Object(crate::function_expando_bag(handle))
-                    }
-                    other => other,
-                };
+                let routed = Self::integrity_receiver(raw)?;
                 let arg = &routed;
-                let Some(proxy) = object(arg) else {
+                let Some(obj) = object(arg) else {
                     return Ok(Value::Bool(false));
                 };
-                let obj = match self.proxy_route(proxy, "isExtensible")? {
-                    ProxyRoute::Trap(callback, target) => {
-                        let result =
-                            self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
-                        return Ok(Value::Bool(matches!(result, Value::Bool(true))));
-                    }
-                    ProxyRoute::Target(target) => target,
-                    ProxyRoute::NotProxy => proxy,
-                };
+                if Self::is_proxy(obj) {
+                    return Ok(Value::Bool(self.proxy_is_extensible(obj)?));
+                }
                 if let Some(level) = zun_gc::with_current_heap(|heap| {
                     heap.array_len(obj).map(|_| heap.array_integrity(obj))
                 }) {
@@ -1463,7 +1450,14 @@ impl<'a> Interp<'a> {
                 // other object is `"object"`. `null` is `"object"` and
                 // `undefined`/absent is `"undefined"`, as in JavaScript.
                 let classify_object = |obj: zun_gc::Obj| {
-                    // A proxy is callable exactly when its (innermost) target is.
+                    // A proxy carries the `[[Call]]` brand it took from its
+                    // target when it was created (§10.5.14): `revoke()`
+                    // replaces the target, and reading callability off the
+                    // replacement made `typeof` of a revoked callable proxy
+                    // answer `"object"`.
+                    if zun_gc::with_current_heap(|heap| heap.proxy_is_callable(obj)) {
+                        return "function";
+                    }
                     let mut obj = obj;
                     while let Some(inner) =
                         zun_gc::with_current_heap(|heap| heap.proxy_target(obj))

@@ -882,6 +882,17 @@ impl<'a> Interp<'a> {
                 let Some(obj) = object(&routed) else {
                     return Ok(raw.clone());
                 };
+                // A proxy is frozen through its own internal methods
+                // (`SetIntegrityLevel`, §7.3.15): the trap order is
+                // observable, and freezing the proxy record instead froze
+                // nothing a handler could see.
+                if Self::is_proxy(obj) {
+                    let level = crate::collections::proxy::integrity::IntegrityLevel::Frozen;
+                    if !self.set_integrity_level(obj, level)? {
+                        return Err(self.proto_type_error("Cannot freeze"));
+                    }
+                    return Ok(answer(obj));
+                }
                 if self.apply_nondynamic_integrity(obj, 3)? {
                     return Ok(answer(obj));
                 }
@@ -902,6 +913,13 @@ impl<'a> Interp<'a> {
                 let Some(obj) = object(arg) else {
                     return Ok(Value::Bool(true));
                 };
+                // `TestIntegrityLevel` (§7.3.16) over the proxy's own internal
+                // methods; the record itself used to answer `true` for every
+                // proxy.
+                if Self::is_proxy(obj) {
+                    let level = crate::collections::proxy::integrity::IntegrityLevel::Frozen;
+                    return Ok(Value::Bool(self.test_integrity_level(obj, level)?));
+                }
                 if let Some(level_len) = zun_gc::with_current_heap(|heap| {
                     heap.array_len(obj)
                         .map(|len| (heap.array_integrity(obj), len))
@@ -911,16 +929,11 @@ impl<'a> Interp<'a> {
                 if let Some(len) = crate::typed_arrays::element_len(obj) {
                     return Ok(Value::Bool(len == 0));
                 }
-                let is_dynamic = zun_gc::with_current_heap(|heap| heap.is_dynamic_object(obj));
                 // An object with no property table was never frozen (freezing
-                // gives it one), and it can still gain own properties. A proxy
-                // keeps its historical answer: its integrity queries are not
-                // routed through the target here.
-                let frozen = if is_dynamic {
-                    zun_gc::with_current_heap(|heap| heap.dynamic_is_frozen(obj))
-                } else {
-                    zun_gc::with_current_heap(|heap| heap.proxy_target(obj).is_some())
-                };
+                // gives it one), and it can still gain own properties.
+                let frozen = zun_gc::with_current_heap(|heap| {
+                    heap.is_dynamic_object(obj) && heap.dynamic_is_frozen(obj)
+                });
                 Ok(Value::Bool(frozen))
             }
             "objectCreate" => {
@@ -1089,17 +1102,13 @@ impl<'a> Interp<'a> {
                 }
                 let proxy =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let obj = match self.proxy_route(proxy, "getPrototypeOf")? {
-                    ProxyRoute::Trap(callback, target) => {
-                        let result =
-                            self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
-                        let boxed = zun_gc::with_current_heap_mut(|heap| result.box_any(heap))
-                            .unwrap_or_else(zun_core::Any::null);
-                        return Ok(Value::Any(boxed));
-                    }
-                    ProxyRoute::Target(target) => target,
-                    ProxyRoute::NotProxy => proxy,
-                };
+                if Self::is_proxy(proxy) {
+                    let found = self.proxy_get_prototype_of(proxy)?;
+                    let boxed = zun_gc::with_current_heap_mut(|heap| found.box_any(heap))
+                        .unwrap_or_else(zun_core::Any::null);
+                    return Ok(Value::Any(boxed));
+                }
+                let obj = proxy;
                 if let Some(class_proto) = self.instance_class_prototype(obj) {
                     return Ok(Value::Any(zun_core::Any::object(
                         class_proto.addr() as usize
@@ -1449,25 +1458,19 @@ impl<'a> Interp<'a> {
                 }
                 let proxy =
                     object(args.first().ok_or(RunError::BadToken)?).ok_or(RunError::BadToken)?;
-                let obj = match self.proxy_route(proxy, "setPrototypeOf")? {
-                    ProxyRoute::Trap(callback, target) => {
-                        let prototype = args.get(1).ok_or(RunError::BadToken)?.clone();
-                        let ok = self
-                            .invoke_proxy_trap(callback, proxy, vec![Value::Object(target), prototype])?;
-                        let ok = zun_gc::with_current_heap(|heap| is_truthy(&ok, heap));
-                        if reflect {
-                            return Ok(Value::Bool(ok));
-                        }
-                        if !ok {
-                            return Err(RunError::Native(
-                                "TypeError: 'setPrototypeOf' on proxy: trap returned falsish".into(),
-                            ));
-                        }
-                        return Ok(Value::Object(proxy));
+                if Self::is_proxy(proxy) {
+                    let prototype = args.get(1).ok_or(RunError::BadToken)?.clone();
+                    let ok = self.proxy_set_prototype_of(proxy, prototype)?;
+                    if reflect {
+                        return Ok(Value::Bool(ok));
                     }
-                    ProxyRoute::Target(target) => target,
-                    ProxyRoute::NotProxy => proxy,
-                };
+                    if !ok {
+                        return Err(self
+                            .proto_type_error("'setPrototypeOf' on proxy: trap returned falsish"));
+                    }
+                    return Ok(Value::Object(proxy));
+                }
+                let obj = proxy;
                 // A typed instance keeps its relinked prototype in its expando
                 // bag; an explicit `Object.prototype` link must stay explicit
                 // there, because the default link would fall back to the class

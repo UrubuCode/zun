@@ -605,109 +605,10 @@ impl<'a> Interp<'a> {
         }
     }
 
-    /// Classify how a reflective operation on `obj` resolves for a given trap
-    /// name (see [`ProxyRoute`]). A proxy with the trap routes through it; a
-    /// proxy without it falls back to its target; a plain object operates on
-    /// itself.
-    pub(crate) fn proxy_route(
-        &mut self,
-        obj: zun_gc::Obj,
-        trap: &str,
-    ) -> Result<ProxyRoute, RunError> {
-        if zun_gc::with_current_heap(|heap| heap.proxy_is_revoked(obj)) {
-            return Err(self.revoked_proxy_error(trap));
-        }
-        Ok(match zun_gc::with_current_heap(|heap| heap.proxy_target(obj)) {
-            Some(target) => match zun_gc::with_current_heap(|heap| heap.proxy_trap(obj, trap)) {
-                Some(callback) => ProxyRoute::Trap(callback, target),
-                None => ProxyRoute::Target(target),
-            },
-            None => ProxyRoute::NotProxy,
-        })
-    }
-
-    /// A proxy's `ownKeys` trap result, validated as the specification's
-    /// `[[OwnPropertyKeys]]` requires: every entry is a string or a symbol, no
-    /// key repeats, and no non-configurable own key of the target is dropped.
-    /// `None` when `obj` is not a proxy, or has no such trap.
-    ///
-    /// One trap call answers for all three reflective surfaces
-    /// (`Reflect.ownKeys`, `getOwnPropertyNames`, `getOwnPropertySymbols`),
-    /// each keeping the entries it reports. `Reflect.ownKeys` used to compose
-    /// the other two and so called the trap twice.
-    pub(crate) fn proxy_own_keys_list(
-        &mut self,
-        obj: zun_gc::Obj,
-    ) -> Result<Option<zun_gc::Obj>, RunError> {
-        let ProxyRoute::Trap(callback, target) = self.proxy_route(obj, "ownKeys")? else {
-            return Ok(None);
-        };
-        let result = self.invoke_proxy_trap(callback, obj, vec![Value::Object(target)])?;
-        let list = object(&result).and_then(|list| {
-            zun_gc::with_current_heap(|heap| heap.array_len(list)).map(|len| (list, len))
-        });
-        let Some((list, count)) = list else {
-            return Err(RunError::Native(
-                "TypeError: proxy ownKeys trap result is not a list".to_string(),
-            ));
-        };
-        let mut names: Vec<String> = Vec::new();
-        let mut symbols: Vec<zun_core::SymbolId> = Vec::new();
-        for index in 0..count {
-            let entry = zun_gc::with_current_heap(|heap| heap.array_get(list, index))
-                .ok_or(RunError::BadToken)?;
-            let duplicate = if let Some(symbol) = entry.as_symbol() {
-                let seen = symbols.contains(&symbol);
-                symbols.push(symbol);
-                seen
-            } else if let Ok(Value::Str(text)) = unbox_arg(&Value::Any(entry)) {
-                let name = text.to_string();
-                let seen = names.contains(&name);
-                names.push(name);
-                seen
-            } else {
-                return Err(RunError::Native(
-                    "TypeError: proxy ownKeys trap result entry is not a string or symbol"
-                        .to_string(),
-                ));
-            };
-            if duplicate {
-                return Err(self.proxy_own_keys_error(
-                    "'ownKeys' on proxy: trap returned duplicate entries",
-                ));
-            }
-        }
-        // A non-configurable own key of the target cannot be hidden.
-        for name in self.object_own_names(target)? {
-            if !names.contains(&name)
-                && !zun_gc::with_current_heap(|heap| heap.dynamic_can_delete(target, &name))
-            {
-                return Err(self.proxy_own_keys_error(&format!(
-                    "'ownKeys' on proxy: trap result did not include '{name}'"
-                )));
-            }
-        }
-        for symbol in zun_gc::with_current_heap(|heap| heap.dynamic_symbol_keys(target)) {
-            if !symbols.contains(&symbol)
-                && !zun_gc::with_current_heap(|heap| {
-                    heap.dynamic_is_symbol_configurable(target, symbol)
-                })
-            {
-                let label = zun_gc::with_current_heap(|heap| {
-                    heap.symbol_description(symbol).unwrap_or_default().to_owned()
-                });
-                return Err(self.proxy_own_keys_error(&format!(
-                    "'ownKeys' on proxy: trap result did not include 'Symbol({label})'"
-                )));
-            }
-        }
-        Ok(Some(list))
-    }
-
     /// The own enumerable *symbol* keys of a proxy and their values, through
-    /// the same traps as [`Self::proxy_own_entries`]: `ownKeys` offers them,
-    /// `getOwnPropertyDescriptor` decides enumerability, `get` reads them.
-    /// `None` when `obj` is not a proxy with an `ownKeys` trap.
+    /// its internal methods: `[[OwnPropertyKeys]]` offers them,
+    /// `[[GetOwnProperty]]` decides enumerability, `[[Get]]` reads them.
+    /// `None` when `obj` is not a proxy.
     ///
     /// `Object.assign` and object spread read a source's symbol store
     /// directly, which for a proxy is empty, so a symbol key the trap offered
@@ -716,160 +617,69 @@ impl<'a> Interp<'a> {
         &mut self,
         obj: zun_gc::Obj,
     ) -> Result<Option<Vec<(zun_core::SymbolId, Value)>>, RunError> {
-        let Some(list) = self.proxy_own_keys_list(obj)? else {
+        if !Self::is_proxy(obj) {
             return Ok(None);
-        };
-        let count = zun_gc::with_current_heap(|heap| heap.array_len(list)).unwrap_or(0);
-        let symbols: Vec<zun_core::SymbolId> = (0..count)
-            .filter_map(|index| zun_gc::with_current_heap(|heap| heap.array_get(list, index)))
-            .filter_map(|entry| entry.as_symbol())
-            .collect();
-        let descriptor = match self.proxy_route(obj, "getOwnPropertyDescriptor")? {
-            ProxyRoute::Trap(callback, target) => Some((callback, target)),
-            _ => None,
-        };
+        }
+        let keys = self.proxy_own_property_keys(obj)?;
         let mut out: Vec<(zun_core::SymbolId, Value)> = Vec::new();
-        for symbol in symbols {
-            let enumerable = match descriptor {
-                Some((callback, target)) => {
-                    let got = self.invoke_proxy_trap(
-                        callback,
-                        obj,
-                        vec![
-                            Value::Object(target),
-                            Value::Any(zun_core::Any::symbol(symbol)),
-                        ],
-                    )?;
-                    object(&got).is_some_and(|got| {
-                        zun_gc::with_current_heap(|heap| {
-                            heap.dynamic_get(got, "enumerable")
-                                .and_then(|any| Value::unbox_any(any, heap))
-                        })
-                        .is_some_and(|flag| matches!(flag, Value::Bool(true)))
-                    })
-                }
-                None => zun_gc::with_current_heap(|heap| {
-                    heap.proxy_target(obj)
-                        .is_some_and(|target| heap.dynamic_is_symbol_enumerable(target, symbol))
-                }),
+        for key in keys {
+            let crate::property_ops::PropKey::Sym(symbol) = key else {
+                continue;
             };
-            if !enumerable {
+            let key = crate::property_ops::PropKey::Sym(symbol);
+            let Some(descriptor) = self.proxy_get_own_property(obj, &key)? else {
+                continue;
+            };
+            if crate::property_ops::Desc::parse(descriptor).enumerable != Some(true) {
                 continue;
             }
             // The descriptor says the key is there, so it is copied even when
             // the read finds nothing: a trapless `get` reads the target, which
             // need not hold a key the `ownKeys` trap invented.
-            let value = self
-                .proxy_dynamic_get_symbol(obj, symbol)?
-                .unwrap_or(Value::Void);
+            let value = self.proxy_get(obj, &key, Value::Object(obj))?;
             out.push((symbol, value));
         }
         Ok(Some(out))
     }
 
-    /// A thrown `TypeError` for a broken `ownKeys` invariant.
-    fn proxy_own_keys_error(&mut self, message: &str) -> RunError {
-        match self.new_error_object("TypeError", message) {
-            Some(error) => RunError::Thrown(Value::Object(error)),
-            None => RunError::Native(format!("TypeError: {message}")),
-        }
-    }
-
     /// The own enumerable string keys of a proxy, and optionally their values,
-    /// resolved the way `EnumerableOwnPropertyNames` does: the `ownKeys` trap
-    /// supplies the candidate keys and the `getOwnPropertyDescriptor` trap
-    /// decides which of them are enumerable. Answers `None` for an object that
-    /// is not a proxy, and for a proxy with neither trap -- there its target
-    /// answers for it, which [`Self::enumerability_holder`] already arranges.
+    /// resolved the way `EnumerableOwnPropertyNames` (§7.3.23) does:
+    /// `[[OwnPropertyKeys]]` supplies the candidate keys and
+    /// `[[GetOwnProperty]]` decides which of them are enumerable. `None` for
+    /// an object that is not a proxy.
     ///
-    /// Without this, a proxy that *did* define the traps reported no own keys
-    /// at all: `Object.keys`, `Object.values`, `Object.entries` and
-    /// `JSON.stringify` all read the proxy object's own (empty) property table
-    /// and answered as if it held nothing.
+    /// Without this, a proxy reported no own keys at all: `Object.keys`,
+    /// `Object.values`, `Object.entries` and `JSON.stringify` all read the
+    /// proxy object's own (empty) property table.
     pub(crate) fn proxy_own_entries(
         &mut self,
         proxy: zun_gc::Obj,
         read_values: bool,
     ) -> Result<Option<Vec<(String, Value)>>, RunError> {
-        let descriptor = match self.proxy_route(proxy, "getOwnPropertyDescriptor")? {
-            ProxyRoute::Trap(callback, target) => Some((callback, target)),
-            ProxyRoute::Target(_) => None,
-            ProxyRoute::NotProxy => return Ok(None),
-        };
-        let keys: Vec<String> = match self.proxy_route(proxy, "ownKeys")? {
-            ProxyRoute::Trap(callback, target) => {
-                let result = self.invoke_proxy_trap(callback, proxy, vec![Value::Object(target)])?;
-                let list = object(&result).and_then(|list| {
-                    zun_gc::with_current_heap(|heap| heap.array_len(list)).map(|len| (list, len))
-                });
-                let Some((list, count)) = list else {
-                    return Err(RunError::Native(
-                        "TypeError: proxy ownKeys trap result is not a list".to_string(),
-                    ));
-                };
-                (0..count)
-                    .filter_map(|index| {
-                        zun_gc::with_current_heap(|heap| heap.array_get(list, index))
-                    })
-                    .filter(|entry| entry.as_symbol().is_none())
-                    .filter_map(|entry| match unbox_arg(&Value::Any(entry)) {
-                        Ok(Value::Str(text)) => Some(text.to_string()),
-                        _ => None,
-                    })
-                    .collect()
-            }
-            // No `ownKeys` trap: the candidates are the target's own names,
-            // which the descriptor trap then filters.
-            ProxyRoute::Target(target) => match descriptor {
-                Some(_) => self.object_own_names(target)?,
-                None => return Ok(None),
-            },
-            ProxyRoute::NotProxy => return Ok(None),
-        };
-        // Without a descriptor trap, enumerability is the target's own.
-        let inherent: Vec<String> = match descriptor {
-            Some(_) => Vec::new(),
-            None => {
-                let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(proxy))
-                else {
-                    return Ok(None);
-                };
-                self.object_own_entries_impl(target, false)?
-                    .into_iter()
-                    .map(|(key, _)| key)
-                    .collect()
-            }
-        };
+        if !Self::is_proxy(proxy) {
+            return Ok(None);
+        }
+        let keys = self.proxy_own_property_keys(proxy)?;
         let mut out: Vec<(String, Value)> = Vec::with_capacity(keys.len());
         for key in keys {
-            let enumerable = match descriptor {
-                Some((callback, target)) => {
-                    let got = self.invoke_proxy_trap(
-                        callback,
-                        proxy,
-                        vec![Value::Object(target), Value::Str(key.clone().into())],
-                    )?;
-                    // An absent `enumerable` field completes to `false`, and a
-                    // trap that answers `undefined` reports no such property.
-                    object(&got).is_some_and(|got| {
-                        zun_gc::with_current_heap(|heap| {
-                            heap.dynamic_get(got, "enumerable")
-                                .and_then(|any| Value::unbox_any(any, heap))
-                        })
-                        .is_some_and(|flag| matches!(flag, Value::Bool(true)))
-                    })
-                }
-                None => inherent.contains(&key),
+            let crate::property_ops::PropKey::Str(name) = &key else {
+                continue;
             };
-            if !enumerable {
+            let name = name.clone();
+            // An absent `enumerable` field completes to `false`, and a trap
+            // that answers `undefined` reports no such property.
+            let Some(descriptor) = self.proxy_get_own_property(proxy, &key)? else {
+                continue;
+            };
+            if crate::property_ops::Desc::parse(descriptor).enumerable != Some(true) {
                 continue;
             }
             let value = if read_values {
-                self.proxy_dynamic_get(proxy, &key)?
+                self.proxy_get(proxy, &key, Value::Object(proxy))?
             } else {
                 Value::Void
             };
-            out.push((key, value));
+            out.push((name, value));
         }
         Ok(Some(out))
     }
