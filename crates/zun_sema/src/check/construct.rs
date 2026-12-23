@@ -64,6 +64,23 @@ impl Checker<'_> {
         })
     }
 
+    /// The name of class `class` when the program's source passes its prototype
+    /// to `setPrototypeOf`. A relink spelled another way is not seen.
+    fn relinked_class_name(&self, class: u32) -> Option<String> {
+        let name = self
+            .classes_by_name
+            .iter()
+            .find(|(_, &index)| index == class)
+            .map(|(name, _)| name.split('#').next().unwrap_or(name).to_string())?;
+        // The built-in classes are never relinked this way.
+        if self.classes[class as usize].span_start >= self.prelude_start {
+            return None;
+        }
+        let own = &self.source[..self.source.len().min(self.prelude_start as usize)];
+        own.contains(&format!("setPrototypeOf({name}.prototype"))
+            .then_some(name)
+    }
+
     /// Lower `super.method(args)` (`method = Some(name)`) and `super(args)`
     /// (`method = None`, constructor chaining). Both become a *direct*
     /// (non-virtual) call to the base class's implementation with `this` as the
@@ -146,6 +163,47 @@ impl Checker<'_> {
             Some(m) => (self.text(m).to_string(), m.span),
             None => ("constructor".to_string(), span),
         };
+        // §13.3.7.3 GetSuperBase reads the home object's prototype at every
+        // call. A program that relinks this class's prototype therefore gets the
+        // dynamic lookup instead of the direct call to the declared base.
+        if method.is_some() {
+            if let Some(own) = self.relinked_class_name(this_class) {
+                let elements = args
+                    .iter()
+                    .map(|arg| match arg {
+                        ast::Expr::Spread { expr, .. } => ast::ArrayElement::Spread((**expr).clone()),
+                        other => ast::ArrayElement::Expr(other.clone()),
+                    })
+                    .collect();
+                let prototype = ast::Expr::Field {
+                    object: Box::new(ast::Expr::Ident(ast::synthetic_ident(&own))),
+                    field: ast::synthetic_ident("prototype"),
+                    span,
+                };
+                let found = ast::Expr::Field {
+                    object: Box::new(ast::Expr::MethodCall {
+                        receiver: Box::new(ast::Expr::Ident(ast::synthetic_ident("Object"))),
+                        method: ast::synthetic_ident("getPrototypeOf"),
+                        args: vec![prototype],
+                        span,
+                    }),
+                    field: ast::synthetic_ident(&mname),
+                    span,
+                };
+                return self.check_expr(
+                    cx,
+                    &ast::Expr::MethodCall {
+                        receiver: Box::new(found),
+                        method: ast::synthetic_ident("apply"),
+                        args: vec![
+                            ast::Expr::Ident(ast::synthetic_ident("this")),
+                            ast::Expr::ArrayLiteral { elements, span },
+                        ],
+                        span,
+                    },
+                );
+            }
+        }
         let replaced_on = (method.is_some() && self.is_replaced_method(base, &mname))
             .then(|| self.classes[this_class as usize].base_name.clone())
             .flatten();

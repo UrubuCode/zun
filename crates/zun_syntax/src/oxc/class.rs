@@ -361,25 +361,40 @@ fn convert_computed_field(
         .id
         .as_ref()
         .ok_or_else(|| vec!["OXC adapter requires a named class".to_owned()])?;
+    // §15.7.14: every computed key is evaluated, in source order, before any
+    // static field or static block runs.
+    let key_temp = crate::ast::synthetic_ident(&format!("__ck{n}"));
+    CLASS_TRAILING.with(|cells| {
+        cells.borrow_mut().push(Stmt::Let {
+            name: key_temp,
+            ty: None,
+            init: key,
+            span: member_span,
+        })
+    });
     if property.r#static {
+        // A static element like a `static {}` block, so that the two run
+        // interleaved in source order.
         let class_ref = Expr::Ident(Name {
             span: Span::new(class_id.span.start, class_id.span.end),
         });
-        CLASS_TRAILING.with(|cells| {
-            cells
-                .borrow_mut()
-                .push(Stmt::Expr(define(class_ref, key, value)))
+        fields.push(crate::ast::ClassField {
+            name: crate::ast::synthetic_ident(&format!("__cf{n}")),
+            decorators: Vec::new(),
+            ty: crate::ast::TypeAnnotation {
+                name: Name {
+                    span: Span::new(property.span.start, property.span.start),
+                },
+                is_array: false,
+                array_depth: 0,
+                nullable: false,
+            },
+            is_static: true,
+            is_private: true,
+            is_optional: false,
+            initializer: Some(Box::new(define(class_ref, Expr::Ident(key_temp), value))),
         });
     } else {
-        let key_temp = crate::ast::synthetic_ident(&format!("__ck{n}"));
-        CLASS_TRAILING.with(|cells| {
-            cells.borrow_mut().push(Stmt::Let {
-                name: key_temp,
-                ty: None,
-                init: key,
-                span: member_span,
-            })
-        });
         fields.push(crate::ast::ClassField {
             name: crate::ast::synthetic_ident(&format!("__cf{n}")),
             decorators: Vec::new(),
@@ -615,6 +630,37 @@ fn convert_static_block(
     Ok(())
 }
 
+/// Whether the program's own source declares a `get` / `set` accessor called
+/// `name`, or names it as the key of a `defineProperty` call.
+fn is_intercepted_name(source: &str, name: &str) -> bool {
+    // The prelude follows the program behind this marker.
+    let own = source
+        .split("\n//# zun:prelude\n")
+        .next()
+        .unwrap_or(source);
+    let is_identifier = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let accessor = ["get ", "set "].iter().any(|keyword| {
+        let spelled = format!("{keyword}{name}");
+        own.match_indices(&spelled).any(|(at, _)| {
+            !own[..at].chars().next_back().is_some_and(is_identifier)
+                && own[at + spelled.len()..].trim_start().starts_with('(')
+        })
+    });
+    accessor
+        || own.match_indices("defineProperty(").any(|(at, call)| {
+            own[at + call.len()..]
+                .split_once(',')
+                .is_some_and(|(_, rest)| {
+                    let rest = rest.trim_start();
+                    ['"', '\''].iter().any(|quote| {
+                        rest.strip_prefix(*quote)
+                            .and_then(|key| key.strip_prefix(name))
+                            .is_some_and(|after| after.starts_with(*quote))
+                    })
+                })
+        })
+}
+
 /// JS classes create fields by assignment: `this.name = …` in a constructor
 /// declares an `any` field (sema drops the ones a base declares).
 fn infer_constructor_fields(
@@ -677,6 +723,12 @@ fn infer_constructor_fields(
                 continue;
             }
             let field_name = &text[name_start..name_end];
+            // `(this as any).x = v` asks for an ordinary [[Set]]. Where the
+            // program also gives `x` an accessor or a descriptor, a declared
+            // slot would swallow the write.
+            if skip == 14 && is_intercepted_name(source, field_name) {
+                continue;
+            }
             let known = fields.iter().any(|field: &crate::ast::ClassField| {
                 source.get(field.name.span.start as usize..field.name.span.end as usize)
                     == Some(field_name)

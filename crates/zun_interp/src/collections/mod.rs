@@ -790,7 +790,9 @@ impl<'a> Interp<'a> {
             "arrayLikeFill" => self.col_array_construct(name, args),
             "arrayLikeReverse" => self.col_array_construct(name, args),
             "arrayLikePush" | "arrayLikePop" => self.col_array_construct(name, args),
-            "arrayFromArrayLike" | "arrayFromArgumentList" => self.col_array_construct(name, args),
+            "arrayFromArrayLike" | "arrayFromArgumentList" | "arraySearchReceiver" => {
+                self.col_array_construct(name, args)
+            }
             "destructOpen" => self.col_array_construct(name, args),
             "destructStep" => self.col_array_construct(name, args),
             "destructRest" => self.col_array_construct(name, args),
@@ -1012,6 +1014,13 @@ pub(super) fn stringify_any(any: zun_core::Any, heap: &zun_gc::Heap) -> Option<S
         Value::Object(obj) => {
             if let Some(big) = heap.bigint_value(obj) {
                 return Some(big.to_string());
+            }
+            // A regex element: `String([/a/])` is "/a/", so `[/a/] == "/a/"`
+            // is true. Without this the element stringified to nothing and
+            // the comparison was false, while `String(/a/)` on its own was
+            // right -- the two went down different paths.
+            if let Some(text) = regex_to_string(heap, obj) {
+                return Some(text);
             }
             let length = heap.array_len(obj)?;
             let parts: Vec<String> = (0..length)

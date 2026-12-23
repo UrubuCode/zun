@@ -410,6 +410,16 @@ pub const MODULE: crate::Module = crate::Module {
             effects: Effects::DEFAULT,
             imp: unavailable,
         },
+        // The receiver of a borrowed `indexOf` / `lastIndexOf` / `includes`:
+        // `arrayFromArrayLike`, except that a proxy passes through so the
+        // search runs its traps.
+        NativeFn {
+            name: "arraySearchReceiver",
+            params: &[Opaque],
+            ret: Array,
+            effects: Effects::DEFAULT,
+            imp: unavailable,
+        },
     ],
 };
 

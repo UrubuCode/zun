@@ -251,3 +251,140 @@ fn a_computed_field_name_is_converted_when_the_class_is_defined() {
         &["toString", "toString", "valuevalue"],
     );
 }
+
+#[test]
+fn a_concise_method_has_no_prototype_and_a_generator_method_does() {
+    agrees(
+        "method prototype",
+        r#"class Shape { area(): number { return 1; } *rows() { yield 1; } }
+           console.log("prototype" in (Shape.prototype.area as any));
+           console.log("prototype" in (Shape.prototype.rows as any));"#,
+        &["false", "true"],
+    );
+}
+
+#[test]
+fn a_static_super_write_runs_the_setter_on_the_receiver() {
+    agrees(
+        "static super write",
+        r#"class Base {
+             static get slot(): string { return "s-base"; }
+             static set slot(v: string) { (this as any).kept = v; }
+           }
+           class Writer extends Base {
+             static write(v: string): string {
+               super.slot = v;
+               return String((this as any).kept) + "," +
+                 Object.prototype.hasOwnProperty.call(Writer, "kept") + "," +
+                 Object.prototype.hasOwnProperty.call(Base, "kept");
+             }
+           }
+           console.log(Writer.write("sv"));
+           console.log(Writer.slot);"#,
+        &["sv,true,false", "s-base"],
+    );
+}
+
+#[test]
+fn a_computed_super_call_evaluates_the_key_then_the_argument() {
+    agrees(
+        "computed super call",
+        r#"const seen: string[] = [];
+           class Base { run(value: number): number { seen.push("method"); return value * 2; } }
+           class Child extends Base {
+             test(): number {
+               const key = () => { seen.push("key"); return "run"; };
+               const arg = () => { seen.push("arg"); return 4; };
+               return super[key()](arg());
+             }
+           }
+           console.log(new Child().test());
+           console.log(seen.join());"#,
+        &["8", "key,arg,method"],
+    );
+}
+
+#[test]
+fn super_follows_a_relinked_home_object() {
+    agrees(
+        "relinked super",
+        r#"class Base { who(): string { return "Base"; } }
+           class Middle extends Base { who(): string { return "Middle(" + super.who() + ")"; } }
+           class Replacement { who(): string { return "Replacement"; } }
+           const m = new Middle();
+           const saved: any = Object.getPrototypeOf(Middle.prototype);
+           console.log(m.who());
+           Object.setPrototypeOf(Middle.prototype, Replacement.prototype);
+           console.log(m.who());
+           Object.setPrototypeOf(Middle.prototype, saved);
+           console.log(m.who());"#,
+        &["Middle(Base)", "Middle(Replacement)", "Middle(Base)"],
+    );
+}
+
+#[test]
+fn computed_keys_run_before_static_elements() {
+    agrees(
+        "definition order",
+        r#"const log: string[] = [];
+           function k(name: string): string { log.push("key:" + name); return name; }
+           class Root {}
+           function heritage(): typeof Root { log.push("heritage"); return Root; }
+           class Timed extends heritage() {
+             static [k("a")]: string = (log.push("init:a"), "a");
+             static { log.push("block"); }
+             [k("m")](): string { return "m"; }
+             static [k("b")]: string = (log.push("init:b"), "b");
+           }
+           console.log(log.join("|"));
+           console.log((Timed as any).a + (Timed as any).b);"#,
+        &["heritage|key:a|key:m|key:b|init:a|block|init:b", "ab"],
+    );
+}
+
+#[test]
+fn an_any_cast_store_does_not_declare_a_field_over_a_descriptor_or_setter() {
+    agrees(
+        "any cast store",
+        r#"const proto: any = {};
+           Object.defineProperty(proto, "locked", { value: "proto", writable: false });
+           class Locked {
+             result: string;
+             constructor() {
+               try { (this as any).locked = "assigned"; this.result = "no-throw"; }
+               catch (e: any) { this.result = e.constructor.name; }
+             }
+           }
+           Object.setPrototypeOf(Locked.prototype, proto);
+           const l: any = new Locked();
+           console.log(l.result + "," + l.locked);
+
+           class Base {
+             constructor() { (this as any).value = "from-base"; }
+           }
+           class Derived extends Base {
+             stored: string = "field-init";
+             seen: string;
+             set value(v: string) { this.seen = v; this.stored = "setter"; }
+             get value(): string { return "getter"; }
+           }
+           const d: any = new Derived();
+           console.log(d.stored + "," + d.value + "," + Object.prototype.hasOwnProperty.call(d, "value"));"#,
+        &["TypeError,proto", "field-init,getter,false"],
+    );
+}
+
+#[test]
+fn for_in_visits_what_a_class_instance_inherits() {
+    agrees(
+        "for-in inherited",
+        r#"class Point { x: number = 1; method(): number { return 0; } }
+           (Point.prototype as any).inherited = "from-proto";
+           const seen: string[] = [];
+           const p = new Point();
+           for (const key in p) seen.push(key);
+           console.log(seen.join());
+           console.log(Object.keys(p).join());"#,
+        &["x,inherited", "x"],
+    );
+}

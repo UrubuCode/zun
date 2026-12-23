@@ -1063,10 +1063,22 @@ impl Interp<'_> {
                                     message.to_string()
                                 );
                             }
-                            zun_gc::with_current_heap_mut(|heap| {
+                            let reached = zun_gc::with_current_heap_mut(|heap| {
                                 heap.array_resize(object, wanted);
                                 heap.array_set_arguments_length(object, wanted);
+                                heap.array_len(object) == Some(wanted)
                             });
+                            if !reached {
+                                throw_native_arm!(
+                                    self,
+                                    body,
+                                    stack,
+                                    pc,
+                                    next - size,
+                                    "TypeError: Cannot delete property of [object Array]"
+                                        .to_string()
+                                );
+                            }
                         }
                     }
                     push(stack, value);

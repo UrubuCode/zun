@@ -246,6 +246,20 @@ impl Heap {
         }
     }
 
+    /// Make one element of an array non-configurable.
+    pub fn array_pin_index(&mut self, object: Obj, index: usize) {
+        if let Some(array) = self.arrays.get_mut(&(object.addr() as usize)) {
+            array.pin(index);
+        }
+    }
+
+    /// Whether an element of an array was defined `configurable: false`.
+    pub fn array_index_is_pinned(&self, object: Obj, index: usize) -> bool {
+        self.arrays
+            .get(&(object.addr() as usize))
+            .is_some_and(|array| array.is_pinned(index))
+    }
+
     pub fn array_integrity(&self, object: Obj) -> u8 {
         self.arrays
             .get(&(object.addr() as usize))

@@ -146,11 +146,37 @@ impl<'a> Interp<'a> {
                         }
                     }
                 } else {
+                    zun_gc::root!(held = obj);
                     keys = self
-                        .object_own_entries_impl(obj, false)?
+                        .object_own_entries_impl(held.get(), false)?
                         .into_iter()
                         .map(|(key, _)| key)
                         .collect();
+                    // §14.7.5.9: a class instance also enumerates what its
+                    // prototype chain holds, after its own keys.
+                    seen.extend(keys.iter().cloned());
+                    let mut current = self.instance_class_prototype(held.get());
+                    for _ in 0..256 {
+                        let Some(at) = current else { break };
+                        zun_gc::with_current_heap(|heap| {
+                            for key in heap.dynamic_keys(at).unwrap_or_default() {
+                                // An own key shadows, enumerable or not.
+                                if !heap.dynamic_has_own(held.get(), &key)
+                                    && seen.insert(key.clone())
+                                    && heap.dynamic_is_enumerable(at, &key)
+                                {
+                                    keys.push(key);
+                                }
+                            }
+                        });
+                        current = zun_gc::with_current_heap(|heap| {
+                            heap.dynamic_prototype(at)
+                                .and_then(|any| any.as_object())
+                                .map(|address| unsafe {
+                                    zun_gc::Obj::from_addr(address as *mut u64)
+                                })
+                        });
+                    }
                 }
                 let array = zun_gc::with_current_heap_mut(|heap| {
                     let array = heap.alloc_array(keys.len());

@@ -280,8 +280,13 @@ impl Checker<'_> {
                 if READ_ONLY.contains(&name.as_str())
                     && !args.iter().any(|a| matches!(a, ast::Expr::Spread { .. }))
                 {
-                    if let Some((from_id, _)) = zun_natives::resolve("array", "arrayFromArrayLike")
-                    {
+                    // The searches must not snapshot a proxy: they test each
+                    // index with `[[HasProperty]]` before reading it.
+                    let convert = match name.as_str() {
+                        "indexOf" | "lastIndexOf" | "includes" => "arraySearchReceiver",
+                        _ => "arrayFromArrayLike",
+                    };
+                    if let Some((from_id, _)) = zun_natives::resolve("array", convert) {
                         let source = self.check_expr(cx, &args[0]);
                         // A `null`/`undefined` receiver is a TypeError whose
                         // wording depends on the method; a statically known

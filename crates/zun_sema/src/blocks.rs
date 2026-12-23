@@ -82,7 +82,10 @@ impl<'a> Checker<'a> {
             {
                 if let Some(start) = Self::flush_position(&block.statements[index..]) {
                     while let Some(&class_idx) = self.pending_static_classes.front() {
-                        if self.classes[class_idx as usize].span_start >= start {
+                        // Also past the statements the class definition itself
+                        // left behind (heritage and computed-key temps), which
+                        // carry spans inside the class and run first (§15.7.14).
+                        if self.classes[class_idx as usize].span_end > start {
                             break;
                         }
                         self.pending_static_classes.pop_front();

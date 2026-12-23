@@ -28,21 +28,15 @@ impl<'a> Interp<'a> {
             return Ok(source);
         }
         // A proxy forwards `[Symbol.iterator]` to its target. Over an array the
-        // elements are read through the proxy (`length` then each index) so its
-        // traps observe the access; the snapshot then drives an array iterator.
+        // method is read through the proxy, and `%Array.prototype.values%` then
+        // walks the proxy itself, so its traps observe every step.
         if let Some(target) = zun_gc::with_current_heap(|heap| heap.proxy_target(source)) {
             let mut inner = target;
             while let Some(next) = zun_gc::with_current_heap(|heap| heap.proxy_target(inner)) {
                 inner = next;
             }
             if zun_gc::with_current_heap(|heap| heap.array_len(inner).is_some()) {
-                let snapshot = self.call_managed_collection(
-                    "arrayFromArrayLike",
-                    &[Value::Object(source)],
-                )?;
-                let snapshot = object(&snapshot).ok_or(RunError::BadToken)?;
-                return zun_gc::with_current_heap_mut(|heap| heap.alloc_array_iterator(snapshot))
-                    .ok_or(RunError::BadToken);
+                return self.proxy_array_iterator(source);
             }
             // `%TypedArray%.prototype[Symbol.iterator]` requires a real typed
             // array receiver: called on the proxy it throws, it does not
@@ -133,6 +127,33 @@ impl<'a> Interp<'a> {
         object(&result).ok_or_else(|| {
             RunError::Native("TypeError: [Symbol.iterator]() did not return an object".into())
         })
+    }
+
+    /// `GetIterator` of a proxy over an array.
+    fn proxy_array_iterator(&mut self, proxy: zun_gc::Obj) -> Result<zun_gc::Obj, RunError> {
+        zun_gc::root!(proxy = proxy);
+        let key = crate::property_ops::PropKey::Sym(zun_core::WellKnownSymbol::Iterator.id());
+        let method = self.proxy_get(proxy.get(), &key, Value::Object(proxy.get()))?;
+        match crate::proto_methods::proto_concrete(method) {
+            // Forwarding to an array finds no own symbol, which stands for the
+            // inherited `values`.
+            Value::Void => self.proxy_values_iterator(proxy.get()),
+            Value::Function(handle)
+                if handle.builtin_method() == crate::intrinsic_meta::array_values_kind() =>
+            {
+                self.proxy_values_iterator(proxy.get())
+            }
+            Value::Function(handle) => {
+                let args = self.with_this_arg(handle, proxy.get(), Vec::new());
+                let result = self.invoke_function_value(handle, args)?;
+                object(&result).ok_or_else(|| {
+                    RunError::Native(
+                        "TypeError: [Symbol.iterator]() did not return an object".into(),
+                    )
+                })
+            }
+            _ => Err(RunError::Native("TypeError: value is not iterable".into())),
+        }
     }
 
     /// Call the typed class instance's own method `name` (virtual dispatch, the
@@ -685,6 +706,19 @@ impl<'a> Interp<'a> {
         receiver: zun_gc::Obj,
         name: &str,
     ) -> Result<Option<Value>, RunError> {
+        // §10.1.8.1 OrdinaryGet: an accessor property whose [[Get]] is
+        // undefined answers `undefined`. The chain is *not* consulted past
+        // it, so a set-only `set lower(v)` shadowing an inherited getter
+        // reads as undefined, not as the inherited value.
+        let setter_only = |object: zun_gc::Obj| {
+            zun_gc::with_current_heap(|heap| {
+                heap.dynamic_accessor_getter(object, name).is_none()
+                    && heap.dynamic_accessor_setter(object, name).is_some()
+            })
+        };
+        if setter_only(receiver) {
+            return Ok(None);
+        }
         let mut current = receiver;
         for hop in 0..256 {
             // A typed class instance inherits from its class's prototype object.
@@ -771,6 +805,9 @@ impl<'a> Interp<'a> {
             if let Some(getter) = getter {
                 let args = self.with_this_arg(getter, receiver, Vec::new());
                 return self.invoke_function_value(getter, args).map(Some);
+            }
+            if setter_only(current) {
+                return Ok(None);
             }
             let found = zun_gc::with_current_heap(|heap| {
                 if let Some(any) = heap.dynamic_get(current, name) {
@@ -962,6 +999,79 @@ impl<'a> Interp<'a> {
         })
     }
 
+    /// `LengthOfArrayLike(proxy)` (§7.3.19), through its `[[Get]]`.
+    pub(crate) fn proxy_array_length(&mut self, proxy: zun_gc::Obj) -> Result<f64, RunError> {
+        let raw = self.proxy_dynamic_get(proxy, "length")?;
+        let raw = match raw {
+            Value::Any(any) => zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))
+                .unwrap_or(Value::Void),
+            other => other,
+        };
+        let raw = self.to_number_value(raw)?;
+        Ok(if raw.is_nan() || raw <= 0.0 {
+            0.0
+        } else {
+            raw.trunc().min(9007199254740991.0)
+        })
+    }
+
+    /// `Array.prototype.indexOf` / `lastIndexOf` / `includes` (§23.1.3) over a
+    /// proxy: `length`, then per index `[[HasProperty]]` (not for `includes`)
+    /// and `[[Get]]`. `name` is the native's name.
+    pub(crate) fn proxy_array_search(
+        &mut self,
+        proxy: zun_gc::Obj,
+        name: &str,
+        needle: Value,
+        from: Option<f64>,
+    ) -> Result<Value, RunError> {
+        zun_gc::root!(proxy = proxy);
+        let needle = crate::collections::proxy::trap::RootedValue::new(needle);
+        let includes = name == "arrayIncludes";
+        let backwards = name == "arrayLastIndexOf";
+        let answer = |found: Option<f64>| {
+            if includes {
+                Value::Bool(found.is_some())
+            } else {
+                Value::Float(found.unwrap_or(-1.0), zun_il::NumKind::F64)
+            }
+        };
+        let length = self.proxy_array_length(proxy.get())?;
+        if length == 0.0 {
+            return Ok(answer(None));
+        }
+        let integer = |n: f64| if n.is_nan() { 0.0 } else { n.trunc() };
+        let mut index = if backwards {
+            let start = from.map_or(length - 1.0, integer);
+            if start < 0.0 {
+                length + start
+            } else {
+                start.min(length - 1.0)
+            }
+        } else {
+            let start = integer(from.unwrap_or(0.0));
+            if start < 0.0 {
+                (length + start).max(0.0)
+            } else {
+                start
+            }
+        };
+        let step = if backwards { -1.0 } else { 1.0 };
+        while index >= 0.0 && index < length {
+            let key = (index as u64).to_string();
+            if includes || self.proxy_key_op(proxy.get(), &key, false)? {
+                let element = self.proxy_dynamic_get(proxy.get(), &key)?;
+                let element = unbox_arg(&element).unwrap_or(Value::Void);
+                if strict_equals(&element, &needle.get(), includes) {
+                    // `+ 0.0` turns a `-0` start into `0`.
+                    return Ok(answer(Some(index + 0.0)));
+                }
+            }
+            index += step;
+        }
+        Ok(answer(None))
+    }
+
     /// Generic `Array.prototype.push/pop` over a proxy receiver: every step is a
     /// proxy get / set / delete so the handler traps observe the algorithm.
     pub(crate) fn proxy_push_pop(
@@ -970,18 +1080,7 @@ impl<'a> Interp<'a> {
         is_push: bool,
         items: Vec<zun_core::Any>,
     ) -> Result<Value, RunError> {
-        let raw = self.proxy_dynamic_get(proxy, "length")?;
-        let raw = match raw {
-            Value::Any(any) => zun_gc::with_current_heap(|heap| Value::unbox_any(any, heap))
-                .unwrap_or(Value::Void),
-            other => other,
-        };
-        let raw = self.to_number_value(raw)?;
-        let length = if raw.is_nan() || raw <= 0.0 {
-            0.0
-        } else {
-            raw.trunc().min(9007199254740991.0)
-        };
+        let length = self.proxy_array_length(proxy)?;
         let num = |n: f64| Value::Float(n, zun_il::NumKind::F64);
         if is_push {
             let count = items.len() as f64;

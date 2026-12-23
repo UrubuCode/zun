@@ -192,10 +192,29 @@ impl<'a> Interp<'a> {
                 if let Some(Ok(Value::Function(handle))) = args.first().map(unbox_arg) {
                     if let Some(Ok(Value::Str(key))) = args.get(1).map(unbox_arg) {
                         let bag = crate::function_expando_bag(handle);
+                        // §15.4.4: a concise method, accessor or static method
+                        // is no constructor and has no `prototype`; a generator
+                        // method does.
+                        //
+                        // "Is a generator" is the same two-part test
+                        // `ensure_function_prototype` uses, and must stay that
+                        // way: `is_generator_function` alone answers false for
+                        // a class generator method, which made
+                        // `'prototype' in C.prototype.g` false while
+                        // `C.prototype.g.prototype` was correctly an object.
+                        let generator = self.is_generator_function(handle)
+                            || (handle.builtin_method().is_none()
+                                && self.method_yields(handle.method_rid()));
+                        let class_method = handle.builtin_method().is_none()
+                            && !generator
+                            && self.module.tables.type_defs.iter().any(|def| {
+                                (def.method_start..def.method_end).contains(&handle.method_rid())
+                            });
                         let constructor = self.coerce_ctor_name(handle).is_some()
                             || (handle.builtin_method().is_none()
                                 && !handle.is_bound()
                                 && handle.generator_method().is_none()
+                                && !class_method
                                 && !self
                                     .module
                                     .tables
@@ -470,7 +489,9 @@ impl<'a> Interp<'a> {
                             return Ok(Value::Bool(true));
                         }
                         return Ok(Value::Bool(zun_gc::with_current_heap_mut(|heap| {
-                            if heap.array_integrity(object) < 2 {
+                            if heap.array_integrity(object) < 2
+                                && !heap.array_index_is_pinned(object, index)
+                            {
                                 heap.array_set(object, index, zun_core::Any::hole());
                                 true
                             } else {

@@ -235,6 +235,12 @@ impl<'a> Interp<'a> {
                     Some(Value::Int(number, _)) => Some(*number as f64),
                     _ => None,
                 };
+                // `arraySearchReceiver` hands a proxy over unconverted.
+                if zun_gc::with_current_heap(|heap| {
+                    heap.array_len(source).is_none() && heap.proxy_target(source).is_some()
+                }) {
+                    return self.proxy_array_search(source, name, needle, from);
+                }
                 let found = zun_gc::with_current_heap(|heap| {
                     let length = heap.array_len(source).unwrap_or(0) as f64;
                     let resolve = |from: f64| {

@@ -679,8 +679,39 @@ impl Interp<'_> {
             None => zun_gc::with_current_heap(|heap| {
                 crate::integrity::named_store_refusal(heap, object, name)
             })
-            .or_else(|| self.getter_only_refusal(object, name)),
+            .or_else(|| self.getter_only_refusal(object, name))
+            .or_else(|| self.inherited_read_only_refusal(object, name)),
         }
+    }
+
+    /// §10.1.9.2 step 2.a: a non-writable data property inherited from the
+    /// class prototype chain of a typed instance refuses the assignment. The
+    /// nearest holder of the key decides.
+    fn inherited_read_only_refusal(&self, object: zun_gc::Obj, name: &str) -> Option<String> {
+        if zun_gc::with_current_heap(|heap| heap.dynamic_has_own(object, name)) {
+            return None;
+        }
+        let mut current = self.instance_class_prototype(object)?;
+        for _ in 0..256 {
+            let next = zun_gc::with_current_heap(|heap| {
+                match heap.dynamic_descriptor(current, name) {
+                    Some(zun_core::PropertyDescriptor::Data { writable, .. }) => {
+                        Err(!writable)
+                    }
+                    Some(_) => Err(false),
+                    None => Ok(heap
+                        .dynamic_prototype(current)
+                        .and_then(|link| link.as_object())
+                        .map(|address| unsafe { zun_gc::Obj::from_addr(address as *mut u64) })),
+                }
+            });
+            match next {
+                Ok(Some(next)) => current = next,
+                Ok(None) | Err(false) => return None,
+                Err(true) => return Some(crate::integrity::read_only_store_message(name)),
+            }
+        }
+        None
     }
 
     /// Give the declared field `name` the value of the own property that hides

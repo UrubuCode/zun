@@ -636,6 +636,37 @@ impl<'a> Interp<'a> {
             (Value::Object(obj), None) => self.symbol_method(*obj, symbol.id())?,
             _ => None,
         };
+        // `"a".split(RegExp.prototype)` answers `["a"]`, where the other four
+        // symbol methods throw. Only `@@split` is generic in this way:
+        // §22.2.6.14 does SpeciesConstructor and `new C(rx, flags)`, building
+        // a *fresh* regex from the receiver's `source` and `flags`, so it
+        // never needs the receiver to carry [[RegExpMatcher]]. `@@match`,
+        // `@@matchAll`, `@@search` and `@@replace` all reach
+        // RegExpBuiltinExec, which requires it -- so for them the throw below
+        // is correct, and making all five generic regressed four lines.
+        let mut regex_obj = regex_obj;
+        let mut handler = handler;
+        if let (Some(handle), Value::Object(obj)) = (handler, &arg) {
+            if kind == 3 && handle.builtin_method().is_some_and(|k| k < 16) {
+                let source = self.dynamic_member_get(*obj, "source")?;
+                let flags = self.dynamic_member_get(*obj, "flags")?;
+                let source = self.dyn_to_string(&source)?;
+                let flags = self.dyn_to_string(&flags)?;
+                let source = if source.is_empty() {
+                    "(?:)".to_string()
+                } else {
+                    source
+                };
+                let built = zun_gc::with_current_heap_mut(|heap| {
+                    heap.alloc_regex_with_flags(source, &flags)
+                })
+                .map_err(|error| {
+                    RunError::Native(format!("SyntaxError: Invalid regular expression: {error}"))
+                })?;
+                regex_obj = Some(built);
+                handler = None;
+            }
+        }
         // A regexp whose `exec` or species the program replaced runs the
         // observable protocol instead of the native matcher.
         let observed = match regex_obj {

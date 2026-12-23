@@ -359,6 +359,17 @@ impl<'a> Interp<'a> {
                 }
                 self.col_array_construct("arrayFromArrayLikeArgs", args)
             }
+            "arraySearchReceiver" => {
+                // The receiver of a borrowed `indexOf` / `lastIndexOf` /
+                // `includes`. A proxy goes through as it is, so the search
+                // reads it step by step; anything else is converted as usual.
+                if let Some(proxy) = args.first().and_then(|arg| object(&unbox_arg(arg).ok()?)) {
+                    if Self::is_proxy(proxy) {
+                        return Ok(Value::Object(proxy));
+                    }
+                }
+                self.col_array_construct("arrayFromArrayLike", args)
+            }
             "arrayFromArrayLike" | "arrayFromArrayLikeArgs" => {
                 // CreateListFromArrayLike: `length` then index reads, never iteration.
                 let concrete = match args.first().ok_or(RunError::BadToken)? {

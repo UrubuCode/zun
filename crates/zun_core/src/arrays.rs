@@ -1,5 +1,5 @@
 use super::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest dense prefix an array grows to eagerly. Growth past this (for
 /// example `a[4294967294] = x` or `a.length = 4294967295`) keeps the extra
@@ -24,6 +24,10 @@ pub struct ArrayStorage {
     /// fixed when the object is built, not the array's live length: writing
     /// `arguments[5]` adds an index without changing it.
     arguments_length: usize,
+    /// Indices a program defined `configurable: false`. Such an element cannot
+    /// be deleted, and `length` cannot shrink past it (§10.4.2.4). Empty, and
+    /// unallocated, for every other array.
+    pinned: BTreeSet<usize>,
 }
 
 impl ArrayStorage {
@@ -156,13 +160,37 @@ impl ArrayStorage {
             return None;
         }
         self.length -= 1;
+        self.drop_stale_pins();
         if self.length < self.elements.len() {
             self.elements.pop()
         } else {
             Some(self.sparse.remove(&self.length).unwrap_or_else(Any::hole))
         }
     }
+    /// Make the element at `index` non-configurable.
+    pub fn pin(&mut self, index: usize) {
+        self.pinned.insert(index);
+    }
+
+    pub fn is_pinned(&self, index: usize) -> bool {
+        self.pinned.contains(&index)
+    }
+
+    /// Forget the marks of indices a removal pushed past the end.
+    fn drop_stale_pins(&mut self) {
+        if !self.pinned.is_empty() {
+            self.pinned.split_off(&self.length);
+        }
+    }
+
+    /// Set the length. A shrink stops just above the highest non-configurable
+    /// element, so a caller that has to report the refusal compares the length
+    /// afterwards.
     pub fn resize(&mut self, new_length: usize) {
+        let new_length = match self.pinned.last() {
+            Some(&highest) if new_length < self.length => new_length.max(highest + 1),
+            _ => new_length,
+        };
         if new_length < self.length {
             self.elements.truncate(new_length);
             self.sparse.split_off(&new_length);
@@ -209,6 +237,7 @@ impl ArrayStorage {
         }
         if !self.is_sparse() {
             self.length -= 1;
+            self.drop_stale_pins();
             return Some(self.elements.remove(index));
         }
         let removed = self.get(index);
@@ -231,6 +260,7 @@ impl ArrayStorage {
         for (key, v) in moved {
             self.sparse.insert(key - 1, v);
         }
+        self.drop_stale_pins();
         removed
     }
     pub fn iter(&self) -> impl Iterator<Item = Any> + '_ {

@@ -3067,8 +3067,25 @@ impl Interp<'_> {
     }
 
     /// `Object.defineProperty` on an array: only data descriptors that keep the
-    /// element/`length` shape (value updates) are supported.
+    /// element/`length` shape (value updates) are supported, plus an explicit
+    /// `configurable: false` on an element.
     fn define_array_property(&self, array: zun_gc::Obj, name: &str, desc: &Desc) -> bool {
+        let index = name.parse::<usize>().ok();
+        if desc.configurable == Some(true)
+            && index.is_some_and(|index| {
+                zun_gc::with_current_heap(|heap| heap.array_index_is_pinned(array, index))
+            })
+        {
+            return false;
+        }
+        let defined = self.define_array_slot(array, name, desc);
+        if let Some(index) = index.filter(|_| defined && desc.configurable == Some(false)) {
+            zun_gc::with_current_heap_mut(|heap| heap.array_pin_index(array, index));
+        }
+        defined
+    }
+
+    fn define_array_slot(&self, array: zun_gc::Obj, name: &str, desc: &Desc) -> bool {
         let (len, level) = zun_gc::with_current_heap(|heap| {
             (
                 heap.array_len(array).unwrap_or(0),
@@ -3104,6 +3121,7 @@ impl Interp<'_> {
             return true;
         }
         if name == "length" {
+            let mut reached = true;
             if let Some(value) = desc.value {
                 let wanted = value
                     .as_int()
@@ -3120,14 +3138,19 @@ impl Interp<'_> {
                         if array_refusal(level, op).is_some() {
                             return false;
                         }
-                        zun_gc::with_current_heap_mut(|heap| heap.array_resize(array, wanted));
+                        // A non-configurable element stops the shrink short
+                        // (§10.4.2.4 step 17), which is a refusal.
+                        reached = zun_gc::with_current_heap_mut(|heap| {
+                            heap.array_resize(array, wanted);
+                            heap.array_len(array) == Some(wanted)
+                        });
                     }
                 }
             }
             if desc.writable == Some(false) {
                 zun_gc::with_current_heap_mut(|heap| heap.array_raise_integrity(array, 3));
             }
-            return true;
+            return reached;
         }
         match name.parse::<usize>() {
             Ok(index) if index < len => {
@@ -3346,14 +3369,15 @@ impl Interp<'_> {
                 if array_refusal(level, op).is_some() {
                     return Ok(Value::Bool(false));
                 }
-                zun_gc::with_current_heap_mut(|heap| {
+                let reached = zun_gc::with_current_heap_mut(|heap| {
                     heap.array_resize(target, wanted);
                     // An `arguments` object's `length` is a writable own
                     // property: the write takes effect where an index write
                     // does not.
                     heap.array_set_arguments_length(target, wanted);
+                    heap.array_len(target) == Some(wanted)
                 });
-                return Ok(Value::Bool(true));
+                return Ok(Value::Bool(reached));
             }
             let Ok(index) = name.parse::<usize>() else {
                 return Ok(Value::Bool(false));
@@ -3599,6 +3623,58 @@ impl Interp<'_> {
         })
     }
 
+    /// [`Self::reflect_set_receiver`] for a class value as the target, which is
+    /// what `super.x = v` in a static member passes. §10.1.9.2: `x` is looked up
+    /// on the class and its bases, a setter runs with the receiver as `this`,
+    /// and a data property lands on the receiver.
+    fn reflect_set_class_receiver(&mut self, args: &[Value]) -> Result<Value, RunError> {
+        let Some(token) = args.first().and_then(Self::class_token_of) else {
+            return Ok(Value::Bool(false));
+        };
+        let (Some(receiver_arg), Some(key_arg), Some(value_arg)) =
+            (args.get(3), args.get(1), args.get(2))
+        else {
+            return Ok(Value::Bool(false));
+        };
+        let receiver_token = Self::class_token_of(receiver_arg);
+        if receiver_token == Some(token) {
+            return self.reflect_set(&args[..3]);
+        }
+        if let Some(PropKey::Str(name)) = prop_key(key_arg) {
+            if name == "prototype" {
+                return Ok(Value::Bool(false));
+            }
+            if let Some(rid) = self.user_class_rid(token) {
+                if self.static_field_origin(rid, &name).is_none() {
+                    if let Some((mrid, hidden)) =
+                        self.class_static_method(rid, &format!("set_{name}"))
+                    {
+                        let handle = zun_core::FunctionHandle::new(mrid, None);
+                        let mut call_args = Vec::new();
+                        // The receiving class value rides as the hidden first
+                        // parameter of a setter that reads `this`.
+                        if hidden {
+                            call_args.push(match receiver_token {
+                                Some(receiver) => {
+                                    Value::Any(zun_core::Any::class_descriptor(receiver))
+                                }
+                                None => receiver_arg.clone(),
+                            });
+                        }
+                        call_args
+                            .push(unbox_arg(value_arg).unwrap_or_else(|_| value_arg.clone()));
+                        self.invoke_function_value(handle, call_args)?;
+                        return Ok(Value::Bool(true));
+                    }
+                    if self.class_static_method(rid, &format!("get_{name}")).is_some() {
+                        return Ok(Value::Bool(false));
+                    }
+                }
+            }
+        }
+        self.reflect_set(&[receiver_arg.clone(), key_arg.clone(), value_arg.clone()])
+    }
+
     /// `Reflect.set(target, key, value, receiver)`: ECMAScript `OrdinarySet`. The
     /// property is looked up on the target and its prototype chain, but a data
     /// property is defined on the *receiver* and an accessor's setter runs with
@@ -3609,7 +3685,7 @@ impl Interp<'_> {
             return self.reflect_set(args);
         };
         let Some(target) = args.first().and_then(object) else {
-            return Ok(Value::Bool(false));
+            return self.reflect_set_class_receiver(args);
         };
         let receiver = unbox_arg(receiver_arg).unwrap_or_else(|_| receiver_arg.clone());
         // A proxy answers through `[[Set]]` (§10.5.9) with the receiver the
@@ -3994,6 +4070,9 @@ impl Interp<'_> {
                     if self
                         .guard_array(target, crate::integrity::ArrayOp::Remove)
                         .is_err()
+                        || zun_gc::with_current_heap(|heap| {
+                            heap.array_index_is_pinned(target, index)
+                        })
                     {
                         return Err(RunError::Native(
                             "TypeError: Cannot delete property of [object Array]".into(),

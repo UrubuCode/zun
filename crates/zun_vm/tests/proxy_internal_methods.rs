@@ -1094,3 +1094,87 @@ fn forwarding_construct_reads_the_prototype_from_the_proxy() {
     );
     assert_eq!(out, ["1 true", "prototype"]);
 }
+
+// ---------------------------------------------------------------------------
+// Generic array algorithms over a proxy, and element attributes behind one
+// ---------------------------------------------------------------------------
+
+/// A proxy over `[10, 20]` that records its `get` and `has` traps.
+const WATCHED: &str = r#"const log: string[] = [];
+const p: any = new Proxy([10, 20] as any, {
+    get(t: any, k: any, r: any): any { log.push("get:" + String(k)); return Reflect.get(t, k, r); },
+    has(t: any, k: any): boolean { log.push("has:" + String(k)); return Reflect.has(t, k); },
+});
+"#;
+
+fn watching(body: &str) -> Vec<String> {
+    let mut src = String::from(WATCHED);
+    src.push_str(body);
+    run_with_std(&src)
+}
+
+#[test]
+fn borrowed_searches_test_each_index_of_a_proxy_before_reading_it() {
+    let out = watching(
+        r#"console.log(Array.prototype.indexOf.call(p, 20), log.join(","));
+        log.length = 0;
+        console.log(Array.prototype.lastIndexOf.call(p, 10), log.join(","));
+        log.length = 0;
+        console.log(Array.prototype.includes.call(p, 99), log.join(","));"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "1 get:length,has:0,get:0,has:1,get:1",
+            "0 get:length,has:1,get:1,has:0,get:0",
+            "false get:length,get:0,get:1",
+        ]
+    );
+}
+
+#[test]
+fn for_of_and_spread_walk_a_proxy_over_an_array_live() {
+    let out = watching(
+        r#"const seen: any[] = [];
+        for (const v of p) seen.push(v);
+        console.log(seen.join("/"), log.join(","));
+        log.length = 0;
+        console.log([...(p as number[])].join("/"), log.join(","));"#,
+    );
+    let trace = "10/20 get:Symbol(Symbol.iterator),get:length,get:0,get:length,get:1,get:length";
+    assert_eq!(out, [trace, trace]);
+}
+
+#[test]
+fn leaving_for_of_over_a_proxy_early_calls_no_return() {
+    let out = watching(
+        r#"for (const v of p) break;
+        console.log(log.join(","));"#,
+    );
+    assert_eq!(out, ["get:Symbol(Symbol.iterator),get:length,get:0"]);
+}
+
+#[test]
+fn a_non_configurable_element_stops_a_length_shrink() {
+    let out = lines(
+        r#"const a: any = [1, 2, 3];
+        Object.defineProperty(a, "1", { configurable: false });
+        console.log(Reflect.set(new Proxy(a, {}), "length", 0), a.length, a.join("/"));
+        console.log(Reflect.deleteProperty(a, "1"));
+        console.log(Object.getOwnPropertyDescriptor(a, "1")!.configurable);
+        console.log(Reflect.defineProperty(a, "length", { value: 0 }), a.length);"#,
+    );
+    assert_eq!(out, ["false 2 1/2", "false", "false", "false 2"]);
+}
+
+#[test]
+fn a_typed_array_with_an_expando_keeps_its_element_descriptors() {
+    let out = lines(
+        r#"const ta: any = new Uint8Array([10, 20]);
+        ta.note = "N";
+        const p: any = new Proxy(ta, {});
+        console.log(Object.getOwnPropertyDescriptor(ta, "1")!.value);
+        console.log(JSON.stringify(p));"#,
+    );
+    assert_eq!(out, ["20", "{\"0\":10,\"1\":20,\"note\":\"N\"}"]);
+}

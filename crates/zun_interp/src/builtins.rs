@@ -764,6 +764,7 @@ pub(crate) fn managed_array_ext_builtin(id: u32) -> Option<&'static str> {
         "arrayLikePop",
         "arrayFromArrayLike",
         "arrayFromArgumentList",
+        "arraySearchReceiver",
         "destructOpen",
         "destructStep",
         "destructRest",

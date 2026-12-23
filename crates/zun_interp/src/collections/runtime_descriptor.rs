@@ -459,6 +459,32 @@ impl<'a> Interp<'a> {
         obj: zun_gc::Obj,
         key: &str,
     ) -> Result<Option<zun_gc::Obj>, RunError> {
+        // A typed array's elements live in its buffer, never in a property
+        // table (§10.4.5.1). Answered first: a view that gained an expando is a
+        // dynamic object, and the table lookup below would not find them.
+        if crate::typed_arrays::element_of(obj).is_some() {
+            if let Some(n) = crate::typed_dyn::typed_numeric_key(&Value::Str(key.into())) {
+                let len = crate::typed_arrays::element_len(obj).unwrap_or(0);
+                let in_range = n.fract() == 0.0
+                    && n >= 0.0
+                    && n < len as f64
+                    && !(n == 0.0 && n.is_sign_negative());
+                if !in_range {
+                    return Ok(None);
+                }
+                let element = self.view_read(obj, n as usize);
+                let out = zun_gc::with_current_heap_mut(|heap| {
+                    let value = element.box_any(heap).unwrap_or_else(zun_core::Any::void);
+                    let out = heap.alloc_dynamic();
+                    heap.dynamic_set(out, "value".to_owned(), value);
+                    for flag in ["writable", "enumerable", "configurable"] {
+                        heap.dynamic_set(out, flag.to_owned(), zun_core::Any::bool(true));
+                    }
+                    out
+                });
+                return Ok(Some(out));
+            }
+        }
         // Arrays: indexed elements and the `length` data property.
         if let Some((len, level)) = zun_gc::with_current_heap(|heap| {
             heap.array_len(obj)
@@ -469,8 +495,12 @@ impl<'a> Interp<'a> {
             } else {
                 match key.parse::<usize>() {
                     Ok(index) if index < len => {
-                        zun_gc::with_current_heap(|heap| heap.array_get(obj, index))
-                            .map(|value| (value, level < 3, true, level < 2))
+                        zun_gc::with_current_heap(|heap| {
+                            let configurable =
+                                level < 2 && !heap.array_index_is_pinned(obj, index);
+                            heap.array_get(obj, index)
+                                .map(|value| (value, level < 3, true, configurable))
+                        })
                     }
                     _ => None,
                 }

@@ -44,6 +44,9 @@ const K_FOR_EACH: u32 = 7;
 const K_SOME: u32 = 8;
 const K_EVERY: u32 = 9;
 const K_FIND: u32 = 10;
+/// Not a helper a program can create: `%Array.prototype.values%` walking a
+/// proxy, which the native array iterator cannot hold.
+const K_PROXY_VALUES: u32 = 11;
 
 /// The helper-method index of `name`, if it is one of [`ITER_HELPERS`].
 pub(crate) fn iter_helper_index(name: &str) -> Option<u32> {
@@ -391,6 +394,16 @@ impl<'a> Interp<'a> {
 
     // ---- lazy helper objects ----
 
+    /// An array iterator over a proxy: every step reads `length`, then the
+    /// element, through the proxy's `[[Get]]`.
+    pub(crate) fn proxy_values_iterator(
+        &mut self,
+        proxy: zun_gc::Obj,
+    ) -> Result<zun_gc::Obj, RunError> {
+        let made = self.helper_alloc(K_PROXY_VALUES, proxy, None, 0.0);
+        value_object(&made).ok_or(RunError::BadToken)
+    }
+
     fn helper_alloc(
         &mut self,
         kind: u32,
@@ -448,6 +461,10 @@ impl<'a> Interp<'a> {
             return Ok(());
         }
         Self::helper_mark_done(helper);
+        // An array iterator has no `return`, so its source is left alone.
+        if get_f64(helper, "$ih") as u32 == K_PROXY_VALUES {
+            return Ok(());
+        }
         // `iter_close(inner)` runs `return()` and can evacuate the helper, whose
         // `$src` slot is read back afterwards.
         zun_gc::root!(helper = helper);
@@ -499,6 +516,30 @@ impl<'a> Interp<'a> {
         };
         zun_gc::root!(src = src);
         match kind {
+            K_PROXY_VALUES => {
+                let index = get_f64(helper.get(), "$i");
+                let length = match self.proxy_array_length(src.get()) {
+                    Ok(length) => length,
+                    Err(error) => {
+                        Self::helper_mark_done(helper.get());
+                        return Err(error);
+                    }
+                };
+                if index >= length {
+                    Self::helper_mark_done(helper.get());
+                    return Ok((Value::Void, true));
+                }
+                zun_gc::with_current_heap_mut(|heap| {
+                    hidden(heap, helper.get(), "$i", float_any(index + 1.0))
+                });
+                match self.proxy_dynamic_get(src.get(), &(index as u64).to_string()) {
+                    Ok(value) => Ok((unboxed(&value), false)),
+                    Err(error) => {
+                        Self::helper_mark_done(helper.get());
+                        Err(error)
+                    }
+                }
+            }
             K_MAP | K_FILTER => loop {
                 let (value, done) = match self.iter_step(src.get()) {
                     Ok(pair) => pair,

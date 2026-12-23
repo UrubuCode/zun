@@ -112,6 +112,84 @@ fn name_is(source: &str, name: &ast::Name, expected: &str) -> bool {
     source.get(name.span.start as usize..name.span.end as usize) == Some(expected)
 }
 
+/// Whether `field`'s literal default can simply be stored again. `null` is left
+/// out: assigning it to a typed field is not always accepted.
+fn is_restorable(field: &ast::ClassField) -> bool {
+    !field.is_static
+        && !field.is_private
+        && field.decorators.is_empty()
+        && field.initializer.as_deref().is_some_and(|init| {
+            is_literal_default(init) && !matches!(init, ast::Expr::Null { .. })
+        })
+}
+
+/// Whether `text` uses `this` other than as the target of a `this.name = ...`
+/// store, so that code of a derived class may be reached through it.
+fn lets_this_out(text: &str) -> bool {
+    let is_identifier = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    text.match_indices("this").any(|(at, word)| {
+        let after = &text[at + word.len()..];
+        if text[..at].chars().next_back().is_some_and(is_identifier)
+            || after.chars().next().is_some_and(is_identifier)
+        {
+            return false;
+        }
+        let Some(member) = after.strip_prefix('.') else {
+            return true;
+        };
+        let rest = member.trim_start_matches(is_identifier).trim_start();
+        !rest.strip_prefix('=').is_some_and(|value| !value.starts_with('='))
+    })
+}
+
+/// §15.7.14 / §10.2.2: a derived class defines its fields after `super()`, over
+/// whatever the base constructor stored through a setter or an overriding
+/// method. The default table fills literal fields at allocation, so where a
+/// base constructor can reach such code they are stored once more.
+fn restores_literals(source: &str, classes: &[ast::Class], class: &ast::Class) -> bool {
+    let is_ctor = |m: &ast::Function| !m.is_static && name_is(source, &m.name, "constructor");
+    // Only with `super(...)` written as a statement is there a place for them.
+    let has_place = class.methods.iter().find(|m| is_ctor(m)).is_none_or(|ctor| {
+        ctor.body.statements.iter().any(|s| {
+            matches!(s, ast::Stmt::Expr(ast::Expr::Call { callee, .. }) if name_is(source, callee, "super"))
+        })
+    });
+    if !has_place {
+        return false;
+    }
+    let has_setter = class
+        .methods
+        .iter()
+        .any(|m| !m.is_static && m.accessor == Some(ast::AccessorKind::Set));
+    let has_method = class.methods.iter().any(|m| !m.is_static && !is_ctor(m));
+    if !has_method {
+        return false;
+    }
+    let mut current = class;
+    for _ in 0..classes.len() {
+        let Some(base) = current.base.as_ref() else { break };
+        let base_name = source.get(base.span.start as usize..base.span.end as usize);
+        let Some(parent) = classes.iter().find(|c| {
+            source.get(c.name.span.start as usize..c.name.span.end as usize) == base_name
+        }) else {
+            break;
+        };
+        // A built-in constructor never calls into a program class.
+        let prelude_start = source.rfind(super::PRELUDE_MARK).unwrap_or(usize::MAX);
+        if parent.span.start as usize >= prelude_start || name_is(source, &parent.name, "Error") {
+            break;
+        }
+        if let Some(ctor) = parent.methods.iter().find(|m| is_ctor(m)) {
+            let text = source.get(ctor.span.start as usize..ctor.span.end as usize);
+            if has_setter || text.is_some_and(lets_this_out) {
+                return true;
+            }
+        }
+        current = parent;
+    }
+    false
+}
+
 /// Parameters of the nearest constructor up `class`'s base chain (empty when
 /// no ancestor declares one). `None` when the chain cannot be resolved
 /// statically or the constructor takes a rest parameter, which `super(...)`
@@ -163,10 +241,13 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
                     .methods
                     .iter()
                     .any(|m| !m.is_static && name_is(source, &m.name, "constructor")))
-            && class
+            && (class
                 .fields
                 .iter()
                 .any(|f| moves_to_constructor(source, of_prelude(class), f))
+                || (!of_prelude(class)
+                    && class.fields.iter().any(is_restorable)
+                    && restores_literals(source, &program.classes, class)))
     };
     if !program.classes.iter().any(hoistable) {
         return None;
@@ -182,21 +263,29 @@ pub(crate) fn hoist(source: &str, program: &ast::Program) -> Option<ast::Program
         // Collect and neutralize the order-sensitive initializers.
         let mut statements: Vec<ast::Stmt> = Vec::new();
         let of_prelude = of_prelude(class);
+        let restores = !of_prelude && restores_literals(source, &program.classes, class);
         for field in &mut class.fields {
-            if !moves_to_constructor(source, of_prelude, field) {
+            let moves = moves_to_constructor(source, of_prelude, field);
+            if !moves && !(restores && is_restorable(field)) {
                 continue;
             }
             let computed_slot = is_computed_field_slot(field);
-            let value = *field.initializer.take().expect("checked above");
-            let span = value.span();
-            field.initializer = Some(Box::new(ast::Expr::Unary {
-                op: ast::UnaryOp::Void,
-                operand: Box::new(ast::Expr::Number {
-                    value: 0.0,
+            let value = if moves {
+                let value = *field.initializer.take().expect("checked above");
+                field.initializer = Some(Box::new(ast::Expr::Unary {
+                    op: ast::UnaryOp::Void,
+                    operand: Box::new(ast::Expr::Number {
+                        value: 0.0,
+                        span: field.name.span,
+                    }),
                     span: field.name.span,
-                }),
-                span: field.name.span,
-            }));
+                }));
+                value
+            } else {
+                // The default table keeps the literal; this stores it again.
+                field.initializer.as_deref().expect("a literal").clone()
+            };
+            let span = value.span();
             if computed_slot {
                 // The initializer only defines the property on `this`; the
                 // hidden slot itself is never read.
