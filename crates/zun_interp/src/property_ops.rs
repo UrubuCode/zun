@@ -145,6 +145,27 @@ pub(crate) const BUILTIN_OBJ_PROTO_GET: u32 = 106;
 pub(crate) const BUILTIN_OBJ_PROTO_SET: u32 = 107;
 /// The getter of the `Symbol.prototype.description` accessor.
 pub(crate) const BUILTIN_SYMBOL_DESCRIPTION: u32 = 108;
+/// The accessors of `RegExp.prototype` (§22.2.6). All are generic: `flags`
+/// reads the eight flag properties off `this` with Get and ToBoolean, and each
+/// flag getter answers `undefined` for `%RegExp.prototype%` itself and throws
+/// a TypeError for any other non-regex receiver.
+pub(crate) const BUILTIN_RE_FLAGS: u32 = 109;
+pub(crate) const BUILTIN_RE_SOURCE: u32 = 110;
+/// The eight single-flag getters, in the order `flags` concatenates them
+/// ("dgimsuvy"): `hasIndices`, `global`, `ignoreCase`, `multiline`, `dotAll`,
+/// `unicode`, `unicodeSets`, `sticky`.
+pub(crate) const BUILTIN_RE_FLAG_BASE: u32 = 111;
+pub(crate) const BUILTIN_RE_FLAG_LAST: u32 = BUILTIN_RE_FLAG_BASE + 7;
+pub(crate) const RE_FLAG_GETTERS: [(&str, char); 8] = [
+    ("hasIndices", 'd'),
+    ("global", 'g'),
+    ("ignoreCase", 'i'),
+    ("multiline", 'm'),
+    ("dotAll", 's'),
+    ("unicode", 'u'),
+    ("unicodeSets", 'v'),
+    ("sticky", 'y'),
+];
 pub(crate) const BUILTIN_MAP_SIZE: u32 = 16;
 pub(crate) const BUILTIN_SET_SIZE: u32 = 17;
 pub(crate) const BUILTIN_ARRAY_ITER_NEXT: u32 = 18;
@@ -379,6 +400,29 @@ impl Interp<'_> {
                     zun_core::FunctionHandle::new_builtin_method(kind as u32),
                 );
             }
+            // §22.2.6: every flag, plus `flags` and `source`, is an accessor on
+            // the prototype. Instance reads worked only because the member-read
+            // path intercepts them on a real regex object, so
+            // `getOwnPropertyDescriptor(RegExp.prototype, "flags")` answered
+            // `undefined` and anything reflective over them failed.
+            let accessors = [("flags", BUILTIN_RE_FLAGS), ("source", BUILTIN_RE_SOURCE)]
+                .into_iter()
+                .chain(
+                    RE_FLAG_GETTERS
+                        .iter()
+                        .enumerate()
+                        .map(|(at, (name, _))| (*name, BUILTIN_RE_FLAG_BASE + at as u32)),
+                );
+            for (name, kind) in accessors {
+                heap.dynamic_define_accessor(
+                    proto,
+                    name.to_owned(),
+                    Some(zun_core::FunctionHandle::new_builtin_method(kind)),
+                    None,
+                    false,
+                    true,
+                );
+            }
             let any = zun_core::Any::object(proto.addr() as usize);
             heap.dynamic_define(global, REGEXP_PROTOTYPE_KEY, any, false);
             crate::intrinsic_meta::install_prototype_methods(heap, proto, "RegExp");
@@ -463,6 +507,16 @@ impl Interp<'_> {
             heap.dynamic_define_data(proto, "length", zun_core::Any::float(0.0), false, false, true);
             heap.dynamic_define_data(proto, "name", empty, false, false, true);
             proto
+        })
+    }
+
+    /// Whether `obj` is `%RegExp.prototype%`, without creating it.
+    pub(crate) fn is_regexp_prototype(obj: zun_gc::Obj) -> bool {
+        zun_gc::with_current_heap_mut(|heap| {
+            let global = heap.global_object();
+            heap.dynamic_get(global, REGEXP_PROTOTYPE_KEY)
+                .and_then(|a| a.as_object())
+                .is_some_and(|address| address == obj.addr() as usize)
         })
     }
 
@@ -1297,6 +1351,51 @@ impl Interp<'_> {
                     None => Err(self.incompatible_receiver(what)),
                 }
             }
+            BUILTIN_RE_FLAGS => {
+                // §22.2.6.4 is generic: it reads the eight flag properties off
+                // `this` with Get and ToBoolean, so it works on any object.
+                let Some(receiver) = this_obj else {
+                    return Err(self.incompatible_receiver("get RegExp.prototype.flags"));
+                };
+                let mut out = String::new();
+                for (name, letter) in RE_FLAG_GETTERS {
+                    let value = self.dynamic_member_get(receiver, name)?;
+                    if zun_gc::with_current_heap(|heap| crate::collections::is_truthy(&value, heap)) {
+                        out.push(letter);
+                    }
+                }
+                Ok(Value::Str(out.into()))
+            }
+            BUILTIN_RE_SOURCE => {
+                // §22.2.6.13: a real regex reports its escaped source; only
+                // `%RegExp.prototype%` itself answers `(?:)`.
+                let source = this_obj.and_then(|o| {
+                    zun_gc::with_current_heap(|heap| heap.regex_source(o).map(str::to_owned))
+                });
+                match source {
+                    Some(text) => Ok(Value::Str(
+                        super::collections::escape_regex_source(&text).into(),
+                    )),
+                    None if this_obj.is_some_and(Self::is_regexp_prototype) => {
+                        Ok(Value::Str("(?:)".into()))
+                    }
+                    None => Err(self.incompatible_receiver("get RegExp.prototype.source")),
+                }
+            }
+            BUILTIN_RE_FLAG_BASE..=BUILTIN_RE_FLAG_LAST => {
+                // RegExpHasFlag (§22.2.6.4.1 and siblings): a non-regex object
+                // is `undefined` for `%RegExp.prototype%` and a TypeError
+                // otherwise.
+                let (name, letter) = RE_FLAG_GETTERS[(kind - BUILTIN_RE_FLAG_BASE) as usize];
+                let flags = this_obj.and_then(|o| {
+                    zun_gc::with_current_heap(|heap| heap.regex_flags(o).map(str::to_owned))
+                });
+                match flags {
+                    Some(flags) => Ok(Value::Bool(flags.contains(letter))),
+                    None if this_obj.is_some_and(Self::is_regexp_prototype) => Ok(Value::Void),
+                    None => Err(self.incompatible_receiver(&format!("get RegExp.prototype.{name}"))),
+                }
+            }
             BUILTIN_TA_BUFFER..=BUILTIN_TA_TAG => {
                 let typed = this_obj.filter(|o| {
                     zun_gc::with_current_heap(|heap| heap.typed_array_element(*o).is_some())
@@ -1628,9 +1727,19 @@ impl Interp<'_> {
                 Value::Float(f64::from(length), zun_il::NumKind::F64)
             });
         }
+        if (BUILTIN_RE_FLAG_BASE..=BUILTIN_RE_FLAG_BASE + 7).contains(&kind) {
+            let (flag, _) = RE_FLAG_GETTERS[(kind - BUILTIN_RE_FLAG_BASE) as usize];
+            return Some(if name == "name" {
+                Value::Str(format!("get {flag}").into())
+            } else {
+                Value::Float(0.0, zun_il::NumKind::F64)
+            });
+        }
         let label = match kind {
             BUILTIN_MAP_SIZE | BUILTIN_SET_SIZE => "get size",
             BUILTIN_SYMBOL_DESCRIPTION => "get description",
+            BUILTIN_RE_FLAGS => "get flags",
+            BUILTIN_RE_SOURCE => "get source",
             BUILTIN_ARRAY_ITER_NEXT | BUILTIN_STRING_ITER_NEXT | BUILTIN_SETMAP_ITER_NEXT | BUILTIN_GEN_NEXT => "next",
             28 => "return",
             BUILTIN_GEN_THROW => "throw",
