@@ -136,7 +136,7 @@ impl<'a> Interp<'a> {
     }
 
     /// ECMAScript IsRegExp: a truthy `Symbol.match` property, else a real regexp.
-    fn is_regexp(&mut self, value: &Value) -> Result<bool, RunError> {
+    pub(crate) fn is_regexp(&mut self, value: &Value) -> Result<bool, RunError> {
         let Ok(Value::Object(obj)) = unbox_arg(value) else {
             return Ok(false);
         };
@@ -636,7 +636,15 @@ impl<'a> Interp<'a> {
             (Value::Object(obj), None) => self.symbol_method(*obj, symbol.id())?,
             _ => None,
         };
-        let result = if let (Some(handle), Value::Object(obj)) = (handler, &arg) {
+        // A regexp whose `exec` or species the program replaced runs the
+        // observable protocol instead of the native matcher.
+        let observed = match regex_obj {
+            Some(regex) => self.regexp_string_method(kind, regex, &receiver, &extra)?,
+            None => None,
+        };
+        let result = if let Some(result) = observed {
+            result
+        } else if let (Some(handle), Value::Object(obj)) = (handler, &arg) {
             let mut call_args = vec![Value::Str(receiver)];
             let pass_extra = match kind {
                 1 | 5 => true,

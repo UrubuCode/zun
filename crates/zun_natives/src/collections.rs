@@ -178,7 +178,9 @@ pub const MODULE: crate::Module = crate::Module {
         },
         NativeFn {
             name: "regexpNew",
-            params: &[Str, Str],
+            // `(pattern, flags)`, any values: §22.2.4.1 copies a RegExp
+            // pattern and applies ToString to everything else at run time.
+            params: &[Opaque, Opaque],
             ret: RegExp,
             effects: Effects::DEFAULT,
             imp: unavailable,

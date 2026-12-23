@@ -276,6 +276,43 @@ impl Checker<'_> {
         }
     }
 
+    /// The two operands of `regexpNew(pattern, flags)`. The native reads
+    /// whatever they hold at run time (a RegExp pattern lends its source and
+    /// flags), so a missing flags operand is `undefined` — except after a
+    /// static string, which has no flags to lend.
+    pub(in crate::check) fn regexp_new_args(
+        &mut self,
+        cx: &mut FunctionCx,
+        mut args: Vec<hir::Expr>,
+        span: Span,
+    ) -> Vec<hir::Expr> {
+        let empty = || hir::Expr {
+            kind: hir::ExprKind::String(String::new()),
+            ty: Ty::String,
+            span,
+        };
+        if args.is_empty() {
+            args.push(empty());
+        }
+        if args.len() == 1 {
+            if args[0].ty == Ty::String {
+                args.push(empty());
+            } else {
+                let undefined = self.undefined_ast(span);
+                args.push(self.check_expr(cx, &undefined));
+            }
+        }
+        args.into_iter()
+            .map(|arg| {
+                if arg.ty == Ty::String {
+                    arg
+                } else {
+                    Self::box_to_any(arg)
+                }
+            })
+            .collect()
+    }
+
     /// The managed-collection globals (`Map`/`Set`/`WeakMap`/`WeakSet`/
     /// `RegExp`/`BigInt`/`FinalizationRegistry`) and `Array`.
     fn try_new_collection_array(
@@ -317,25 +354,7 @@ impl Checker<'_> {
                         let mut checked: Vec<hir::Expr> =
                             args.iter().map(|arg| self.check_expr(cx, arg)).collect();
                         if name == "RegExp" {
-                            // A dynamic (`any`) pattern or flags operand goes
-                            // through ToString, as `new RegExp(x)` does.
-                            let mut converted = Vec::with_capacity(checked.len());
-                            for arg in checked.drain(..) {
-                                converted.push(if arg.ty == Ty::Any {
-                                    self.to_string_for_parse(arg)
-                                } else {
-                                    arg
-                                });
-                            }
-                            checked = converted;
-                        }
-                        if name == "RegExp" && checked.len() == 1 {
-                            // `regexpNew(pattern, flags)`: default to no flags.
-                            checked.push(hir::Expr {
-                                kind: hir::ExprKind::String(String::new()),
-                                ty: Ty::String,
-                                span,
-                            });
+                            checked = self.regexp_new_args(cx, checked, span);
                         }
                         checked
                     } else {

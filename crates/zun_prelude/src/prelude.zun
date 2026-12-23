@@ -284,11 +284,294 @@ function __zunFunctionCall(...args: any[]): any {
     return Reflect.construct(Function, args);
 }
 
+// `RegExp(pattern, flags)` without `new` (§22.2.4.1): a regexp-like pattern
+// of this very constructor, with no flags to apply, is returned as is.
 function __zunRegExpCall(...args: any[]): any {
-    if (args.length === 1 && args[0] instanceof RegExp) {
-        return args[0];
+    const pattern: any = args[0];
+    if (args[1] === undefined && pattern !== null && typeof pattern === "object") {
+        const matcher: any = pattern[Symbol.match];
+        const regexpLike: boolean = matcher === undefined ? pattern instanceof RegExp : !!matcher;
+        if (regexpLike) {
+            if (pattern.constructor === RegExp) {
+                return pattern;
+            }
+        }
     }
     return Reflect.construct(RegExp, args);
+}
+
+// The §22.2.6 algorithms over the observable `exec`. The interpreter runs them
+// only for a regexp whose `exec` or species the program replaced; otherwise the
+// native matcher answers.
+
+// RegExpExec (§22.2.7.1).
+function __zunRegExpExec(rx: any, input: any): any {
+    const exec: any = rx.exec;
+    if (typeof exec === "function") {
+        const result: any = exec.call(rx, input);
+        if (result !== null && typeof result !== "object" && typeof result !== "function") {
+            throw new TypeError("RegExp exec method returned something other than an Object or null");
+        }
+        return result;
+    }
+    const builtin: any = RegExp.prototype;
+    return builtin.exec.call(rx, input);
+}
+
+function __zunRegExpTest(rx: any, input: any): any {
+    return __zunRegExpExec(rx, input) !== null;
+}
+
+function __zunRegExpToLength(value: any): any {
+    const n: any = Math.trunc(Number(value));
+    if (!(n > 0)) {
+        return 0;
+    }
+    return Math.min(n, 9007199254740991);
+}
+
+// AdvanceStringIndex (§22.2.7.3).
+function __zunRegExpAdvance(input: any, index: any, unicode: any): any {
+    if (!unicode || index + 1 >= input.length) {
+        return index + 1;
+    }
+    const first: any = input.charCodeAt(index);
+    const second: any = input.charCodeAt(index + 1);
+    if (first >= 0xd800 && first <= 0xdbff && second >= 0xdc00 && second <= 0xdfff) {
+        return index + 2;
+    }
+    return index + 1;
+}
+
+function __zunRegExpUnicode(flags: any): any {
+    return flags.indexOf("u") >= 0 || flags.indexOf("v") >= 0;
+}
+
+// Every result of a global scan, or the single result otherwise.
+function __zunRegExpResults(rx: any, input: any): any {
+    const flags: any = String(rx.flags);
+    const every: any = flags.indexOf("g") >= 0;
+    if (every) {
+        rx.lastIndex = 0;
+    }
+    const results: any = [];
+    while (true) {
+        const result: any = __zunRegExpExec(rx, input);
+        if (result === null) {
+            break;
+        }
+        results.push(result);
+        if (!every) {
+            break;
+        }
+        if (String(result[0]) === "") {
+            const at: any = __zunRegExpToLength(rx.lastIndex);
+            rx.lastIndex = __zunRegExpAdvance(input, at, __zunRegExpUnicode(flags));
+        }
+        // An `exec` that never answers null would otherwise fill memory.
+        if (results.length > input.length + 1000000) {
+            throw new RangeError("RegExp exec never stopped matching");
+        }
+    }
+    return results;
+}
+
+function __zunRegExpMatch(rx: any, input: any): any {
+    if (String(rx.flags).indexOf("g") < 0) {
+        return __zunRegExpExec(rx, input);
+    }
+    const results: any = __zunRegExpResults(rx, input);
+    if (results.length === 0) {
+        return null;
+    }
+    const matched: any = [];
+    for (let i = 0; i < results.length; i++) {
+        matched.push(String(results[i][0]));
+    }
+    return matched;
+}
+
+function __zunRegExpSearch(rx: any, input: any): any {
+    const previous: any = rx.lastIndex;
+    if (previous !== 0) {
+        rx.lastIndex = 0;
+    }
+    const result: any = __zunRegExpExec(rx, input);
+    if (rx.lastIndex !== previous) {
+        rx.lastIndex = previous;
+    }
+    if (result === null) {
+        return -1;
+    }
+    return result.index;
+}
+
+// GetSubstitution (§22.1.3.19.1).
+function __zunRegExpSubstitute(matched: any, input: any, position: any, captures: any, groups: any, template: any): any {
+    let out: any = "";
+    let i: any = 0;
+    while (i < template.length) {
+        const c: any = template.charAt(i);
+        const next: any = template.charAt(i + 1);
+        if (c !== "$" || next === "") {
+            out = out + c;
+            i = i + 1;
+        } else if (next === "$") {
+            out = out + "$";
+            i = i + 2;
+        } else if (next === "&") {
+            out = out + matched;
+            i = i + 2;
+        } else if (next === "`") {
+            out = out + input.slice(0, position);
+            i = i + 2;
+        } else if (next === "'") {
+            out = out + input.slice(position + matched.length);
+            i = i + 2;
+        } else if ("0123456789".indexOf(next) >= 0) {
+            const after: any = template.charAt(i + 2);
+            let index: any = Number(next);
+            let used: any = 2;
+            if (after !== "" && "0123456789".indexOf(after) >= 0) {
+                const both: any = index * 10 + Number(after);
+                if (both >= 1 && both <= captures.length) {
+                    index = both;
+                    used = 3;
+                }
+            }
+            if (index >= 1 && index <= captures.length) {
+                const capture: any = captures[index - 1];
+                if (capture !== undefined) {
+                    out = out + capture;
+                }
+                i = i + used;
+            } else {
+                out = out + "$";
+                i = i + 1;
+            }
+        } else if (next === "<" && groups !== undefined && template.indexOf(">", i + 2) >= 0) {
+            const close: any = template.indexOf(">", i + 2);
+            const value: any = groups[template.slice(i + 2, close)];
+            if (value !== undefined) {
+                out = out + String(value);
+            }
+            i = close + 1;
+        } else {
+            out = out + "$";
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+function __zunRegExpReplace(rx: any, input: any, replacement: any): any {
+    const functional: any = typeof replacement === "function";
+    const template: any = functional ? "" : String(replacement);
+    const results: any = __zunRegExpResults(rx, input);
+    let out: any = "";
+    let next: any = 0;
+    for (let i = 0; i < results.length; i++) {
+        const result: any = results[i];
+        const count: any = __zunRegExpToLength(result.length);
+        const matched: any = String(result[0]);
+        const position: any = Math.min(__zunRegExpToLength(result.index), input.length);
+        const captures: any = [];
+        for (let n = 1; n < count; n++) {
+            let capture: any = result[n];
+            if (capture !== undefined) {
+                capture = String(capture);
+            }
+            captures.push(capture);
+        }
+        const groups: any = result.groups;
+        let text: any = "";
+        if (functional) {
+            const args: any = [matched];
+            for (let n = 0; n < captures.length; n++) {
+                args.push(captures[n]);
+            }
+            args.push(position);
+            args.push(input);
+            if (groups !== undefined) {
+                args.push(groups);
+            }
+            text = String(replacement.apply(undefined, args));
+        } else {
+            text = __zunRegExpSubstitute(matched, input, position, captures, groups, template);
+        }
+        if (position >= next) {
+            out = out + input.slice(next, position) + text;
+            next = position + matched.length;
+        }
+    }
+    return next >= input.length ? out : out + input.slice(next);
+}
+
+// §22.2.6.14, through SpeciesConstructor.
+function __zunRegExpSplit(rx: any, input: any, limit: any): any {
+    let species: any = undefined;
+    const ctor: any = rx.constructor;
+    if (ctor !== undefined) {
+        if (ctor === null || (typeof ctor !== "object" && typeof ctor !== "function")) {
+            throw new TypeError("object.constructor is not an object");
+        }
+        species = ctor[Symbol.species];
+    }
+    const flags: any = String(rx.flags);
+    const unicode: any = __zunRegExpUnicode(flags);
+    const sticky: any = flags.indexOf("y") >= 0 ? flags : flags + "y";
+    let splitter: any = undefined;
+    if (species === undefined || species === null) {
+        splitter = Reflect.construct(RegExp, [rx, sticky]);
+    } else {
+        splitter = new species(rx, sticky);
+    }
+    const pieces: any = [];
+    let max: any = 4294967295;
+    if (limit !== undefined) {
+        max = Number(limit) >>> 0;
+    }
+    if (max === 0) {
+        return pieces;
+    }
+    const size: any = input.length;
+    if (size === 0) {
+        if (__zunRegExpExec(splitter, input) === null) {
+            pieces.push(input);
+        }
+        return pieces;
+    }
+    let start: any = 0;
+    let at: any = 0;
+    while (at < size) {
+        splitter.lastIndex = at;
+        const found: any = __zunRegExpExec(splitter, input);
+        if (found === null) {
+            at = __zunRegExpAdvance(input, at, unicode);
+            continue;
+        }
+        const end: any = Math.min(__zunRegExpToLength(splitter.lastIndex), size);
+        // `end < at` only from a replaced `exec`; `at` must never move back.
+        if (end === start || end < at) {
+            at = __zunRegExpAdvance(input, at, unicode);
+            continue;
+        }
+        pieces.push(input.slice(start, at));
+        if (pieces.length === max) {
+            return pieces;
+        }
+        start = end;
+        const count: any = __zunRegExpToLength(found.length);
+        for (let i = 1; i < count; i++) {
+            pieces.push(found[i]);
+            if (pieces.length === max) {
+                return pieces;
+            }
+        }
+        at = start;
+    }
+    pieces.push(input.slice(start, size));
+    return pieces;
 }
 
 function __zunBigIntCall(value?: any): any {

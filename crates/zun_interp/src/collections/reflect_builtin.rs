@@ -144,22 +144,8 @@ impl<'a> Interp<'a> {
                 }
             },
             "RegExp" => {
-                if matches!(first, Some(Value::Object(_) | Value::Function(_))) {
-                    return Err(RunError::Native(
-                        "TypeError: Reflect.construct(RegExp, [object]) is not supported".into(),
-                    ));
-                }
-                let spell = |value: Option<Value>| -> Option<zun_core::ZStr> {
-                    match value {
-                        Some(Value::Str(text)) => Some(text),
-                        Some(Value::Void) | None => None,
-                        Some(other) => Some(other.display().as_str().into()),
-                    }
-                };
-                let source = spell(first).unwrap_or_else(|| "(?:)".into());
-                let flags = spell(values.get(1).map(unbox_arg).transpose()?)
-                    .unwrap_or_else(|| "".into());
-                self.call_managed_collection("regexpNew", &[Value::Str(source), Value::Str(flags)])?
+                let flags = values.get(1).cloned().unwrap_or(Value::Void);
+                self.regexp_construct(&first.unwrap_or(Value::Void), &flags)?
             }
             // `new Object(value)`: ToObject, a fresh ordinary object for
             // `undefined` / `null`, and an object argument returned as is.

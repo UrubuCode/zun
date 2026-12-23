@@ -342,12 +342,9 @@ impl Checker<'_> {
             return self.poison(span);
         };
         let mut checked: Vec<hir::Expr> = args.iter().map(|arg| self.check_expr(cx, arg)).collect();
-        if pad_empty_flags && checked.len() == 1 {
-            checked.push(hir::Expr {
-                kind: hir::ExprKind::String(String::new()),
-                ty: Ty::String,
-                span,
-            });
+        // The one constructor with a padded flags operand is `RegExp`.
+        if pad_empty_flags {
+            checked = self.regexp_new_args(cx, checked, span);
         }
         hir::Expr {
             kind: hir::ExprKind::CallBuiltin { id, args: checked },

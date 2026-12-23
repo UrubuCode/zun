@@ -6,27 +6,135 @@
 use super::*;
 
 impl<'a> Interp<'a> {
-    pub(super) fn col_regexp(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
-        match name {
-            "regexpNew" => {
-                let source = match unbox_arg(args.first().ok_or(RunError::BadToken)?)? {
-                    Value::Str(source) => source.to_string(),
-                    _ => return Err(RunError::BadToken),
-                };
-                let flags = match args.get(1) {
-                    Some(flags) => match unbox_arg(flags)? {
-                        Value::Str(flags) => flags.to_string(),
-                        _ => return Err(RunError::BadToken),
-                    },
-                    None => String::new(),
-                };
-                let object = zun_gc::with_current_heap_mut(|heap| {
-                    heap.alloc_regex_with_flags(source, flags)
-                })
+    /// `new RegExp(pattern, flags)` (§22.2.4.1), shared by the `regexpNew`
+    /// native and `Reflect.construct`. A RegExp pattern lends its source and,
+    /// unless overridden, its flags; a `Symbol.match` object lends its
+    /// `source` and `flags` properties; anything else goes through ToString,
+    /// with `undefined` meaning empty.
+    pub(crate) fn regexp_construct(
+        &mut self,
+        pattern: &Value,
+        flags: &Value,
+    ) -> Result<Value, RunError> {
+        let mut pattern = unbox_arg(pattern)?;
+        let mut flags = unbox_arg(flags)?;
+        if let Value::Object(object) = pattern {
+            let own = zun_gc::with_current_heap(|heap| {
+                let source = heap.regex_source(object)?.to_owned();
+                Some((source, heap.regex_flags(object).unwrap_or("").to_owned()))
+            });
+            if let Some((source, own_flags)) = own {
+                pattern = Value::Str(source.into());
+                if matches!(flags, Value::Void) {
+                    flags = Value::Str(own_flags.into());
+                }
+            } else if self.is_regexp(&Value::Object(object))? {
+                pattern = unbox_arg(&self.dynamic_member_get(object, "source")?)?;
+                if matches!(flags, Value::Void) {
+                    flags = unbox_arg(&self.dynamic_member_get(object, "flags")?)?;
+                }
+            }
+        }
+        let source = match pattern {
+            Value::Void => String::new(),
+            other => self.dyn_to_string(&other)?,
+        };
+        let flags = match flags {
+            Value::Void => String::new(),
+            other => self.dyn_to_string(&other)?,
+        };
+        let object =
+            zun_gc::with_current_heap_mut(|heap| heap.alloc_regex_with_flags(source, flags))
                 .map_err(|error| {
                     RunError::Native(format!("SyntaxError: Invalid regular expression: {error}"))
                 })?;
-                Ok(Value::Object(object))
+        Ok(Value::Object(object))
+    }
+
+    /// The `exec` that §22.2.7.1 RegExpExec must call instead of the built-in
+    /// matcher: a callable own or inherited `exec` other than
+    /// `RegExp.prototype.exec`.
+    pub(crate) fn regexp_user_exec(
+        &mut self,
+        regex: zun_gc::Obj,
+    ) -> Result<Option<zun_core::FunctionHandle>, RunError> {
+        // A regexp with no own `exec` and no prototype link needs no lookup.
+        let plain = zun_gc::with_current_heap(|heap| {
+            heap.dynamic_prototype(regex).is_none()
+                && !heap.dynamic_has_own(regex, "exec")
+                && heap.dynamic_get_function(regex, "exec").is_none()
+        });
+        if plain {
+            return Ok(None);
+        }
+        let exec = self.dynamic_member_get(regex, "exec")?;
+        let Some(handle) = self.as_callable(&unbox_arg(&exec)?) else {
+            return Ok(None);
+        };
+        let builtin = crate::intrinsic_meta::prototype_methods_of("RegExp")
+            .into_iter()
+            .find(|(_, name)| *name == "exec")
+            .map(|(kind, _)| zun_core::FunctionHandle::new_builtin_method(kind));
+        Ok((builtin != Some(handle)).then_some(handle))
+    }
+
+    /// Run the prelude's `helper`, one of the §22.2.6 algorithms written over
+    /// the observable `exec`. `None` when the module does not carry it.
+    pub(crate) fn regexp_protocol(
+        &mut self,
+        helper: &str,
+        args: Vec<Value>,
+    ) -> Result<Option<Value>, RunError> {
+        let Some(rid) = self.free_function_rid(helper) else {
+            return Ok(None);
+        };
+        let args = args.into_iter().map(|arg| self.proto_box(arg)).collect();
+        self.call(rid, args, None).map(Some)
+    }
+
+    /// The observable form of a String method handed a regexp (kinds as in
+    /// `string_symbol_dispatch`: 0 match, 1 replace, 2 search, 3 split, 5
+    /// replaceAll). `None` when the native matcher answers identically: `exec`
+    /// is the built-in one and, for split, no species can be consulted.
+    pub(crate) fn regexp_string_method(
+        &mut self,
+        kind: i64,
+        regex: zun_gc::Obj,
+        input: &zun_core::ZStr,
+        extra: &Value,
+    ) -> Result<Option<Value>, RunError> {
+        let helper = match kind {
+            0 => "__zunRegExpMatch",
+            1 | 5 => "__zunRegExpReplace",
+            2 => "__zunRegExpSearch",
+            3 => "__zunRegExpSplit",
+            _ => return Ok(None),
+        };
+        if self.regexp_user_exec(regex)?.is_none()
+            && !(kind == 3 && Self::native_chain_constructor(regex).is_some())
+        {
+            return Ok(None);
+        }
+        let mut args = vec![Value::Object(regex), Value::Str(input.clone())];
+        match kind {
+            1 | 5 => args.push(extra.clone()),
+            // A negative limit is how an absent one arrives.
+            3 => args.push(match extra {
+                Value::Float(n, _) if *n < 0.0 => Value::Void,
+                Value::Int(n, _) if *n < 0 => Value::Void,
+                other => other.clone(),
+            }),
+            _ => {}
+        }
+        self.regexp_protocol(helper, args)
+    }
+
+    pub(super) fn col_regexp(&mut self, name: &str, args: &[Value]) -> Result<Value, RunError> {
+        match name {
+            "regexpNew" => {
+                let pattern = args.first().ok_or(RunError::BadToken)?;
+                let flags = args.get(1).cloned().unwrap_or(Value::Void);
+                self.regexp_construct(pattern, &flags)
             }
             "regexpExec" => {
                 let object =
@@ -52,6 +160,12 @@ impl<'a> Interp<'a> {
                     other => self.dyn_to_string(other)?.into(),
                 };
                 let object = object.get();
+                if self.regexp_user_exec(object)?.is_some() {
+                    let call = vec![Value::Object(object), Value::Str(input.clone())];
+                    if let Some(found) = self.regexp_protocol("__zunRegExpTest", call)? {
+                        return unbox_arg(&found);
+                    }
+                }
                 Ok(Value::Bool(
                     zun_gc::with_current_heap_mut(|heap| heap.regex_test_stateful(object, &input))
                         .ok_or(RunError::BadToken)?

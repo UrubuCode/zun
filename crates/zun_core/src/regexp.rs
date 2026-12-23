@@ -39,6 +39,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod classes;
+mod emoji_table;
+
 #[derive(Debug)]
 enum Engine {
     /// Engine A: RE2-style linear-time matcher.
@@ -70,6 +73,9 @@ enum EngineRef<'a> {
 struct Compiled {
     source: String,
     flags: String,
+    /// `source` with its classes rewritten (see [`classes`]): what the
+    /// engines were compiled from.
+    engine_source: String,
     engine: Engine,
     /// Lazily built backtracking twin of an RE2-engine regex, used when a
     /// non-unicode pattern meets input with astral characters (whose halves
@@ -477,8 +483,24 @@ impl RegexValue {
         if let Some(compiled) = cached(&key) {
             return Ok(Self::sharing(compiled));
         }
-        let source: &str = &key.0;
         let flags: &str = &key.1;
+        if flags.contains('u') && flags.contains('v') {
+            return Err(RegexError::new(
+                "the `u` and `v` regular expression flags are mutually exclusive",
+            ));
+        }
+        let mode = if flags.contains('v') {
+            classes::Mode::UnicodeSets
+        } else if flags.contains('u') {
+            classes::Mode::Unicode
+        } else {
+            classes::Mode::Legacy
+        };
+        let classes::Rewritten {
+            source: engine_source,
+            linear_only,
+        } = classes::rewrite_classes(&key.0, mode)?;
+        let source: &str = &engine_source;
         if flags.contains('u') || flags.contains('v') {
             // Unicode mode rejects identity escapes of ordinary letters (`q`).
             let bytes = source.as_bytes();
@@ -613,6 +635,11 @@ impl RegexValue {
         };
         let parsed = zun_regex::parse(source);
         let engine = match &parsed {
+            // Nested classes, set operators and `\p{..}` mean something else
+            // (or nothing) to the backtracking engine, so it is never chosen.
+            _ if linear_only => Engine::Re2(builder.build().map_err(|error| RegexError {
+                message: error.to_string(),
+            })?),
             // Non-unicode `i` canonicalizes through toUpperCase (U+212A stays
             // distinct from "k"), which only the backtracking engine models.
             Ok(_) if flags.contains('i') && !flags.contains('u') && !flags.contains('v') => {
@@ -651,6 +678,7 @@ impl RegexValue {
         let compiled = Rc::new(Compiled {
             source: key.0.clone(),
             flags: key.1.clone(),
+            engine_source,
             engine,
             fallback: OnceCell::new(),
             names: OnceCell::new(),
@@ -750,7 +778,9 @@ impl RegexValue {
                 .compiled
                 .fallback
                 .get_or_init(|| {
-                    let unit_source: String = split_astral(self.source()).into_iter().collect();
+                    let unit_source: String = split_astral(&self.compiled.engine_source)
+                        .into_iter()
+                        .collect();
                     zun_regex::Regex::new(&unit_source, self.flags())
                         .ok()
                         .map(Arc::new)
@@ -1437,6 +1467,98 @@ mod tests {
         );
         let b = RegexValue::new(r"(\w)\1").unwrap();
         assert_eq!(b.replace_first("xaay", "[$1$&$2]").unwrap(), "x[aaa$2]y");
+    }
+
+    fn matches(source: &str, flags: &str, subject: &str) -> bool {
+        RegexValue::with_flags(source, flags)
+            .unwrap_or_else(|error| panic!("/{source}/{flags}: {error}"))
+            .is_match(subject)
+            .unwrap()
+    }
+
+    fn rejected(source: &str, flags: &str) -> bool {
+        RegexValue::with_flags(source, flags).is_err()
+    }
+
+    #[test]
+    fn u_and_v_are_mutually_exclusive() {
+        assert!(rejected("a", "uv"));
+        assert!(rejected("a", "vu"));
+    }
+
+    #[test]
+    fn brackets_and_set_punctuators_are_members_without_v() {
+        assert!(rejected("[[a-z][0-9]]", "u"));
+        assert!(matches("^[a&&b]$", "u", "&"));
+        assert!(matches("^[a&&b]$", "", "&"));
+        assert!(matches("^[~~]$", "u", "~"));
+        assert!(matches("^[+--]$", "u", "-"));
+        assert!(matches("^[--z]$", "u", "a"));
+        assert!(matches("^[(]$", "u", "("));
+        assert!(matches("^[[]$", "u", "["));
+        assert!(matches("^[-]$", "u", "-"));
+        assert!(matches(r"^a{2,}\u{62}$", "u", "aab"));
+        assert!(rejected("a]", "u"));
+        assert!(rejected("a}", "u"));
+        assert!(rejected("a{", "u"));
+        assert!(matches("a}", "", "a}"));
+    }
+
+    #[test]
+    fn v_classes_are_set_expressions() {
+        assert!(matches(r"^[\p{L}--[a-z]]$", "v", "A"));
+        assert!(!matches(r"^[\p{L}--[a-z]]$", "v", "a"));
+        assert!(matches(r"^[\p{L}&&\p{ASCII}&&[a-m]]$", "v", "c"));
+        assert!(!matches(r"^[\p{L}&&\p{ASCII}&&[a-m]]$", "v", "z"));
+        assert!(!matches("^[a&&b]$", "v", "a"));
+        assert!(matches("^[[a-z][0-9]]$", "v", "5"));
+        assert!(matches("^[^[a-c]]$", "v", "d"));
+        assert!(matches("^[[a-z]--[aeiou]].$", "v", "bc"));
+        assert!(matches(r"^[\d\-]+$", "v", "1-2"));
+        assert!(!matches("[^^]", "v", "^"));
+        assert!(matches(r"^[\u{1F600}]$", "v", "\u{1F600}"));
+        assert!(rejected("[(]", "v"));
+        for source in ["[[]", "[/]", "[|]", "[-]", "[a-z--b]", "[a&&&b]", "[ab&&c]", "[a--b&&c]"] {
+            assert!(rejected(source, "v"), "{source}");
+        }
+        // `&&` is absent from this loop on purpose. It is listed under
+        // ClassSetReservedDoublePunctuator, but the grammar reaches
+        // ClassIntersection first, so `[_&&_]` is `_` intersected with `_` and
+        // is legal. Confirmed against Node: it accepts it and matches "_".
+        assert!(matches("^[_&&_]$", "v", "_"));
+        for punctuator in "!#$%*+,.:;<=>?@^`~".chars() {
+            let source = format!("[_{punctuator}{punctuator}_]");
+            assert!(rejected(&source, "v"), "{source}");
+        }
+    }
+
+    #[test]
+    fn v_string_disjunctions_match_longest_first() {
+        let source = r"^[\q{abc|d|}]$";
+        for subject in ["abc", "d", ""] {
+            assert!(matches(source, "v", subject), "{subject:?}");
+        }
+        assert!(!matches(source, "v", "a"));
+        let value = RegexValue::with_flags(r"[\q{a|ab}]", "v").unwrap();
+        assert_eq!(value.replace_first("ab", "-").unwrap(), "-");
+        assert!(matches(r"^[\q{ab}]$", "vi", "AB"));
+        assert!(matches(r"^[\q{ab}[c]]$", "v", "c"));
+        assert!(!matches(r"^[\q{ab|cd}--\q{ab}]$", "v", "ab"));
+        assert!(rejected(r"[^\q{ab}]", "v"));
+        assert!(rejected(r"\q{ab}", "v"));
+        assert!(rejected(r"[\q{ab}]", "u"));
+        assert!(rejected(r"[\q{ab", "v"));
+    }
+
+    #[test]
+    fn properties_of_strings_exist_only_under_v() {
+        let flag = "\u{1F1E7}\u{1F1F7}";
+        assert!(matches(r"^\p{RGI_Emoji}$", "v", flag));
+        assert!(matches(r"^\p{RGI_Emoji_Flag_Sequence}$", "v", flag));
+        assert!(matches(r"^\p{Basic_Emoji}$", "v", "\u{1F600}"));
+        assert!(rejected(r"\p{RGI_Emoji}", "u"));
+        assert!(rejected(r"\P{RGI_Emoji}", "v"));
+        assert!(rejected(r"[^\p{RGI_Emoji}]", "v"));
     }
 
     #[test]

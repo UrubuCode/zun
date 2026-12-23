@@ -355,6 +355,23 @@ impl Interp<'_> {
                 self.proto_dynamic_call(recv, name, args)
             }
             "RegExp" => {
+                // `RegExp.prototype.toString` (§22.2.6.17) asks only that
+                // `this` be an Object: it is `Get(R, "source")` and
+                // `Get(R, "flags")` joined as `/source/flags`. It must run
+                // before the brand check below, or `RegExp.prototype` itself
+                // -- which is not a regex -- throws where the spec answers
+                // `/(?:)/`. The two accessors already handle the prototype.
+                if name == "toString" {
+                    if let Some(object) = object {
+                        if zun_gc::with_current_heap(|heap| heap.regex_source(object).is_none()) {
+                            let source = self.dynamic_member_get(object, "source")?;
+                            let flags = self.dynamic_member_get(object, "flags")?;
+                            let source = self.dyn_to_string(&source)?;
+                            let flags = self.dyn_to_string(&flags)?;
+                            return Ok(Value::Str(format!("/{source}/{flags}").into()));
+                        }
+                    }
+                }
                 let regex = object
                     .filter(|o| zun_gc::with_current_heap(|heap| heap.regex_source(*o).is_some()))
                     .ok_or_else(|| self.proto_incompatible(class, name, &recv))?;
