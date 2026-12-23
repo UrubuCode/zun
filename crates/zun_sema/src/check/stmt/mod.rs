@@ -26,10 +26,30 @@ impl Checker<'_> {
                     .iter()
                     .position(|class| class.span_start == span.start)
                     .map(|index| index as u32);
-                let body = match class_idx {
+                let mut body = match class_idx {
                     Some(class_idx) => self.class_static_initializers(cx, class_idx),
                     None => Vec::new(),
                 };
+                // If a closure above this point read the class name, the block
+                // head created a forward cell holding the "uninitialized" mark
+                // (see `declare_forward_captures`), and a read through it
+                // throws until something stores the real value. This is that
+                // store: the class's own declaration site.
+                if let Some(ast::Expr::String { value, .. }) = args.first() {
+                    let slot = cx
+                        .scopes
+                        .last()
+                        .and_then(|scope| scope.get(value.as_str()).copied())
+                        .filter(|slot| cx.forward_pending.contains(slot));
+                    if let Some(slot) = slot {
+                        if let Some(&class_index) = self.classes_by_name.get(value.as_str()) {
+                            let token = zun_natives::USER_CLASS_FLAG | (class_index + 1);
+                            let descriptor = self.realm_descriptor_expr(token, *span);
+                            cx.forward_pending.remove(&slot);
+                            body.push(Self::store_forward(slot, descriptor));
+                        }
+                    }
+                }
                 hir::Stmt::If {
                     cond: hir::Expr {
                         kind: hir::ExprKind::Boolean(true),

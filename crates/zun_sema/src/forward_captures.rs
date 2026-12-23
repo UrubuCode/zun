@@ -39,6 +39,26 @@ impl Checker<'_> {
             match statement {
                 ast::Stmt::Let { name, .. } => add(name),
                 ast::Stmt::Destructure { pattern, .. } => pattern_names(pattern, &mut add),
+                // A block-local `class` has a dead zone too (§15.7.14
+                // evaluates it with its binding uninitialised), but it is
+                // hoisted out of the statement list, so there is no
+                // `Stmt::Let` to key on. What it does leave at its position is
+                // the declaration-site marker, carrying the class name -- that
+                // is the declaration for dead-zone purposes.
+                ast::Stmt::Expr(ast::Expr::Call { callee, args, .. })
+                    if self.text(callee) == ast::CLASS_SITE_MARKER =>
+                {
+                    if let Some(ast::Expr::String { value, span }) = args.first() {
+                        let known = cx
+                            .scopes
+                            .last()
+                            .is_some_and(|scope| scope.contains_key(value.as_str()))
+                            || later.iter().any(|(seen, ..)| seen == value);
+                        if !known {
+                            later.push((value.clone(), index, *span));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

@@ -1594,13 +1594,25 @@ impl Interp<'_> {
                 // non-object operand, answers false.
                 let operand = _args.first().cloned().unwrap_or(Value::Void);
                 // A class value is callable too (§15.7.14) but is carried as a
-                // class descriptor, not a `Value::Function`, so
+                // class descriptor rather than a `Value::Function`, so
                 // `Function.prototype[Symbol.hasInstance].call(SomeClass, x)`
-                // answers false for every class. Routing that case to
-                // `instanceofClass` from here was tried and reverted: it broke
-                // the `.call` dispatch itself ("call is not a function") and
-                // turned a two-line divergence into a dead fixture. The fix
-                // belongs where `.call` resolves a class receiver, not here.
+                // answered false for every class.
+                //
+                // `instanceofClass` takes the class's *rid*, not its
+                // descriptor. A first attempt passed the descriptor and broke
+                // the `.call` dispatch itself ("call is not a function"), which
+                // is what that argument shape does here.
+                if let Ok(Value::Any(any)) = unbox_arg(&this) {
+                    if let Some(rid) = any
+                        .as_class_descriptor()
+                        .and_then(|token| self.user_class_rid(token))
+                    {
+                        return self.call_managed_collection(
+                            "instanceofClass",
+                            &[operand, Value::Int(rid as i64, zun_il::NumKind::I32)],
+                        );
+                    }
+                }
                 let Ok(Value::Function(target)) = unbox_arg(&this) else {
                     return Ok(Value::Bool(false));
                 };
