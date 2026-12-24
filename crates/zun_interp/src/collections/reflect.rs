@@ -667,27 +667,13 @@ impl<'a> Interp<'a> {
                 // subclass methods) instead of a raw collection with a swapped
                 // prototype.
                 //
-                // This is not what the spec says, and the difference is
-                // measured: §28.1.2 runs *Map*'s [[Construct]], which does
-                // OrdinaryCreateFromConstructor(newTarget, "%Map.prototype%")
-                // and takes only `newTarget.prototype` from the subclass, so
-                // the subclass's field initializers never run and
-                // `"tag" in rc` is false. Zun answers true.
-                //
-                // Removing this shortcut was tried: the prototype-swap path
-                // leaves a raw native Map, and the prelude models a Map
-                // subclass with a private `#inner` field, so `rc.first()`
-                // (which calls `this.keys()`) then throws "Cannot read private
-                // member #inner from an object whose class did not declare
-                // it". That took the fixture from 2 differing lines to dying
-                // at line 35.
-                //
-                // The honest fix is to allocate with the subclass's shape --
-                // so `#inner` exists -- while skipping its field initializers
-                // and constructor body, which is a third construction mode
-                // this code does not have. `unset_fields.rs` in sema suggests
-                // the "declared but unset" state needed for `in` to answer
-                // false already exists to build on.
+                // §28.1.2 runs the built-in's [[Construct]], which takes only
+                // the newTarget's prototype from the subclass: the subclass's
+                // own fields are never installed. The subclass is constructed
+                // all the same, because the prelude keeps the collection in a
+                // field its methods need, and the fields it declares itself are
+                // deleted afterwards. A field initializer with a side effect
+                // still runs, and so does the subclass's constructor.
                 if self.user_class_rid(token).is_none() {
                     if let Some(sub) = args
                         .get(2)
@@ -706,33 +692,21 @@ impl<'a> Interp<'a> {
                                     zun_natives::USER_CLASS_FLAG | sub,
                                     values,
                                 )?;
-                                // §28.1.2 runs *Map*'s [[Construct]], which
-                                // takes only the newTarget's prototype from the
-                                // subclass: the subclass's own fields are never
-                                // installed, so `"tag" in rc` is false while
-                                // `rc.first()` still works off `MyMap.prototype`.
-                                //
-                                // The subclass is still constructed, because a
-                                // raw native Map lacks the private `#inner` the
-                                // prelude gives a Map subclass, and its methods
-                                // then throw (measured: that route took this
-                                // fixture from 2 differing lines to dying at
-                                // line 35). Its own declared fields are marked
-                                // deleted afterwards instead.
-                                //
-                                // Residual divergence: a field *initializer*
-                                // with a side effect still runs, where the spec
-                                // never evaluates it.
-                                let Value::Object(object) = built else {
+                                // The construction answers a boxed object.
+                                let Some(instance) = object(&built) else {
                                     return Ok(built);
                                 };
-                                zun_gc::root!(object = object);
+                                zun_gc::root!(instance = instance);
                                 for name in self.subclass_field_names(sub, &base_name) {
                                     // Not the note alone: a dynamic slot that
                                     // still holds a value reads as present.
-                                    self.delete_declared_member(object.get(), &name)?;
+                                    self.delete_declared_member(instance.get(), &name)?;
                                 }
-                                return Ok(Value::Object(object.get()));
+                                let instance = Value::Object(instance.get());
+                                return Ok(zun_gc::with_current_heap_mut(|heap| {
+                                    instance.clone().box_any(heap)
+                                })
+                                .map_or(instance, Value::Any));
                             }
                         }
                     }

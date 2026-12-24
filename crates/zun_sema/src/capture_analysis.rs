@@ -295,7 +295,7 @@ pub(super) fn collect_mutated_expr(
                     collect_mutated_expr(checker, default, names);
                 }
             }
-            collect_mutated_names(checker, &function.body.statements, names);
+            merge_closure_names(checker, function, names);
             // Record every identifier-like token in the closure source so a
             // declaration can be boxed up front when a closure may capture it
             // (a superset is safe: extra boxing only costs a cell).
@@ -367,6 +367,46 @@ pub(super) fn collect_mutated_expr(
     }
 }
 
+/// Walk a nested function's body and merge what it mutates into `names`,
+/// recording each assigned name that is not its own as a [`CLOSURE_WRITE`].
+fn merge_closure_names(
+    checker: &Checker<'_>,
+    function: &ast::FunctionExpr,
+    names: &mut HashSet<String>,
+) {
+    let mut inner = HashSet::new();
+    collect_mutated_names(checker, &function.body.statements, &mut inner);
+    let mut own = HashSet::new();
+    checker.declared_names(&function.body.statements, &mut own);
+    for param in &function.params {
+        own.insert(checker.text(&param.name).to_string());
+    }
+    // Recomputed at each level: a deeper closure's write of a binding this
+    // function declares does not leave it.
+    inner.retain(|name| !name.starts_with(CLOSURE_WRITE));
+    let escaping: Vec<String> = inner
+        .iter()
+        .filter(|name| {
+            !name.starts_with(char::is_control)
+                && !own.contains(name.as_str())
+                && !inner.contains(&format!("{DECLARED}{name}"))
+        })
+        .map(|name| format!("{CLOSURE_WRITE}{name}"))
+        .collect();
+    for marker in inner {
+        // A declaration on both sides is a redeclaration of the name.
+        match marker.strip_prefix(DECLARED) {
+            Some(name) if names.contains(&marker) => {
+                names.insert(format!("{REDECLARED}{name}"));
+            }
+            _ => {
+                names.insert(marker);
+            }
+        }
+    }
+    names.extend(escaping);
+}
+
 // Markers recorded next to the mutated names, consumed by `reassigned_numeric_only`
 // (`stmt/declarations.rs`). Like the `\u{1}` / `\u{2}` markers they share the set.
 /// `\u{3}name`: some assignment to `name` is not provably a number.
@@ -378,6 +418,9 @@ pub(super) const ASSIGNED_FROM_READ: char = '\u{4}';
 pub(super) const DECLARED: char = '\u{6}';
 /// `\u{7}name`: `name` is declared more than once in the body (shadowing).
 pub(super) const REDECLARED: char = '\u{7}';
+
+/// `\u{8}name`: a nested function assigns `name`, which it does not declare.
+pub(super) const CLOSURE_WRITE: char = '\u{8}';
 
 /// `\u{5}name`: the script may redefine or delete the `name` / `length` of `name`.
 pub(super) const META_MUTATED: char = '\u{5}';

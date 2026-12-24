@@ -255,3 +255,22 @@ fn a_prelude_declared_name_keeps_one_value_across_scopes() {
         ["3", "3"]
     );
 }
+
+#[test]
+fn a_closure_above_the_declaration_writes_the_binding_the_module_reads() {
+    // An object-literal method is nested in no function, and the name is not in
+    // scope where it is written. Node: 1, 0, 1.
+    assert_eq!(
+        run_source(
+            "const o = { bump() { calls++; } };\n\
+             let calls = 0;\n\
+             o.bump();\n\
+             print(calls);\n\
+             calls = 0;\n\
+             print(calls);\n\
+             o.bump();\n\
+             print(calls);"
+        ),
+        ["1", "0", "1"]
+    );
+}

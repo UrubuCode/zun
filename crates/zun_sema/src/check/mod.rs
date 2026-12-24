@@ -542,6 +542,31 @@ fn check_once(
                 }
             }
         }
+        // So is a binding a closure writes from *above* its declaration
+        // (`const o = { f() { n++ } }; let n = 0;`): the name is not in scope
+        // there, so the closure stores through the realm. A closure below the
+        // declaration captures the local and needs nothing.
+        let mut written_above: HashSet<String> = HashSet::new();
+        for statement in &program.top_level {
+            if stmt_full_span(statement).is_some_and(|span| span.start >= prelude_start) {
+                continue;
+            }
+            if let ast::Stmt::Let { name, .. } = statement {
+                let text = checker.text(name);
+                if written_above.contains(text) {
+                    assigned.insert(text.to_string());
+                }
+            }
+            if stmt_has_function(statement) {
+                let mut markers = HashSet::new();
+                checker.collect_mutated_names(std::slice::from_ref(statement), &mut markers);
+                written_above.extend(markers.iter().filter_map(|marker| {
+                    marker
+                        .strip_prefix(capture_analysis::CLOSURE_WRITE)
+                        .map(str::to_owned)
+                }));
+            }
+        }
         // A top-level binding with a declared value type that nothing ever
         // assigns to keeps that type when a function body reads it. Read as
         // `any` it made the local holding it `any` too, and one `any` local

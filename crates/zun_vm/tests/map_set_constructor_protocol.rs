@@ -114,14 +114,8 @@ console.log(m.size, m.get("k"), m.get("a"));
 // branch reading the adder would be unreachable code.
 
 // §28.1.2 runs Map's [[Construct]]: the subclass gives only its prototype.
-//
-// The `size` half of this works. The first assertion does not: `"tag" in rc`
-// is still true. The subclass is constructed (a raw native Map lacks the
-// private `#inner` the prelude gives a Map subclass, so its methods throw --
-// measured) and its own declared fields are marked deleted afterwards, but
-// `in` keeps answering from the layout slot rather than the deletion note.
-// Node's answers are below; this test is the specification of that gap.
-#[ignore = "`in` does not yet honour a deleted declared field; see above"]
+// The subclass is constructed all the same (the prelude keeps the collection in
+// a field its methods need), and its own declared fields are deleted.
 #[test]
 fn reflect_construct_of_a_map_subclass_installs_no_fields_and_size_follows_the_chain() {
     let out = common::run_oxc(
